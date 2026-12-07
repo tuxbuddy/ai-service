@@ -1,0 +1,70 @@
+# tuxai-service 配置样例。环境变量始终优先于本文件（12-factor）。
+# 本地开发：cp configs/config.yaml.example configs/config.yaml 后按需修改。
+# ${VAR} 形态支持环境变量展开；未设置的变量保持字面量。
+
+app:
+  name: tuxai-service
+
+server:
+  host: 0.0.0.0
+  port: 18000
+  mode: debug            # release 模式强制要求 AUTH_JWT_SECRET
+  read_timeout: 120
+  write_timeout: 0       # 0 = 不限制（SSE 对话流）
+
+database:
+  driver: sqlite         # sqlite | mysql | postgres
+  # sqlite: DB_NAME 为文件路径
+  db_name: data/tuxai-service.db
+  # mysql / postgres 示例：
+  # host: 127.0.0.1
+  # port: 3306
+  # user: tuxai
+  # password: ${DB_PASSWORD}
+  # db_name: tuxai
+
+# redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用
+# redis:
+#   addr: 127.0.0.1:6379
+#   password: ""
+#   db: 0
+
+auth:
+  jwt_secret: ""         # 生产必填（release 模式空密钥拒绝启动）
+  issuer: tuxai-service
+  token_ttl_hours: 24
+
+# OpenAI 兼容推理服务；base_url 为空时对话接口返回未配置错误
+llm:
+  base_url: https://api.openai.com/v1
+  api_key: ${LLM_API_KEY}
+  model: gpt-4o-mini
+  system_prompt: ""
+  timeout_sec: 120
+  max_tool_hops: 8
+
+# 外部集成；base_url 为空 = 该集成关闭，运行时不拨号
+integration:
+  # 管控面（manage-service / 旧系统控制面 语义 REST）
+  manager_base_url: ""
+  manager_token: ""
+  # 监控诊断（diaglite + diagagent；随本仓库 cmd/ 一同部署）
+  diaglite_base_url: ""
+  diagagent_base_url: ""
+  diag_auth_token: ""
+  # 存量平台旁路集成
+  im_gateway_base_url: ""
+  msg_etl_base_url: ""
+  permission_provider_url: ""
+  permission_token: ""
+
+shutdown_timeout_sec: 10
+
+# CORS 白名单（env：CORS_ALLOW_ORIGINS=a,b,c）；空 = ["*"]（仅开发）
+# cors_allow_origins: []
+
+tracing:
+  endpoint: ""           # 空 = 只装本地 provider 不联网
+  protocol: grpc         # grpc | http
+  insecure: true
+  sample_rate: 1.0

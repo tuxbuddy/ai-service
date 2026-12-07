@@ -1,0 +1,14 @@
+/bin/
+/logs/
+/data/
+/coverage.out
+*.test
+.env
+config.yaml
+config.yml
+diaglite.yaml
+diagagent.yaml
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -1,0 +1,62 @@
+.PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent docker-build
+
+APP_NAME=tuxai-service
+MODULE_NAME=github.com/tuxbuddy/tuxai-service
+MAIN_PATH=./cmd/server
+
+VERSION ?= 0.1.0
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+DATE    ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(DATE) -s -w -trimpath
+
+# ===== 构建与运行 =====
+
+build:
+	go build -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME) $(MAIN_PATH)
+	go build -ldflags "$(LDFLAGS)" -o bin/diaglite ./cmd/diaglite
+	go build -ldflags "$(LDFLAGS)" -o bin/diagagent ./cmd/diagagent
+
+run:
+	go run $(MAIN_PATH)/main.go
+
+dev:
+	go run $(MAIN_PATH)/main.go
+
+diaglite:
+	go build -o bin/diaglite ./cmd/diaglite
+
+diagagent:
+	go build -o bin/diagagent ./cmd/diagagent
+
+test:
+	go test ./... -count=1
+
+test-race:
+	go test -race ./... -count=1
+
+test-cover:
+	go test ./... -coverprofile=coverage.out -count=1
+	go tool cover -func=coverage.out | tail -1
+
+clean:
+	rm -rf bin/ logs/ data/ coverage.out
+
+lint:
+	golangci-lint run ./...
+
+vet:
+	go vet ./...
+
+tidy:
+	go mod tidy
+
+fmt:
+	gofmt -w $$(find . -name '*.go' -not -path './.git/*')
+
+# ===== Docker =====
+
+docker-build:
+	docker build -t $(APP_NAME):latest .
+
+docker-run:
+	docker run --rm -p 18000:18000 $(APP_NAME):latest
