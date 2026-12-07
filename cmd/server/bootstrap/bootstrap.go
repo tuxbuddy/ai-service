@@ -13,8 +13,8 @@ import (
 	"os"
 	"time"
 
-	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/hertz-contrib/cors"
 	oekibootstrap "github.com/oekit/bootstrap"
@@ -27,8 +27,12 @@ import (
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
+	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
+	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
+	"github.com/tuxbuddy/tuxai-service/internal/app/session"
 	"github.com/tuxbuddy/tuxai-service/internal/conf"
 	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
+	authmw "github.com/tuxbuddy/tuxai-service/internal/transport/http/middleware"
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
@@ -96,6 +100,28 @@ func Run() error {
 			return sqlDB.Close()
 		})
 
+		// --- 鉴权 ---
+		var authenticator *authmw.Authenticator
+		authEnabled := cfg.Auth.JWTSecret != ""
+		if authEnabled {
+			authenticator, err = authmw.NewAuthenticator(cfg.Auth)
+			if err != nil {
+				logger.Error("init authenticator failed", logx.ErrKey, err)
+				return err
+			}
+		} else if cfg.Server.Mode == "release" {
+			// release 模式缺密钥已在 conf.Load 拒绝；此处双保险。
+			logger.Error("AUTH_JWT_SECRET is required in release mode", logx.ErrKey, nil)
+			return fmt.Errorf("AUTH_JWT_SECRET is required in release mode")
+		} else {
+			logger.Warn("AUTH_JWT_SECRET is not set; /api/v2/ai endpoints are unauthenticated (dev mode)")
+		}
+
+		// --- 领域服务 ---
+		chatSvc := chat.NewService(
+			session.NewStore(), logstore.NewStore(), buildRegistry(), cfg,
+		)
+
 		// --- HTTP ---
 		addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 		htrace := hertzotel.NewServerTracing()
@@ -133,7 +159,11 @@ func Run() error {
 			MaxAge:           24 * time.Hour,
 		}))
 
-		registerRoutes(h, cfg)
+		if authEnabled {
+			h.Use(authmw.RequireAuth(authenticator, nil))
+		}
+
+		registerRoutes(h, cfg, chatSvc)
 
 		// K8s / 运维探针 + 版本端点
 		health.RegisterHealthRoutes(h,

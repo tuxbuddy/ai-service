@@ -1,0 +1,364 @@
+// Package handler /api/v2/ai 路由：会话、聊天 SSE、确认、偏好、健康与指标。
+// 路由与响应形状对齐上游 ai/api/v2_route.py（信封 {"code":0,"msg":"","data":...}）。
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/protocol/consts"
+
+	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
+	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
+	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
+	"github.com/tuxbuddy/tuxai-service/internal/app/pref"
+	"github.com/tuxbuddy/tuxai-service/internal/app/session"
+	authmw "github.com/tuxbuddy/tuxai-service/internal/transport/http/middleware"
+)
+
+// AiDeps AI 路由依赖。
+type AiDeps struct {
+	Sessions           *session.Store
+	Prefs              *pref.Store
+	Logs               *logstore.Store
+	Chat               *chat.Service
+	SuggestedQuestions []string
+	Version            string
+	// HasManager / HasDiag 能力上报（health.dependencies）。
+	HasManager bool
+	HasDiag    bool
+}
+
+// envelope 统一响应信封（对齐上游 {"code","msg","data"}）。
+type envelope struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data any    `json:"data,omitempty"`
+}
+
+func writeEnvelope(c *app.RequestContext, status int, data envelope) {
+	c.JSON(status, data)
+}
+
+func respOK(c *app.RequestContext, data any) {
+	writeEnvelope(c, consts.StatusOK, envelope{Code: 0, Msg: "", Data: data})
+}
+
+func respError(ctx context.Context, c *app.RequestContext, status int, bizMsg, detail string) {
+	if detail == "" {
+		detail = bizMsg
+	}
+	writeEnvelope(c, status, envelope{Code: status, Msg: bizMsg, Data: map[string]any{"detail": detail}})
+}
+
+// RegisterAI 挂载全部 /api/v2/ai 路由。
+func RegisterAI(h *server.Hertz, deps *AiDeps) {
+	g := h.Group("/api/v2/ai")
+
+	// 会话域。
+	g.GET("/sessions", listSessions(deps))
+	g.GET("/sessions/search", searchSessions(deps))
+	g.GET("/sessions/detail", sessionDetail(deps))
+	g.GET("/sessions/summary", sessionSummary(deps))
+	g.POST("/sessions/delete", sessionDelete(deps))
+
+	// 聊天域。
+	g.POST("/chat", chatStream(deps))
+	g.POST("/chat/cancel", chatCancel(deps))
+	g.POST("/confirm", confirm(deps))
+
+	// 偏好域。
+	g.GET("/preferences", getPreferences(deps))
+	g.POST("/preferences", setPreferences(deps))
+
+	// 能力 / 健康 / 指标域。
+	g.GET("/health", aiHealth(deps))
+	g.GET("/suggested-questions", suggestedQuestions(deps))
+	g.GET("/models", aiModels(deps))
+	g.GET("/metrics", aiMetrics(deps))
+	g.GET("/metrics/recent", aiMetricsRecent(deps))
+}
+
+// ---------- 会话域 ----------
+
+func listSessions(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		limit, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "30"))
+		offset, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("offset")), "0"))
+		list, err := d.Sessions.ListSessions(ctx, currentUserID(c), limit, offset)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "LIST_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"sessions": list})
+	}
+}
+
+func searchSessions(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		keyword := strings.TrimSpace(string(c.QueryArgs().Peek("keyword")))
+		if keyword == "" {
+			respError(ctx, c, http.StatusBadRequest, "MISSING_KEYWORD", "keyword is required")
+			return
+		}
+		limit, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "30"))
+		list, err := d.Sessions.SearchSessions(ctx, keyword, limit)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "SEARCH_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"sessions": list})
+	}
+}
+
+func sessionDetail(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		sid := string(c.QueryArgs().Peek("session_id"))
+		if sid == "" {
+			respError(ctx, c, http.StatusBadRequest, "MISSING_SESSION_ID", "session_id is required")
+			return
+		}
+		sess, err := d.Sessions.GetSession(ctx, sid)
+		if err != nil {
+			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+			return
+		}
+		msgs, err := d.Sessions.ListMessages(ctx, sid)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "MESSAGES_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"session": sess, "messages": msgs})
+	}
+}
+
+func sessionSummary(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		sid := string(c.QueryArgs().Peek("session_id"))
+		sess, err := d.Sessions.GetSession(ctx, sid)
+		if err != nil {
+			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"session_id": sess.SessionID, "summary": sess.Summary})
+	}
+}
+
+func sessionDelete(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		if err := d.Sessions.DeleteSession(ctx, body.SessionID); err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "DELETE_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"deleted": true})
+	}
+}
+
+// ---------- 聊天域 ----------
+
+func chatStream(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var req chat.ChatRequest
+		if err := json.Unmarshal(c.Request.Body(), &req); err != nil {
+			// 空 body 允许（续跑场景）。
+			req = chat.ChatRequest{}
+		}
+		uctx := currentUser(c)
+
+		events, sessionID, err := d.Chat.Stream(ctx, &req, uctx)
+		if err != nil {
+			respError(ctx, c, http.StatusBadRequest, "CHAT_REJECTED", err.Error())
+			return
+		}
+
+		// SSE 头（对齐上游 chat_stream 头）。
+		c.SetContentType("text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
+		if sessionID != "" {
+			c.Header("X-Session-Id", sessionID)
+		}
+		c.SetStatusCode(consts.StatusOK)
+
+		reader, writer := io.Pipe()
+		c.SetBodyStream(reader, -1)
+		go func() {
+			defer writer.Close()
+			// 首个 data prelude：session_id（对齐上游首个事件）。
+			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
+			_, _ = fmt.Fprintf(writer, "event: data\ndata: %s\n\n", prelude)
+			for ev := range events {
+				data, _ := json.Marshal(ev.Data)
+				if _, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", ev.Type, data); err != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+func chatCancel(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		if err := d.Chat.Cancel(ctx, body.SessionID); err != nil {
+			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"cancel_requested": true})
+	}
+}
+
+func confirm(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			ConfirmID string `json:"confirm_id"`
+			Approved  bool   `json:"approved"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.ConfirmID == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "confirm_id is required")
+			return
+		}
+		res, err := d.Chat.ResolveConfirm(ctx, body.ConfirmID, body.Approved, currentUser(c))
+		if err != nil {
+			if err == chat.ErrConfirmExpired {
+				respError(ctx, c, http.StatusGone, "CONFIRM_EXPIRED", err.Error())
+				return
+			}
+			respError(ctx, c, http.StatusNotFound, "CONFIRM_NOT_FOUND", err.Error())
+			return
+		}
+		respOK(c, res)
+	}
+}
+
+// ---------- 偏好域 ----------
+
+func getPreferences(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		tools, err := d.Prefs.GetEnabledMCPTools(ctx, currentUserID(c))
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "PREF_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"enabled_mcp_tools": tools})
+	}
+}
+
+func setPreferences(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			EnabledMCPTools []string `json:"enabled_mcp_tools"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "invalid body")
+			return
+		}
+		if err := d.Prefs.SetEnabledMCPTools(ctx, currentUserID(c), body.EnabledMCPTools); err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "PREF_SAVE_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"enabled_mcp_tools": body.EnabledMCPTools})
+	}
+}
+
+// ---------- 能力 / 健康 / 指标域 ----------
+
+func aiHealth(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		respOK(c, map[string]any{
+			"status":       "ok",
+			"version":      d.Version,
+			"capabilities": []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics"},
+			"dependencies": map[string]any{
+				"oc_manager": map[string]any{"enabled": d.HasManager},
+				"msg_etl":    map[string]any{"enabled": false},
+				"diag_agent": map[string]any{"enabled": d.HasDiag},
+				"mcp":        map[string]any{"enabled": false},
+			},
+		})
+	}
+}
+
+func suggestedQuestions(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		respOK(c, map[string]any{"questions": d.SuggestedQuestions})
+	}
+}
+
+func aiModels(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		respOK(c, map[string]any{"models": []any{}})
+	}
+}
+
+func aiMetrics(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		lastN, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("last_n")), "50"))
+		data, err := d.Logs.MetricsSummary(ctx, lastN)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "METRICS_FAILED", err.Error())
+			return
+		}
+		respOK(c, data)
+	}
+}
+
+func aiMetricsRecent(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		n, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("n")), "20"))
+		data, err := d.Logs.Recent(ctx, n)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "METRICS_FAILED", err.Error())
+			return
+		}
+		respOK(c, data)
+	}
+}
+
+// ---------- helpers ----------
+
+func currentUserID(c *app.RequestContext) string {
+	if ident := authmw.IdentityOf(c); ident != nil {
+		return ident.UserID
+	}
+	return ""
+}
+
+func currentUser(c *app.RequestContext) *chat.UserContext {
+	if ident := authmw.IdentityOf(c); ident != nil {
+		return &chat.UserContext{UserID: ident.UserID, FullName: ident.FullName, RawJWT: ident.RawToken}
+	}
+	return &chat.UserContext{}
+}
+
+func defaultStr(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+var (
+	_ = memory.NewStore // 预留：记忆检索端点扩展
+)

@@ -1,0 +1,115 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
+)
+
+// schemaObject 组装 JSON Schema。
+func schemaObject(required []string, props map[string]any) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   required,
+	})
+	return raw
+}
+
+// UpdateMemoryTool 写入/更新用户长期记忆（对齐上游 agent_manager 内置 memory 工具）。
+type UpdateMemoryTool struct {
+	Store *memory.Store
+}
+
+func (t *UpdateMemoryTool) Name() string { return "update_memory" }
+
+func (t *UpdateMemoryTool) Description() string {
+	return "保存或更新一条长期记忆（同标题覆盖）。用于记住用户环境、偏好、机器信息等事实。"
+}
+
+func (t *UpdateMemoryTool) Parameters() json.RawMessage {
+	return schemaObject([]string{"title", "content"}, map[string]any{
+		"title":   map[string]any{"type": "string", "description": "记忆标题（唯一键）"},
+		"content": map[string]any{"type": "string", "description": "记忆正文"},
+		"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "标签"},
+	})
+}
+
+func (t *UpdateMemoryTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+	var in struct {
+		Title   string   `json:"title"`
+		Content string   `json:"content"`
+		Tags    []string `json:"tags"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	if in.Title == "" || in.Content == "" {
+		return nil, fmt.Errorf("title and content are required")
+	}
+	entry := &memory.Entry{
+		UserID:    tctx.UserID,
+		MachineIP: tctx.MachineIP,
+		Title:     in.Title,
+		Content:   in.Content,
+		Tags:      in.Tags,
+	}
+	if err := t.Store.Upsert(ctx, entry); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "title": in.Title}, nil
+}
+
+// ListMemoriesTool 列出/检索用户记忆。
+type ListMemoriesTool struct {
+	Store *memory.Store
+}
+
+func (t *ListMemoriesTool) Name() string { return "list_memories" }
+
+func (t *ListMemoriesTool) Description() string {
+	return "列出当前用户的长期记忆；可提供 keyword 检索。"
+}
+
+func (t *ListMemoriesTool) Parameters() json.RawMessage {
+	return schemaObject(nil, map[string]any{
+		"keyword": map[string]any{"type": "string", "description": "可选关键词过滤"},
+		"limit":   map[string]any{"type": "integer", "description": "最多返回条数，默认 50"},
+	})
+}
+
+func (t *ListMemoriesTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+	var in struct {
+		Keyword string `json:"keyword"`
+		Limit   int    `json:"limit"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &in); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if in.Limit <= 0 {
+		in.Limit = 50
+	}
+	var (
+		entries []*memory.Entry
+		err     error
+	)
+	if in.Keyword != "" {
+		entries, err = t.Store.Search(ctx, tctx.UserID, in.Keyword, in.Limit)
+	} else {
+		entries, err = t.Store.List(ctx, tctx.UserID, in.Limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// RegisterMemoryTools 把 memory 工具组装进注册表。
+func RegisterMemoryTools(r *Registry, store *memory.Store) {
+	r.Register(&UpdateMemoryTool{Store: store})
+	r.Register(&ListMemoriesTool{Store: store})
+}
