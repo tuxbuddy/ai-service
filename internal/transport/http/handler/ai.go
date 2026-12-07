@@ -34,6 +34,7 @@ type AiDeps struct {
 	// HasManager / HasDiag 能力上报（health.dependencies）。
 	HasManager bool
 	HasDiag    bool
+	HasMCP     bool
 }
 
 // envelope 统一响应信封（对齐上游 {"code","msg","data"}）。
@@ -294,7 +295,7 @@ func aiHealth(d *AiDeps) app.HandlerFunc {
 				"oc_manager": map[string]any{"enabled": d.HasManager},
 				"msg_etl":    map[string]any{"enabled": false},
 				"diag_agent": map[string]any{"enabled": d.HasDiag},
-				"mcp":        map[string]any{"enabled": false},
+				"mcp":        map[string]any{"enabled": d.HasMCP},
 			},
 		})
 	}

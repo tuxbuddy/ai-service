@@ -118,7 +118,7 @@ func Run() error {
 		}
 
 		// --- 领域服务 ---
-		registry, alwaysPrompt := buildRegistry(cfg, logger)
+		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
 		if alwaysPrompt != "" && cfg.LLM.SystemPrompt == "" {
 			cfg.LLM.SystemPrompt = alwaysPrompt
 		} else if alwaysPrompt != "" {
@@ -169,7 +169,7 @@ func Run() error {
 			h.Use(authmw.RequireAuth(authenticator, nil))
 		}
 
-		registerRoutes(h, cfg, chatSvc)
+		registerRoutes(h, cfg, chatSvc, mcpEnabled)
 
 		// K8s / 运维探针 + 版本端点
 		health.RegisterHealthRoutes(h,
