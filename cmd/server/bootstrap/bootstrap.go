@@ -118,8 +118,14 @@ func Run() error {
 		}
 
 		// --- 领域服务 ---
+		registry, alwaysPrompt := buildRegistry(cfg, logger)
+		if alwaysPrompt != "" && cfg.LLM.SystemPrompt == "" {
+			cfg.LLM.SystemPrompt = alwaysPrompt
+		} else if alwaysPrompt != "" {
+			cfg.LLM.SystemPrompt += "\n\n" + alwaysPrompt
+		}
 		chatSvc := chat.NewService(
-			session.NewStore(), logstore.NewStore(), buildRegistry(cfg, logger), cfg,
+			session.NewStore(), logstore.NewStore(), registry, cfg,
 		)
 
 		// --- HTTP ---

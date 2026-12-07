@@ -144,7 +144,7 @@ func (t *OCMListInstanceIPsTool) Description() string {
 	return "查询管控面上某实例的全部 IP（内网/外网/额外映射）。"
 }
 func (t *OCMListInstanceIPsTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
 	})
@@ -171,7 +171,7 @@ func (t *OCMDescribeInstanceTool) Description() string {
 	return "查询实例详情（主机名/系统/内核/资产信息）。"
 }
 func (t *OCMDescribeInstanceTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
 	})
@@ -198,7 +198,7 @@ func (t *OCMListInstancePackagesTool) Description() string {
 	return "查询实例的软件包清单（来自 agent 上报的 inventory）。"
 }
 func (t *OCMListInstancePackagesTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
 	})
@@ -225,7 +225,7 @@ func (t *OCMListInstanceSystemArgsTool) Description() string {
 	return "查询实例的系统参数（sysctl/system args，来自 inventory）。"
 }
 func (t *OCMListInstanceSystemArgsTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
 	})
@@ -252,7 +252,7 @@ func (t *OCMListInstancePatchesTool) Description() string {
 	return "查询实例补丁清单。注意：当前管控面版本未暴露补丁清单接口。"
 }
 func (t *OCMListInstancePatchesTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 	})
 }
@@ -272,7 +272,7 @@ func (t *OCMListMetricsMetaTool) Description() string {
 	return "列出管控面采集的指标元数据（名称/描述/标签）。"
 }
 func (t *OCMListMetricsMetaTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"keyword": map[string]any{"type": "string", "description": "可选名称过滤"},
 	})
 }

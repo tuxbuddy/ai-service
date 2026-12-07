@@ -143,7 +143,7 @@ func (t *DiagnoseMachineTool) Description() string {
 }
 
 func (t *DiagnoseMachineTool) Parameters() json.RawMessage {
-	return schemaObject([]string{"ip", "question"}, map[string]any{
+	return SchemaObject([]string{"ip", "question"}, map[string]any{
 		"ip":       map[string]any{"type": "string", "description": "目标机 IP"},
 		"question": map[string]any{"type": "string", "description": "诊断问题（自然语言）"},
 		"timeout":  map[string]any{"type": "integer", "description": "最长等待秒数，默认 600"},
@@ -187,7 +187,7 @@ func (t *GetDiagnosisSessionTool) Description() string {
 	return "按 ID 查询诊断会话状态与报告。"
 }
 func (t *GetDiagnosisSessionTool) Parameters() json.RawMessage {
-	return schemaObject([]string{"session_id"}, map[string]any{
+	return SchemaObject([]string{"session_id"}, map[string]any{
 		"session_id": map[string]any{"type": "string", "description": "诊断会话 ID"},
 	})
 }
@@ -210,7 +210,7 @@ func (t *ListRecentDiagnosisSessionsTool) Description() string {
 	return "列出最近的诊断会话（状态/问题/IP）。"
 }
 func (t *ListRecentDiagnosisSessionsTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
 	})
 }
@@ -236,7 +236,7 @@ func (t *ListDiagnosisPresetsTool) Description() string {
 	return "列出可用的只读诊断检查项（preset 目录）。"
 }
 func (t *ListDiagnosisPresetsTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{})
+	return SchemaObject(nil, map[string]any{})
 }
 
 func (t *ListDiagnosisPresetsTool) Execute(ctx context.Context, _ json.RawMessage, _ *ToolContext) (any, error) {
@@ -251,7 +251,7 @@ func (t *SearchDiagnosisKBTool) Description() string {
 	return "在诊断知识库（运维文档语料）中检索相关条目。"
 }
 func (t *SearchDiagnosisKBTool) Parameters() json.RawMessage {
-	return schemaObject([]string{"query"}, map[string]any{
+	return SchemaObject([]string{"query"}, map[string]any{
 		"query": map[string]any{"type": "string", "description": "检索关键词"},
 		"limit": map[string]any{"type": "integer", "description": "条数，默认 5"},
 	})

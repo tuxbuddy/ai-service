@@ -9,7 +9,7 @@ import (
 )
 
 // schemaObject 组装 JSON Schema。
-func schemaObject(required []string, props map[string]any) json.RawMessage {
+func SchemaObject(required []string, props map[string]any) json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{
 		"type":       "object",
 		"properties": props,
@@ -30,7 +30,7 @@ func (t *UpdateMemoryTool) Description() string {
 }
 
 func (t *UpdateMemoryTool) Parameters() json.RawMessage {
-	return schemaObject([]string{"title", "content"}, map[string]any{
+	return SchemaObject([]string{"title", "content"}, map[string]any{
 		"title":   map[string]any{"type": "string", "description": "记忆标题（唯一键）"},
 		"content": map[string]any{"type": "string", "description": "记忆正文"},
 		"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "标签"},
@@ -74,7 +74,7 @@ func (t *ListMemoriesTool) Description() string {
 }
 
 func (t *ListMemoriesTool) Parameters() json.RawMessage {
-	return schemaObject(nil, map[string]any{
+	return SchemaObject(nil, map[string]any{
 		"keyword": map[string]any{"type": "string", "description": "可选关键词过滤"},
 		"limit":   map[string]any{"type": "integer", "description": "最多返回条数，默认 50"},
 	})
