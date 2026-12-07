@@ -119,7 +119,7 @@ func Run() error {
 
 		// --- 领域服务 ---
 		chatSvc := chat.NewService(
-			session.NewStore(), logstore.NewStore(), buildRegistry(), cfg,
+			session.NewStore(), logstore.NewStore(), buildRegistry(cfg, logger), cfg,
 		)
 
 		// --- HTTP ---

@@ -1,0 +1,59 @@
+# 复制为 config.yaml 后按需修改
+listen: ":8787"
+sqlite_path: "./data/diaglite.sqlite"
+
+# 执行后端选择：tms 走 旧系统控制面 TMS（agent mTLS 通道）；ansible（默认）走 SSH+Ansible。
+# backend: tms 时下述 ansible.* 的 SSH 字段不再必需（仅 inventory_groups 命名主机列表仍可用）；
+# 目标机需已在 asset-manager 注册 ocm-agent，迁移后无需打通 SSH / 分发私钥。
+executor:
+  backend: ansible          # tms | ansible
+  tms:
+    base_url: "${TMS}"            # 默认 http://127.0.0.1:8080；Docker 内用 http://ocm-api:8080
+    user_id: "${TMS_USER_ID}"     # X-User-Name 审计标识；默认 diaglite
+    timeout_seconds: 300          # 任务级超时，上限 1800
+    # artifact_md5_x86: "..."      # 通用 run.sh 制品 md5；留空则首次执行时自动上传并缓存
+    # artifact_md5_arm: "..."
+
+ansible:
+  binary: ansible
+  user: ubuntu
+  # SSH 端口：未写或写 0 时程序内默认 22；按需改为实际端口（如 2222）。单台也可用 per_host.<ip>.port 或 POST /v1/tasks 的 ssh_port。
+  port: 22
+  private_key: ""
+  become: false
+  work_dir: "./data/ansible_work"
+  host_key_checking: false
+  ssh_extra_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+  run_timeout: 300s
+  # 多主机并发（ansible -f）；0 表示使用 Ansible 默认
+  forks: 10
+  # 单次任务最多目标机数量（防误操作）
+  batch_max_hosts: 500
+  # 命名主机组：API 里传 "inventory_group": "prod_web" 即可对下列全部 IP 下发同一 preset/command
+  # backend: tms 下仍可使用（仅作命名 IP 列表，不含 SSH 凭据）
+  inventory_groups:
+    prod_web:
+      - "10.0.0.10"
+      - "10.0.0.11"
+    staging:
+      - "192.168.1.20"
+  # 按 IP 覆盖 SSH：请求里只填 ip 时，若命中下表则合并 user/端口/密钥/密码等；未命中则用上面全局 ansible.*
+  # 仅 backend: ansible 生效；backend: tms 下忽略。
+  # 使用密码时控制机通常需安装 sshpass，且 ansible_ssh_pass 会写入 inventory（注意文件权限）。
+  per_host:
+    "10.0.0.10":
+      user: root
+      private_key: "/home/ops/.ssh/id_rsa_prod"
+      # port: 22022   # 可选；省略则使用上面全局 ansible.port
+    "192.168.1.20":
+      user: admin
+      password: "change-me"
+      port: 22022
+
+
+rag:
+  # 相对路径均相对于本配置文件所在目录（diaglite/）。启动时索引 .md/.txt/.log，供 GET /v1/rag/search 与 diagagent 的 rag_search 使用。
+  index_paths:
+    - "./corpus"
+    - "../rag/Document/docs"
+  max_file_bytes: 1048576

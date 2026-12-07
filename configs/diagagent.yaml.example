@@ -1,0 +1,25 @@
+# diagagent 独立 AI 诊断助手配置（仓库自带本文件，可直接 -config 指向；密钥建议用环境变量 DIAGAGENT_LLM_API_KEY）
+# 下游任务编排 + 对齐 rag/repo/llm/openai_chat 的 OpenAI 兼容配置
+
+# HTTP 服务监听；非空时 `go run ./cmd/diagagent -config diagagent.yaml` 默认启动 API 服务
+listen: ":8788"
+
+llm:
+  # OpenAI 兼容网关：填到 /v1 为止，例如 https://api.openai.com/v1 或自建网关
+  base_url: "https://api.openai.com/v1"
+  api_key: ""  # 留空，由 DIAGAGENT_LLM_API_KEY 或 AI_LLM_DEFAULT_API_KEY 注入
+  model: "gpt-4o-mini"
+  temperature: 0.2
+  max_tokens: 4096
+
+diaglite:
+  base_url: "http://127.0.0.1:8787"
+
+agent:
+  max_rounds: 16
+  task_poll_interval: 2s
+  task_timeout: 15m
+  max_output_chars: 16000
+
+server:
+  default_session_timeout: 30m

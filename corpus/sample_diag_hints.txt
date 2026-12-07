@@ -1,0 +1,11 @@
+# 内置 preset 见 GET http://127.0.0.1:8787/v1/catalog
+# 例: curl -s http://127.0.0.1:8787/v1/catalog | head
+# 常用信息采集命令示例（与控制台/脚本习惯对齐）
+
+uptime
+uname -a
+cat /etc/os-release 2>/dev/null || true
+df -h
+free -m
+dmesg | tail -n 80
+ss -lntp 2>/dev/null | head -n 50 || netstat -lntp 2>/dev/null | head -n 50

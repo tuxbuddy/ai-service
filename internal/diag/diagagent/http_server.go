@@ -1,0 +1,255 @@
+package diagagent
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HTTPServer 对外提供综合诊断会话 API。
+type HTTPServer struct {
+	cfg      *Root
+	store    *SessionStore
+	apiToken string // 从 DIAGAGENT_API_TOKEN 读取；为空时跳过认证（仅 dev/受信内部网络）
+
+	// baseCtx 是所有会话 goroutine 的父 context，Shutdown 时取消以通知它们退出；
+	// wg 跟踪在途会话，使关闭流程能等待其写完终态。
+	baseCtx    context.Context
+	cancelBase context.CancelFunc
+	wg         sync.WaitGroup
+	shutdownMu sync.Mutex
+}
+
+func NewHTTPServer(cfg *Root) *HTTPServer {
+	token := strings.TrimSpace(os.Getenv("DIAGAGENT_API_TOKEN"))
+	if token == "" {
+		log.Printf("WARNING: DIAGAGENT_API_TOKEN 未设置，diagagent HTTP 服务将以无认证模式运行（仅适用于受信内部网络/开发环境；生产环境请务必设置该环境变量）")
+	}
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	return &HTTPServer{
+		cfg: cfg, store: NewSessionStore(), apiToken: token,
+		baseCtx: baseCtx, cancelBase: cancelBase,
+	}
+}
+
+// trackSession 在服务未关闭时启动一个受跟踪的会话 goroutine，返回是否已启动。
+// fn 收到的 ctx 会在 Shutdown 时被取消。
+func (s *HTTPServer) trackSession(fn func(context.Context)) bool {
+	// wg.Add 与关闭判定必须在同一临界区内完成，否则 Shutdown 可能在
+	// 判定通过之后、Add 之前开始 Wait，导致该会话不被等待。
+	s.shutdownMu.Lock()
+	if s.baseCtx.Err() != nil {
+		s.shutdownMu.Unlock()
+		return false
+	}
+	s.wg.Add(1)
+	s.shutdownMu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		fn(s.baseCtx)
+	}()
+	return true
+}
+
+// Shutdown 通知在途诊断会话取消，并等待它们写完终态。
+//
+// 若 ctx 在所有会话结束前到期，返回 ctx.Err()；多次调用是幂等的。
+func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.shutdownMu.Lock()
+	s.cancelBase()
+	s.shutdownMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		log.Printf("等待后台诊断会话退出超时: %v", ctx.Err())
+		return ctx.Err()
+	}
+}
+
+// authMiddleware 校验请求携带的 API token；apiToken 为空时（dev 模式）放行所有请求。
+// token 通过 Authorization: Bearer <token> 或 X-API-Token 头提供。
+func (s *HTTPServer) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.apiToken == "" || s.validateToken(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+}
+
+// validateToken 校验 Authorization: Bearer <token> 或 X-API-Token 头，使用常量时间比较避免计时侧信道。
+func (s *HTTPServer) validateToken(r *http.Request) bool {
+	token := strings.TrimSpace(r.Header.Get("X-API-Token"))
+	if token == "" {
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			token = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		}
+	}
+	if token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1
+}
+
+func (s *HTTPServer) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("POST /v1/agent/sessions", s.authMiddleware(s.handleCreateSession))
+	mux.HandleFunc("GET /v1/agent/sessions/{id}", s.authMiddleware(s.handleGetSession))
+	mux.HandleFunc("GET /v1/agent/sessions", s.authMiddleware(s.handleListSessions))
+	// 对齐 open 网关命名习惯
+	mux.HandleFunc("POST /open/v1/agent/sessions", s.authMiddleware(s.handleCreateSession))
+	mux.HandleFunc("GET /open/v1/agent/sessions/{id}", s.authMiddleware(s.handleGetSession))
+}
+
+type createSessionBody struct {
+	IP       string `json:"ip"`
+	Host     string `json:"host"`
+	Q        string `json:"q"`
+	Question string `json:"question"`
+	Timeout  string `json:"timeout"`
+}
+
+func (s *HTTPServer) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var req createSessionBody
+	if err := json.Unmarshal(raw, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ip := strings.TrimSpace(req.IP)
+	if ip == "" {
+		ip = strings.TrimSpace(req.Host)
+	}
+	q := strings.TrimSpace(req.Q)
+	if q == "" {
+		q = strings.TrimSpace(req.Question)
+	}
+	if ip == "" {
+		http.Error(w, "ip 或 host 必填", http.StatusBadRequest)
+		return
+	}
+	if q == "" {
+		http.Error(w, "q 或 question 必填", http.StatusBadRequest)
+		return
+	}
+	sessionTimeout := s.cfg.Server.DefaultSessionTimeout
+	if strings.TrimSpace(req.Timeout) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(req.Timeout))
+		if err != nil {
+			http.Error(w, "timeout 非法: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if d > sessionStaleTimeout {
+			http.Error(w, "timeout 不能超过 "+sessionStaleTimeout.String(), http.StatusBadRequest)
+			return
+		}
+		sessionTimeout = d
+	}
+	if sessionTimeout <= 0 {
+		sessionTimeout = 30 * time.Minute
+	}
+
+	sess, err := s.store.Create(ip, q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	id := sess.ID
+	if !s.trackSession(func(ctx context.Context) {
+		s.runSession(ctx, id, ip, q, sessionTimeout)
+	}) {
+		s.store.FinishFailed(id, "服务正在关闭，不再接受新会话")
+		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
+		"id":     id,
+		"status": string(SessionPending),
+		"ip":     ip,
+		"q":      q,
+	})
+}
+
+// runSession 执行一次诊断会话。ctx 由 trackSession 注入，服务关闭时会被取消，
+// 使会话能提前退出并写入终态，而不是被进程退出直接打断。
+func (s *HTTPServer) runSession(ctx context.Context, id, ip, q string, sessionTimeout time.Duration) {
+	s.store.MarkRunning(id)
+	onTrace := func(line string) {
+		s.store.Trace(id, line)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	defer cancel()
+
+	report, err := RunSession(runCtx, s.cfg, ip, q, onTrace)
+	if err != nil {
+		s.store.FinishFailed(id, err.Error())
+		return
+	}
+	s.store.FinishSuccess(id, report)
+}
+
+func (s *HTTPServer) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	sess, ok := s.store.Get(id)
+	if !ok {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, sess)
+}
+
+func (s *HTTPServer) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	list := s.store.ListRecent(limit)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": list})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}

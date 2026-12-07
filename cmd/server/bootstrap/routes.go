@@ -3,11 +3,13 @@ package bootstrap
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
+	"github.com/oekit/logx"
 	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
 	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
 	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
 	"github.com/tuxbuddy/tuxai-service/internal/app/pref"
 	"github.com/tuxbuddy/tuxai-service/internal/app/session"
+
 	"github.com/tuxbuddy/tuxai-service/internal/app/tools"
 	"github.com/tuxbuddy/tuxai-service/internal/conf"
 	httphandler "github.com/tuxbuddy/tuxai-service/internal/transport/http/handler"
@@ -28,9 +30,12 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service) {
 	httphandler.RegisterAI(h, deps)
 }
 
-// buildRegistry 组装工具注册表（memory 内置工具；diag/manager 工具随集成接入）。
-func buildRegistry() *tools.Registry {
+// buildRegistry 组装工具注册表：memory 内置工具 + 可选集成工具（diag/manager）。
+func buildRegistry(cfg *conf.Config, logger logx.Logger) *tools.Registry {
 	reg := tools.NewRegistry()
 	tools.RegisterMemoryTools(reg, memory.NewStore())
+	if tools.RegisterDiagTools(reg, &cfg.Diag) {
+		logger.Info("diag tools registered", "diagagent", cfg.Diag.DiagagentBaseURL)
+	}
 	return reg
 }

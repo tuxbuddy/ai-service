@@ -1,0 +1,321 @@
+package diagagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"strings"
+	"time"
+)
+
+// RunSession 多轮：LLM 产出 JSON（tool_calls / final_report），执行工具后把结果写回对话，直到 final_report 非空或达 max_rounds。
+func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace func(string)) (finalReport string, err error) {
+	dc := NewDiagliteClient(cfg.Diaglite.BaseURL)
+	llm := NewOpenAIChat(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, cfg.LLM.Temperature, cfg.LLM.MaxTokens, cfg.LLM.TimeoutSec)
+
+	retryDelay, parseErr := time.ParseDuration(cfg.LLM.RetryDelay)
+	if parseErr != nil {
+		retryDelay = 2 * time.Second
+	}
+
+	presetTable, err := dc.CatalogPresetSummary(ctx)
+	if err != nil {
+		presetTable = fmt.Sprintf("(无法拉取 catalog: %v)\n常用 preset 示例: system_quick, cpu_quick, mem_quick, io_quick, network_quick, journal_errors, dmesg_tail, full_stack_readonly", err)
+	}
+
+	sys := buildSystemPrompt(ip, presetTable)
+	msgs := []ChatMessage{
+		{Role: "system", Content: sys},
+		{Role: "user", Content: fmt.Sprintf("目标机 IP: %s\n用户问题:\n%s", strings.TrimSpace(ip), strings.TrimSpace(userQuestion))},
+	}
+
+	// llmCall 对 LLM Completions 做指数退避重试；全部失败时返回降级文案。
+	llmCall := func(msgs []ChatMessage) (string, error) {
+		var lastErr error
+		for attempt := 0; attempt <= cfg.LLM.RetryTimes; attempt++ {
+			content, callErr := llm.Completions(ctx, msgs)
+			if callErr == nil {
+				return content, nil
+			}
+			lastErr = callErr
+			if attempt >= cfg.LLM.RetryTimes {
+				break
+			}
+			backoff := time.Duration(math.Pow(2, float64(attempt))) * retryDelay
+			log.Printf("WARN: llm call failed (attempt %d/%d), retrying in %v: %v",
+				attempt+1, cfg.LLM.RetryTimes+1, backoff, callErr)
+			if onTrace != nil {
+				onTrace(fmt.Sprintf("⚠ LLM 调用失败，%v 后重试（第 %d/%d 次）: %v\n",
+					backoff, attempt+1, cfg.LLM.RetryTimes+1, callErr))
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(backoff):
+			}
+		}
+		return "", lastErr
+	}
+
+	for round := 1; round <= cfg.Agent.MaxRounds; round++ {
+		if onTrace != nil {
+			onTrace(fmt.Sprintf("--- 第 %d 轮（调用大模型）---\n", round))
+		}
+		content, err := llmCall(msgs)
+		if err != nil {
+			// 降级：LLM 不可用时返回友好提示而非直接报错
+			fallback := fmt.Sprintf(
+				"## 诊断结果\n\n诊断服务暂时不可用，请稍后重试。\n\n**原因**: LLM 调用失败（已重试 %d 次）: %v\n\n建议：检查 LLM API 连通性或稍后重试。",
+				cfg.LLM.RetryTimes+1, err,
+			)
+			if onTrace != nil {
+				onTrace(fallback + "\n")
+			}
+			return fallback, nil
+		}
+		if onTrace != nil {
+			onTrace("模型原始输出:\n" + content + "\n")
+		}
+		turn, rawJSON, perr := parseAgentTurn(content)
+		if perr != nil {
+			msgs = append(msgs, ChatMessage{Role: "assistant", Content: content})
+			msgs = append(msgs, ChatMessage{
+				Role:    "user",
+				Content: fmt.Sprintf("系统: 你上一轮输出无法解析为 JSON。请只输出一个 JSON 对象，键为 reasoning, tool_calls, final_report（见 system 说明）。解析错误: %v", perr),
+			})
+			continue
+		}
+		msgs = append(msgs, ChatMessage{Role: "assistant", Content: rawJSON})
+
+		if strings.TrimSpace(turn.FinalReport) != "" {
+			return strings.TrimSpace(turn.FinalReport), nil
+		}
+
+		if len(turn.ToolCalls) == 0 {
+			msgs = append(msgs, ChatMessage{
+				Role:    "user",
+				Content: "系统: 尚未给出 final_report，且 tool_calls 为空。请继续调用 run_preset 或 rag_search 收集证据，或在证据充分时填写 final_report（Markdown）。",
+			})
+			continue
+		}
+
+		results := executeToolCalls(ctx, cfg, dc, ip, turn.ToolCalls, onTrace)
+		rb, _ := json.MarshalIndent(results, "", "  ")
+		msgs = append(msgs, ChatMessage{
+			Role:    "user",
+			Content: "以下为工具执行结果（JSON）。请结合结果继续分析；若已足够请在本轮输出中给出非空的 final_report（Markdown 完整报告）。\n" + string(rb),
+		})
+	}
+	return "", fmt.Errorf("已达 max_rounds=%d，模型仍未输出 final_report", cfg.Agent.MaxRounds)
+}
+
+type agentTurn struct {
+	Reasoning   string          `json:"reasoning"`
+	ToolCalls   []toolCallEntry `json:"tool_calls"`
+	FinalReport string          `json:"final_report"`
+}
+
+type toolCallEntry struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func parseAgentTurn(assistantContent string) (agentTurn, string, error) {
+	var zero agentTurn
+	raw, ok := extractJSONObject(assistantContent)
+	if !ok {
+		return zero, "", fmt.Errorf("未找到 JSON 对象")
+	}
+	var t agentTurn
+	if err := json.Unmarshal([]byte(raw), &t); err != nil {
+		return zero, raw, err
+	}
+	return t, raw, nil
+}
+
+func stripMarkdownFences(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) < 2 {
+		return s
+	}
+	end := len(lines) - 1
+	last := strings.TrimSpace(lines[end])
+	if strings.HasPrefix(last, "```") {
+		lines = lines[1:end]
+		return strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	lines = lines[1:]
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func extractJSONObject(s string) (string, bool) {
+	s = stripMarkdownFences(s)
+	i := strings.Index(s, "{")
+	if i < 0 {
+		return "", false
+	}
+	depth := 0
+	inStr := false
+	esc := false
+	for j := i; j < len(s); j++ {
+		c := s[j]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if c == '\\' {
+				esc = true
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			continue
+		}
+		switch c {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[i : j+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func buildSystemPrompt(ip, presetTable string) string {
+	return fmt.Sprintf(`你是 Linux / OpenCloudOS 主机诊断助手（采用「多轮收集证据再总结」的思路，本会话只通过 HTTP 调 diaglite）。
+
+【固定目标】当前会话目标机 IP 为 %s。所有 run_preset 均针对该 IP，不要在参数里改 IP。
+
+【可用工具（由运行时在 JSON 的 tool_calls 里声明）】
+1) list_presets — arguments 固定为 {}。返回当前 diaglite 支持的 preset 列表摘要。
+2) rag_search — arguments: { "q": "检索词" }。检索 diaglite 内置 RAG 知识库（需 diaglite 已启用 RAG 并已索引语料）。
+3) run_preset — arguments: { "preset": "<id>", "params": { ... } }。在目标机执行 diaglite catalog 中的只读诊断脚本。params 仅当 preset 需要时填写（如 find_process 需要 proc_name；mtr_probe 需要 target_ip 等）。
+
+【preset 一览（启动时拉取，可能非最新）】
+%s
+
+【每轮输出格式】只输出**一个** JSON 对象（不要 Markdown 围栏、不要前后解释文字），字段：
+- reasoning: string，简要思考。
+- tool_calls: array，元素为 { "name": "<工具名>", "arguments": { ... } }。可为空数组。
+- final_report: string。若证据已足够，写**完整**的 Markdown 诊断总结（现象、证据要点、可能根因、建议操作与风险）；若仍需收集数据则写空字符串 ""。
+
+【原则】
+- 先窄后宽：可先 cpu_quick / mem_quick / system_quick 等，再视情况 journal_errors、dmesg_tail、network_quick。
+- full_stack_readonly 耗时较长，仅在需要广谱采集时使用。
+- 结合 rag_search 对照知识库中的类似案例或运维说明。
+- 工具失败时根据错误调整策略，仍可在 final_report 中说明限制。`, ip, presetTable)
+}
+
+func executeToolCalls(ctx context.Context, cfg *Root, dc *DiagliteClient, ip string, calls []toolCallEntry, onTrace func(string)) []map[string]interface{} {
+	var agg []map[string]interface{}
+	for _, tc := range calls {
+		name := strings.TrimSpace(strings.ToLower(tc.Name))
+		var args map[string]interface{}
+		if len(tc.Arguments) > 0 && string(tc.Arguments) != "null" {
+			if err := json.Unmarshal(tc.Arguments, &args); err != nil {
+				agg = append(agg, map[string]interface{}{
+					"tool": name, "ok": false, "error": fmt.Sprintf("arguments 非法 JSON: %v", err),
+				})
+				continue
+			}
+		}
+		if args == nil {
+			args = map[string]interface{}{}
+		}
+		if onTrace != nil {
+			onTrace(fmt.Sprintf("[tool] %s %s\n", name, string(tc.Arguments)))
+		}
+		switch name {
+		case "list_presets":
+			txt, err := dc.CatalogPresetSummary(ctx)
+			if err != nil {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": false, "error": err.Error()})
+			} else {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": true, "result": txt})
+			}
+		case "rag_search":
+			q, _ := args["q"].(string)
+			q = strings.TrimSpace(q)
+			if q == "" {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": false, "error": "缺少 q"})
+				continue
+			}
+			txt, err := dc.RAGSearch(ctx, q, 10)
+			if err != nil {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": false, "error": err.Error()})
+			} else {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": true, "result": txt})
+			}
+		case "run_preset":
+			preset, _ := args["preset"].(string)
+			preset = strings.TrimSpace(preset)
+			if preset == "" {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": false, "error": "缺少 preset"})
+				continue
+			}
+			params := map[string]string{}
+			if raw, ok := args["params"].(map[string]interface{}); ok {
+				for k, v := range raw {
+					switch t := v.(type) {
+					case string:
+						params[k] = t
+					case float64:
+						params[k] = fmt.Sprintf("%.0f", t)
+					case bool:
+						params[k] = fmt.Sprintf("%v", t)
+					default:
+						params[k] = fmt.Sprintf("%v", v)
+					}
+				}
+			}
+			tid, err := dc.CreatePresetTask(ctx, ip, preset, params)
+			if err != nil {
+				agg = append(agg, map[string]interface{}{"tool": name, "ok": false, "preset": preset, "error": err.Error()})
+				continue
+			}
+			tv, err := dc.WaitTask(ctx, tid, cfg.Agent.TaskPollInterval, cfg.Agent.TaskTimeout)
+			if err != nil {
+				agg = append(agg, map[string]interface{}{
+					"tool": name, "ok": false, "task_id": tid, "preset": preset, "error": err.Error(),
+				})
+				continue
+			}
+			out := tv.Output
+			if cfg.Agent.MaxOutputChars > 0 && len(out) > cfg.Agent.MaxOutputChars {
+				out = out[:cfg.Agent.MaxOutputChars] + fmt.Sprintf("\n... (截断，共 %d 字符，配置 agent.max_output_chars 可调)", len(tv.Output))
+			}
+			agg = append(agg, map[string]interface{}{
+				"tool": name, "ok": true, "task_id": tid, "preset": preset,
+				"status": tv.Status, "exit_code": tv.ExitCode, "msg": tv.Msg,
+				"output": out,
+			})
+		default:
+			agg = append(agg, map[string]interface{}{
+				"tool": name, "ok": false, "error": "未知工具名，仅支持 list_presets、rag_search、run_preset",
+			})
+		}
+	}
+	return agg
+}
+
+// RunSessionWithTimeout 包装 context 超时（整次会话）。
+func RunSessionWithTimeout(cfg *Root, ip, userQuestion string, sessionTimeout time.Duration, onTrace func(string)) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+	defer cancel()
+	return RunSession(ctx, cfg, ip, userQuestion, onTrace)
+}

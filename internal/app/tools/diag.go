@@ -1,0 +1,293 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/tuxbuddy/tuxai-service/internal/conf"
+)
+
+// DiagClient 监控诊断上游客户端（diagagent 多轮诊断 + diaglite 网关）。
+// 端点对齐 ops-mate diaglite/diagagent 的 HTTP API。
+type DiagClient struct {
+	agentBase   string // diagagent，如 http://127.0.0.1:8788
+	liteBase    string // diaglite，如 http://127.0.0.1:8787
+	authHeader  string // 完整头，如 "Authorization: Bearer xxx"
+	httpClient  *http.Client
+	pollEvery   time.Duration
+	waitTimeout time.Duration
+}
+
+// NewDiagClient 从配置构造；DiagagentBaseURL 为空时 diag 工具组不注册。
+func NewDiagClient(cfg *conf.DiagConfig) *DiagClient {
+	timeout := time.Duration(cfg.RequestTimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	wait := time.Duration(cfg.DefaultSessionTimeoutSec) * time.Second
+	if wait <= 0 {
+		wait = 30 * time.Minute
+	}
+	poll := time.Duration(cfg.PollIntervalSec * float64(time.Second))
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
+	return &DiagClient{
+		agentBase:   strings.TrimRight(cfg.DiagagentBaseURL, "/"),
+		liteBase:    strings.TrimRight(cfg.DiagliteBaseURL, "/"),
+		authHeader:  cfg.AuthHeader,
+		httpClient:  &http.Client{Timeout: timeout},
+		pollEvery:   poll,
+		waitTimeout: wait,
+	}
+}
+
+func (c *DiagClient) do(ctx context.Context, base, method, path string, body io.Reader) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.authHeader != "" {
+		if k, v, ok := strings.Cut(c.authHeader, ":"); ok {
+			req.Header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+		}
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("diag upstream %s%s: status %d: %s", base, path, resp.StatusCode, truncate(string(raw), 300))
+	}
+	var out map[string]any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("decode diag response: %w", err)
+		}
+	}
+	return out, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// createSession POST /v1/agent/sessions。
+func (c *DiagClient) createSession(ctx context.Context, ip, q string) (string, error) {
+	payload, _ := json.Marshal(map[string]string{"ip": ip, "q": q})
+	out, err := c.do(ctx, c.agentBase, http.MethodPost, "/v1/agent/sessions", strings.NewReader(string(payload)))
+	if err != nil {
+		return "", err
+	}
+	id, _ := out["id"].(string)
+	if id == "" {
+		return "", fmt.Errorf("diagagent returned no session id")
+	}
+	return id, nil
+}
+
+// getSession GET /v1/agent/sessions/{id}。
+func (c *DiagClient) getSession(ctx context.Context, id string) (map[string]any, error) {
+	return c.do(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+}
+
+// waitSession 轮询到终态（对齐上游 wait_session 语义）。
+func (c *DiagClient) waitSession(ctx context.Context, id string) (map[string]any, error) {
+	deadline := time.Now().Add(c.waitTimeout)
+	tick := time.NewTicker(c.pollEvery)
+	defer tick.Stop()
+	for {
+		sess, err := c.getSession(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		switch status, _ := sess["status"].(string); status {
+		case "success", "failed", "timeout", "cancelled":
+			return sess, nil
+		}
+		select {
+		case <-ctx.Done():
+			return sess, ctx.Err()
+		case <-tick.C:
+		}
+		if time.Now().After(deadline) {
+			sess["timed_out"] = true
+			return sess, nil
+		}
+	}
+}
+
+// DiagnoseMachineTool 发起多轮 LLM 诊断并等待最终报告。
+type DiagnoseMachineTool struct{ Client *DiagClient }
+
+func (t *DiagnoseMachineTool) Name() string { return "diagnose_machine" }
+
+func (t *DiagnoseMachineTool) Description() string {
+	return "对目标机器发起 AI 综合诊断：按问题自动选择只读检查项、收集证据并生成诊断报告（Markdown）。适合模糊问题，如\"机器负载高\"\"服务响应慢\"。"
+}
+
+func (t *DiagnoseMachineTool) Parameters() json.RawMessage {
+	return schemaObject([]string{"ip", "question"}, map[string]any{
+		"ip":       map[string]any{"type": "string", "description": "目标机 IP"},
+		"question": map[string]any{"type": "string", "description": "诊断问题（自然语言）"},
+		"timeout":  map[string]any{"type": "integer", "description": "最长等待秒数，默认 600"},
+	})
+}
+
+func (t *DiagnoseMachineTool) Execute(ctx context.Context, args json.RawMessage, _ *ToolContext) (any, error) {
+	var in struct {
+		IP       string `json:"ip"`
+		Question string `json:"question"`
+		Timeout  int    `json:"timeout"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	if in.IP == "" || in.Question == "" {
+		return nil, fmt.Errorf("ip and question are required")
+	}
+	runCtx := ctx
+	if in.Timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(in.Timeout)*time.Second)
+		defer cancel()
+	}
+	id, err := t.Client.createSession(runCtx, in.IP, in.Question)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := t.Client.waitSession(runCtx, id)
+	if err != nil && sess == nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// GetDiagnosisSessionTool 查询诊断会话详情。
+type GetDiagnosisSessionTool struct{ Client *DiagClient }
+
+func (t *GetDiagnosisSessionTool) Name() string { return "get_diagnosis_session" }
+func (t *GetDiagnosisSessionTool) Description() string {
+	return "按 ID 查询诊断会话状态与报告。"
+}
+func (t *GetDiagnosisSessionTool) Parameters() json.RawMessage {
+	return schemaObject([]string{"session_id"}, map[string]any{
+		"session_id": map[string]any{"type": "string", "description": "诊断会话 ID"},
+	})
+}
+
+func (t *GetDiagnosisSessionTool) Execute(ctx context.Context, args json.RawMessage, _ *ToolContext) (any, error) {
+	var in struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || in.SessionID == "" {
+		return nil, fmt.Errorf("session_id is required")
+	}
+	return t.Client.getSession(ctx, in.SessionID)
+}
+
+// ListRecentDiagnosisSessionsTool 最近诊断会话列表。
+type ListRecentDiagnosisSessionsTool struct{ Client *DiagClient }
+
+func (t *ListRecentDiagnosisSessionsTool) Name() string { return "list_recent_diagnosis_sessions" }
+func (t *ListRecentDiagnosisSessionsTool) Description() string {
+	return "列出最近的诊断会话（状态/问题/IP）。"
+}
+func (t *ListRecentDiagnosisSessionsTool) Parameters() json.RawMessage {
+	return schemaObject(nil, map[string]any{
+		"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
+	})
+}
+
+func (t *ListRecentDiagnosisSessionsTool) Execute(ctx context.Context, args json.RawMessage, _ *ToolContext) (any, error) {
+	var in struct {
+		Limit int `json:"limit"`
+	}
+	if len(args) > 0 {
+		_ = json.Unmarshal(args, &in)
+	}
+	if in.Limit <= 0 {
+		in.Limit = 10
+	}
+	return t.Client.do(ctx, t.Client.agentBase, http.MethodGet, fmt.Sprintf("/v1/agent/sessions?limit=%d", in.Limit), nil)
+}
+
+// ListDiagnosisPresetsTool 诊断检查项目录。
+type ListDiagnosisPresetsTool struct{ Client *DiagClient }
+
+func (t *ListDiagnosisPresetsTool) Name() string { return "list_diagnosis_presets" }
+func (t *ListDiagnosisPresetsTool) Description() string {
+	return "列出可用的只读诊断检查项（preset 目录）。"
+}
+func (t *ListDiagnosisPresetsTool) Parameters() json.RawMessage {
+	return schemaObject(nil, map[string]any{})
+}
+
+func (t *ListDiagnosisPresetsTool) Execute(ctx context.Context, _ json.RawMessage, _ *ToolContext) (any, error) {
+	return t.Client.do(ctx, t.Client.liteBase, http.MethodGet, "/v1/catalog?compact=1", nil)
+}
+
+// SearchDiagnosisKBTool 诊断知识库检索（diaglite 内置 RAG）。
+type SearchDiagnosisKBTool struct{ Client *DiagClient }
+
+func (t *SearchDiagnosisKBTool) Name() string { return "search_diagnosis_kb" }
+func (t *SearchDiagnosisKBTool) Description() string {
+	return "在诊断知识库（运维文档语料）中检索相关条目。"
+}
+func (t *SearchDiagnosisKBTool) Parameters() json.RawMessage {
+	return schemaObject([]string{"query"}, map[string]any{
+		"query": map[string]any{"type": "string", "description": "检索关键词"},
+		"limit": map[string]any{"type": "integer", "description": "条数，默认 5"},
+	})
+}
+
+func (t *SearchDiagnosisKBTool) Execute(ctx context.Context, args json.RawMessage, _ *ToolContext) (any, error) {
+	var in struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || in.Query == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+	if in.Limit <= 0 {
+		in.Limit = 5
+	}
+	return t.Client.do(ctx, t.Client.liteBase, http.MethodGet,
+		fmt.Sprintf("/v1/rag/search?q=%s&limit=%d", urlQueryEscape(in.Query), in.Limit), nil)
+}
+
+func urlQueryEscape(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, " ", "%20"), "&", "%26")
+}
+
+// RegisterDiagTools 组装 diag 工具；DiagagentBaseURL 未配置时跳过。
+func RegisterDiagTools(r *Registry, cfg *conf.DiagConfig) bool {
+	if cfg == nil || cfg.DiagagentBaseURL == "" {
+		return false
+	}
+	c := NewDiagClient(cfg)
+	r.Register(&DiagnoseMachineTool{Client: c})
+	r.Register(&GetDiagnosisSessionTool{Client: c})
+	r.Register(&ListRecentDiagnosisSessionsTool{Client: c})
+	if cfg.DiagliteBaseURL != "" {
+		r.Register(&ListDiagnosisPresetsTool{Client: c})
+		r.Register(&SearchDiagnosisKBTool{Client: c})
+	}
+	return true
+}
