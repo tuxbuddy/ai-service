@@ -1,4 +1,4 @@
-.PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent docker-build
+.PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent docker-build package-deb package-rpm
 
 APP_NAME=tuxai-service
 MODULE_NAME=github.com/tuxbuddy/tuxai-service
@@ -54,6 +54,22 @@ fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './.git/*')
 
 # ===== Docker =====
+
+# ===== 多发行版打包（nfpm：deb / rpm）=====
+
+ARCH := $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+
+## package-deb: Build .deb via nfpm (requires nfpm: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest)
+package-deb: build
+	@command -v nfpm >/dev/null 2>&1 || { echo "nfpm 未安装：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"; exit 1; }
+	@mkdir -p dist
+	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p deb -f nfpm.yaml -t dist/tuxai-service_$(VERSION)_$(ARCH).deb
+
+## package-rpm: Build .rpm via nfpm
+package-rpm: build
+	@command -v nfpm >/dev/null 2>&1 || { echo "nfpm 未安装：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"; exit 1; }
+	@mkdir -p dist
+	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p rpm -f nfpm.yaml -t dist/tuxai-service-$(VERSION).$(ARCH).rpm
 
 docker-build:
 	docker build -t $(APP_NAME):latest .

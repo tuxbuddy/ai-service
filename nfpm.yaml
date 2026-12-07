@@ -1,0 +1,50 @@
+# nfpm 打包配置：同一份描述产出 deb 与 rpm（tuxai-service + diaglite + diagagent）。
+# 用法：
+#   go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+#   make package-deb package-rpm
+name: tuxai-service
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: TuxAI Service Authors <tuxai@tuxbuddy.dev>
+description: >
+  TuxAI Service - AI chat & tool orchestration service (OpenAI-compatible
+  SSE chat, tools, diagnostics gateway). Supports Ubuntu, Debian, CentOS,
+  Rocky and OpenCloudOS.
+vendor: TuxAI Service Project
+homepage: https://github.com/tuxbuddy/tuxai-service
+license: GPL-2.0
+
+contents:
+  - src: bin/tuxai-service
+    dst: /usr/local/bin/tuxai-service
+  - src: bin/diaglite
+    dst: /usr/local/bin/diaglite
+  - src: bin/diagagent
+    dst: /usr/local/bin/diagagent
+  - src: configs/config.yaml.example
+    dst: /etc/tuxai-service/config.yaml
+    type: config
+  - src: configs/diaglite.yaml.example
+    dst: /etc/tuxai-service/diaglite.yaml.example
+    type: config
+  - src: configs/diagagent.yaml.example
+    dst: /etc/tuxai-service/diagagent.yaml.example
+    type: config
+  - src: deploy/systemd/tuxai-service.service
+    dst: /lib/systemd/system/tuxai-service.service
+    type: config
+
+scripts:
+  postinstall: scripts/packaging/postinstall.sh
+  prerm: scripts/packaging/prerm.sh
+
+overrides:
+  deb:
+    depends:
+      - libc6
+  rpm:
+    depends:
+      - glibc
