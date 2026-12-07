@@ -170,12 +170,9 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	out := make(chan Event, 128)
 	started := time.Now()
 
-	sess, isNew, userInput, err := s.resolveSession(ctx, req, uctx)
+	sess, _, userInput, err := s.resolveSession(ctx, req, uctx)
 	if err != nil {
 		return nil, "", err
-	}
-	if isNew {
-		out <- Event{Type: EventData, Data: map[string]any{"session_id": sess.SessionID}}
 	}
 
 	// llmCtx 独立于 HTTP 请求生命周期（SSE 断开即取消）。

@@ -22,37 +22,37 @@ var ErrSessionNotFound = errors.New("session not found")
 
 // Session 领域视图（表模型 + 解析后的 JSON 字段）。
 type Session struct {
-	SessionID       string
-	UserID          string
-	UserFullName    string
-	Summary         string
-	Status          int
-	EnabledMCPTools []string
-	CancelRequested bool
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	SessionID       string    `json:"session_id"`
+	UserID          string    `json:"user_id"`
+	UserFullName    string    `json:"user_full_name"`
+	Summary         string    `json:"summary"`
+	Status          int       `json:"status"`
+	EnabledMCPTools []string  `json:"enabled_mcp_tools,omitempty"`
+	CancelRequested bool      `json:"cancel_requested"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // Message 领域视图。
 type Message struct {
-	ID             int64
-	SessionID      string
-	MessageID      string
-	Role           string
-	Content        string
-	Reasoning      string
-	Parts          json.RawMessage
-	ConfirmRequest json.RawMessage
-	Extra          json.RawMessage
-	Timestamp      int64
-	Seq            int
+	ID             int64           `json:"id"`
+	SessionID      string          `json:"session_id"`
+	MessageID      string          `json:"message_id"`
+	Role           string          `json:"role"`
+	Content        string          `json:"content"`
+	Reasoning      string          `json:"reasoning,omitempty"`
+	Parts          json.RawMessage `json:"parts,omitempty"`
+	ConfirmRequest json.RawMessage `json:"confirm_request,omitempty"`
+	Extra          json.RawMessage `json:"extra,omitempty"`
+	Timestamp      int64           `json:"timestamp"`
+	Seq            int             `json:"seq"`
 }
 
 // InvolvedAgent 领域视图。
 type InvolvedAgent struct {
-	Name            string
-	Endpoint        string
-	AgentExternalID string
+	Name            string `json:"name"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	AgentExternalID string `json:"agent_external_id,omitempty"`
 }
 
 // Store 会话仓储。
