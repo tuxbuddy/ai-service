@@ -1,0 +1,116 @@
+// Package model GORM 模型：对齐上游 ai-service MySQL schema
+// （sql/0001_initial_schema.up.sql），SQLite / MySQL / PostgreSQL 通用。
+package model
+
+import "time"
+
+// V2Session 会话主表（v2_sessions）。
+type V2Session struct {
+	SessionID    string `gorm:"column:session_id;primaryKey;size:64"`
+	UserID       string `gorm:"column:user_id;size:128;index:idx_v2s_user_status,priority:1"`
+	UserFullName string `gorm:"column:user_full_name;size:255"`
+	Summary      string `gorm:"column:summary;type:text"`
+	// Status 会话状态：0=active 1=closed（对齐上游 INT 语义）。
+	Status int `gorm:"column:status;default:0;index:idx_v2s_user_status,priority:2"`
+	// EnabledMCPTools 启用的 MCP 工具名列表（JSON 数组字符串）。
+	EnabledMCPTools string `gorm:"column:enabled_mcp_tools;type:text"`
+	// CancelRequestedAt 请求取消时间；非空 = 会话流需尽快终止。
+	CancelRequestedAt *time.Time `gorm:"column:cancel_requested_at"`
+	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt         time.Time  `gorm:"column:updated_at;autoUpdateTime;index"`
+}
+
+func (V2Session) TableName() string { return "v2_sessions" }
+
+// 会话状态常量。
+const (
+	SessionStatusActive int = 0
+	SessionStatusClosed int = 1
+)
+
+// V2SessionMessage 会话消息（v2_session_messages）；seq 会话内单调递增。
+type V2SessionMessage struct {
+	ID      int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	Session string `gorm:"column:session_id;size:64;uniqueIndex:uniq_v2m_session_seq,priority:1"`
+	// MessageID 消息全局 ID（uuid）。
+	MessageID string `gorm:"column:message_id;size:64;index"`
+	// Role user | assistant | system | tool。
+	Role string `gorm:"column:role;size:32"`
+	// Content 文本正文。
+	Content string `gorm:"column:content;type:text"`
+	// Reasoning 思考过程（deep think / reasoning_content）。
+	Reasoning string `gorm:"column:reasoning;type:text"`
+	// Parts 多模态内容片段（原始 JSON 数组；可空）。
+	Parts string `gorm:"column:parts;type:text"`
+	// ConfirmRequest 用户确认请求（原始 JSON；可空）。工具确认流写入。
+	ConfirmRequest string `gorm:"column:confirm_request;type:text"`
+	// Extra 附加元数据（原始 JSON；可空）。
+	Extra string `gorm:"column:extra;type:text"`
+	// Timestamp 毫秒时间戳。
+	Timestamp int64 `gorm:"column:timestamp"`
+	Seq       int   `gorm:"column:seq;uniqueIndex:uniq_v2m_session_seq,priority:2"`
+}
+
+func (V2SessionMessage) TableName() string { return "v2_session_messages" }
+
+// V2SessionInvolvedAgent 会话涉及的子 Agent / 远端 Agent（v2_session_involved_agents）。
+type V2SessionInvolvedAgent struct {
+	ID              int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	Session         string `gorm:"column:session_id;size:64;uniqueIndex:uniq_v2sia_session_name,priority:1"`
+	Name            string `gorm:"column:name;size:128;uniqueIndex:uniq_v2sia_session_name,priority:2"`
+	Endpoint        string `gorm:"column:endpoint;size:255"`
+	AgentExternalID string `gorm:"column:agent_external_id;size:128"`
+}
+
+func (V2SessionInvolvedAgent) TableName() string { return "v2_session_involved_agents" }
+
+// ChatSession 旧版 v1 会话表（chat_sessions），保留最小兼容面。
+type ChatSession struct {
+	SessionID string `gorm:"column:session_id;primaryKey;size:64"`
+	StaffName string `gorm:"column:staff_name;size:128"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"`
+}
+
+func (ChatSession) TableName() string { return "chat_sessions" }
+
+// UserPreference 用户偏好（user_preferences）：启用的 MCP 工具列表。
+type UserPreference struct {
+	UserID          string `gorm:"column:user_id;primaryKey;size:128"`
+	EnabledMCPTools string `gorm:"column:enabled_mcp_tools;type:text"`
+	CreatedAt       time.Time `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt       time.Time `gorm:"column:updated_at;autoUpdateTime"`
+}
+
+func (UserPreference) TableName() string { return "user_preferences" }
+
+// AgentLog 请求审计日志（agent_logs）。
+type AgentLog struct {
+	ID          int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	Session     string `gorm:"column:session_id;size:64;index"`
+	UserID      string `gorm:"column:user_id;size:128;index"`
+	RequestType string `gorm:"column:request_type;size:64"`
+	Type        string `gorm:"column:type;size:64"`
+	// RequestTime 毫秒时间戳（对齐上游 BIGINT）。
+	RequestTime int64  `gorm:"column:request_time;index"`
+	StartedAt   int64  `gorm:"column:started_at"`
+	EndedAt     int64  `gorm:"column:ended_at"`
+	Payload     string `gorm:"column:payload;type:text"`
+}
+
+func (AgentLog) TableName() string { return "agent_logs" }
+
+// AgentMemory 机器记忆（agent_memory）。
+type AgentMemory struct {
+	ID        int64  `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID    string `gorm:"column:user_id;size:128;index:idx_am_user_updated,priority:1"`
+	MachineIP string `gorm:"column:machine_ip;size:64;index"`
+	Title     string `gorm:"column:title;size:255"`
+	Content   string `gorm:"column:content;type:text"`
+	// Tags JSON 数组字符串。
+	Tags      string `gorm:"column:tags;type:text"`
+	Payload   string `gorm:"column:payload;type:text"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime;index:idx_am_user_updated,priority:2"`
+}
+
+func (AgentMemory) TableName() string { return "agent_memory" }

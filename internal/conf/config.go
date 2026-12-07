@@ -19,6 +19,8 @@ type Config struct {
 	Auth            AuthConfig
 	LLM             LLMConfig
 	Integration     IntegrationConfig
+	Diag            DiagConfig
+	Agent           AgentBehaviorConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
 	CORSAllowOrigins []string
@@ -28,7 +30,8 @@ type Config struct {
 
 // AppConfig 应用标识（服务名 / 版本元数据）。
 type AppConfig struct {
-	Name string
+	Name    string
+	Version string
 }
 
 type ServerConfig struct {
@@ -47,8 +50,7 @@ type DatabaseConfig struct {
 	User     string
 	Password string
 	// DBName sqlite 时为文件路径；mysql/postgres 为库名。
-	DBName   string
-	Params string
+	DBName string
 	DSN    string
 }
 
@@ -68,38 +70,91 @@ type RedisConfig struct {
 }
 
 type AuthConfig struct {
-	// JWTSecret 会话令牌签名密钥；未设置时告警并使用开发密钥。
+	// JWTSecret 本地 HS256 校验密钥；空 = 仅当 Provider 未提供上游密钥时告警。
 	JWTSecret string
-	Issuer    string
-	// TokenTTLHours 会话令牌有效期；缺省 24。
-	TokenTTLHours int
+	// JWTAlgorithm HS256（缺省）| RS256（JWTSecret 为 PEM 公钥）。
+	JWTAlgorithm string
+	Issuer       string
+	// Audience 可选 aud 校验；空 = 不校验。
+	Audience string
+	// LeewaySeconds 时钟偏移容忍；缺省 30。
+	LeewaySeconds int
+	// PassPaths 免鉴权路径（精确匹配）；健康检查默认在内。
+	PassPaths []string
+	// JWTHeadKey 把验证过的用户 JWT 转发上游时使用的头名；缺省 Authorization。
+	JWTHeadKey string
 }
 
 // LLMConfig OpenAI 兼容推理服务；BaseURL 为空时对话接口返回未配置错误。
 type LLMConfig struct {
+	// Name 注册名（models 列表 id）；缺省 default。
+	Name string
+	// Provider 仅作展示（openai/glm/deepseek/…）。
+	Provider     string
+	DisplayName  string
+	Description  string
 	BaseURL      string
 	APIKey       string
 	Model        string
 	SystemPrompt string
-	TimeoutSec   int
-	// MaxToolHops 单轮对话最多工具调用往返数；缺省 8。
+	// DeepThink models 列表的 deep_think 标记。
+	DeepThink bool
+	// TimeoutSec 单次上游请求超时；缺省 300（SSE 长流）。
+	TimeoutSec int
+	// MaxToolHops 单轮对话最多工具调用往返数；缺省 16。
 	MaxToolHops int
+	// Temperature 缺省 0.7。
+	Temperature float64
+	// MaxTokens 每次补全上限；0 = 上游默认。
+	MaxTokens int
+	// ExtraYAML 额外 LLM 段（YAML 数组，与默认 provider 合并注册）。
+	ExtraYAML string
 }
 
-// IntegrationConfig 可选外部集成；BaseURL 为空 = 该集成关闭，运行时不拨号。
+// IntegrationConfig 可选外部集成；Host/BaseURL 为空 = 该集成关闭，运行时不拨号。
 type IntegrationConfig struct {
-	// Manager 管控面（manage-service / 兼容 旧系统控制面 语义的 REST）。
+	// Manager 管控面（manage-service / 旧系统控制面 语义 REST）。启用 ocm_* 工具。
 	ManagerBaseURL string
 	ManagerToken   string
-	// Diag 监控诊断（diaglite 任务网关 + diagagent 多轮诊断）。
+	// MsgETL 时序指标旁路（legacy /trpc.ocmanager.msg_etl.Metrics/*）。启用 ai_metrics_* 工具。
+	MsgETLBaseURL string
+	// PermissionProvider 上游密钥解析（query_jwt_secret）；空 = 使用本地 JWTSecret。
+	PermissionProviderURL string
+	// IMGateway 企业微信通道； Enabled 缺省 false。
+	IMGatewayEnabled bool
+	WecomBotID       string
+	WecomBotSecret   string
+}
+
+// DiagConfig 监控诊断（diaglite 任务网关 + diagagent 多轮诊断）。
+// DiagagentBaseURL 为空时 diag 工具组不注册。
+type DiagConfig struct {
 	DiagliteBaseURL  string
 	DiagagentBaseURL string
-	DiagAuthToken    string
-	// IMGateway / MsgETL / PermissionProvider 存量平台旁路集成。
-	IMGatewayBaseURL      string
-	MsgETLBaseURL         string
-	PermissionProviderURL string
-	PermissionToken       string
+	// AuthHeader 可选，如 "Authorization: Bearer xxx"。
+	AuthHeader string
+	// DefaultSessionTimeoutSec diagagent 会话默认等待上限；缺省 1800。
+	DefaultSessionTimeoutSec int
+	// PollIntervalSec 轮询间隔；缺省 5。
+	PollIntervalSec float64
+	// RequestTimeoutSec HTTP 请求超时；缺省 15。
+	RequestTimeoutSec int
+}
+
+// AgentBehaviorConfig 服务侧行为参数。
+type AgentBehaviorConfig struct {
+	// SuggestedQuestions 建议问题列表（YAML/env CSV）。
+	SuggestedQuestions []string
+	// SkillDirectories 额外技能目录。
+	SkillDirectories []string
+	// MCPConfigFile Claude Desktop 兼容 mcp.json 路径；空 = 配置目录旁 mcp.json。
+	MCPConfigFile string
+	// ReloadIntervalSec 配置热加载轮询间隔；0 = 关闭；缺省 60。
+	ReloadIntervalSec int
+	// SessionSummary 启用后台会话摘要生成；缺省 true。
+	SessionSummary bool
+	// KeepAliveIntervalSec SSE 保活注释间隔；缺省 15。
+	KeepAliveIntervalSec int
 }
 
 type TracingConfig struct {
@@ -178,7 +233,8 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		App: AppConfig{
-			Name: config.GetStringWithDefault("APP_NAME", "tuxai-service"),
+			Name:    config.GetStringWithDefault("APP_NAME", "tuxai-service"),
+			Version: config.GetStringWithDefault("APP_VERSION", "0.1.0"),
 		},
 		Server: ServerConfig{
 			Host:         config.GetStringWithDefault("SERVER_HOST", "0.0.0.0"),
@@ -199,27 +255,52 @@ func Load() (*Config, error) {
 		},
 		Auth: AuthConfig{
 			JWTSecret:     config.GetStringWithDefault("AUTH_JWT_SECRET", ""),
-			Issuer:        config.GetStringWithDefault("AUTH_ISSUER", "tuxai-service"),
-			TokenTTLHours: config.GetIntWithDefault("AUTH_TOKEN_TTL_HOURS", 24),
+			JWTAlgorithm:  config.GetStringWithDefault("AUTH_JWT_ALGORITHM", "HS256"),
+			Issuer:        config.GetStringWithDefault("AUTH_ISSUER", ""),
+			Audience:      config.GetStringWithDefault("AUTH_JWT_AUDIENCE", ""),
+			LeewaySeconds: config.GetIntWithDefault("AUTH_LEEWAY_SECONDS", 30),
+			JWTHeadKey:    config.GetStringWithDefault("AUTH_JWT_HEAD_KEY", "Authorization"),
 		},
 		LLM: LLMConfig{
+			Name:         config.GetStringWithDefault("LLM_NAME", "default"),
+			Provider:     config.GetStringWithDefault("LLM_PROVIDER", "openai"),
+			DisplayName:  config.GetStringWithDefault("LLM_DISPLAY_NAME", "Default LLM"),
+			Description:  config.GetStringWithDefault("LLM_DESCRIPTION", "OpenAI-compatible chat model"),
 			BaseURL:      strings.TrimRight(config.GetStringWithDefault("LLM_BASE_URL", ""), "/"),
 			APIKey:       config.GetStringWithDefault("LLM_API_KEY", ""),
 			Model:        config.GetStringWithDefault("LLM_MODEL", ""),
 			SystemPrompt: config.GetStringWithDefault("LLM_SYSTEM_PROMPT", ""),
-			TimeoutSec:   config.GetIntWithDefault("LLM_TIMEOUT_SEC", 120),
-			MaxToolHops:  config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", 8),
+			DeepThink:    boolWithDefault("LLM_DEEP_THINK", false),
+			TimeoutSec:   config.GetIntWithDefault("LLM_TIMEOUT_SEC", 300),
+			MaxToolHops:  config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", 16),
+			Temperature:  floatWithDefault("LLM_TEMPERATURE", 0.7),
+			MaxTokens:    config.GetIntWithDefault("LLM_MAX_TOKENS", 0),
+			ExtraYAML:    config.GetStringWithDefault("LLM_EXTRA_YAML", ""),
 		},
 		Integration: IntegrationConfig{
 			ManagerBaseURL:        strings.TrimRight(config.GetStringWithDefault("MANAGER_BASE_URL", ""), "/"),
 			ManagerToken:          config.GetStringWithDefault("MANAGER_TOKEN", ""),
-			DiagliteBaseURL:       strings.TrimRight(config.GetStringWithDefault("DIAGLITE_BASE_URL", ""), "/"),
-			DiagagentBaseURL:      strings.TrimRight(config.GetStringWithDefault("DIAGAGENT_BASE_URL", ""), "/"),
-			DiagAuthToken:         config.GetStringWithDefault("DIAG_AUTH_TOKEN", ""),
-			IMGatewayBaseURL:      strings.TrimRight(config.GetStringWithDefault("IM_GATEWAY_BASE_URL", ""), "/"),
 			MsgETLBaseURL:         strings.TrimRight(config.GetStringWithDefault("MSG_ETL_BASE_URL", ""), "/"),
 			PermissionProviderURL: strings.TrimRight(config.GetStringWithDefault("PERMISSION_PROVIDER_URL", ""), "/"),
-			PermissionToken:       config.GetStringWithDefault("PERMISSION_TOKEN", ""),
+			IMGatewayEnabled:      boolWithDefault("IM_GATEWAY_ENABLED", false),
+			WecomBotID:            config.GetStringWithDefault("WECOM_BOT_ID", ""),
+			WecomBotSecret:        config.GetStringWithDefault("WECOM_BOT_SECRET", ""),
+		},
+		Diag: DiagConfig{
+			DiagliteBaseURL:          strings.TrimRight(config.GetStringWithDefault("DIAGLITE_BASE_URL", ""), "/"),
+			DiagagentBaseURL:         strings.TrimRight(config.GetStringWithDefault("DIAGAGENT_BASE_URL", ""), "/"),
+			AuthHeader:               config.GetStringWithDefault("DIAG_AUTH_HEADER", ""),
+			DefaultSessionTimeoutSec: config.GetIntWithDefault("DIAG_DEFAULT_SESSION_TIMEOUT", 1800),
+			PollIntervalSec:          floatWithDefault("DIAG_POLL_INTERVAL_SECONDS", 5.0),
+			RequestTimeoutSec:        config.GetIntWithDefault("DIAG_REQUEST_TIMEOUT_SECONDS", 15),
+		},
+		Agent: AgentBehaviorConfig{
+			SuggestedQuestions:   csvOrYAML(config.Get("AGENT_SUGGESTED_QUESTIONS")),
+			SkillDirectories:     csv(config.Get("AGENT_SKILL_DIRECTORIES")),
+			MCPConfigFile:        config.GetStringWithDefault("AGENT_MCP_CONFIG_FILE", ""),
+			ReloadIntervalSec:    config.GetIntWithDefault("AGENT_RELOAD_INTERVAL_SEC", 60),
+			SessionSummary:       boolWithDefault("AGENT_SESSION_SUMMARY", true),
+			KeepAliveIntervalSec: config.GetIntWithDefault("AGENT_KEEPALIVE_INTERVAL_SEC", 15),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{
@@ -245,14 +326,10 @@ func Load() (*Config, error) {
 
 	// CORS 白名单：逗号分隔。
 	if origins := config.Get("CORS_ALLOW_ORIGINS"); origins != "" {
-		for _, o := range strings.Split(origins, ",") {
-			if o = strings.TrimSpace(o); o != "" {
-				cfg.CORSAllowOrigins = append(cfg.CORSAllowOrigins, o)
-			}
-		}
+		cfg.CORSAllowOrigins = csv(origins)
 	}
 
-	// Redis 可选：ENABLE_REDIS=true 或 REDIS_ADDR 非空才启用。
+	// Redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用。
 	redisAddr := config.Get("REDIS_ADDR")
 	enabledRedis := false
 	if v, ok := config.GetBool("ENABLE_REDIS"); ok {
@@ -262,24 +339,55 @@ func Load() (*Config, error) {
 		cfg.Redis = &RedisConfig{
 			Addr:     redisAddr,
 			Password: config.GetStringWithDefault("REDIS_PASSWORD", ""),
-			DB:       config.GetIntWithDefault("REDIS_DB", 0),
+			DB:       config.GetIntWithDefault("REDIS_DB", 1),
 		}
 	}
 
-	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" {
-		return nil, fmt.Errorf("AUTH_JWT_SECRET is required in release mode")
+	// 免鉴权路径：默认健康检查，可 CSV 追加。
+	cfg.Auth.PassPaths = []string{"/health", "/api/v2/ai/health", "/metrics", "/ping"}
+	for _, p := range csv(config.Get("AUTH_PASS_PATHS")) {
+		cfg.Auth.PassPaths = append(cfg.Auth.PassPaths, p)
+	}
+
+	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" && cfg.Integration.PermissionProviderURL == "" {
+		return nil, fmt.Errorf("AUTH_JWT_SECRET or PERMISSION_PROVIDER_URL is required in release mode")
 	}
 	return cfg, nil
 }
 
-// atoiDefault 供 YAML 底解析使用（保留给后续 fileConfig 扩展）。
-func atoiDefault(s string, def int) int {
+func csv(s string) []string {
 	if s == "" {
-		return def
+		return nil
 	}
-	v, err := strconv.Atoi(s)
-	if err != nil {
-		return def
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
 	}
-	return v
+	return out
+}
+
+func csvOrYAML(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return csv(s)
+}
+
+// boolWithDefault / floatWithDefault：core/config 只有 bool/float 的双返回变体。
+func boolWithDefault(key string, def bool) bool {
+	if v, ok := config.GetBool(key); ok {
+		return v
+	}
+	return def
+}
+
+func floatWithDefault(key string, def float64) float64 {
+	if v := config.Get(key); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return def
 }
