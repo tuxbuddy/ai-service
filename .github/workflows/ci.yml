@@ -41,5 +41,14 @@ jobs:
         with:
           go-version: '1.26'
           cache: true
+      - name: 安装构建依赖（发行版最小镜像缺 CA/git）
+        run: |
+          if command -v apt-get >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y -qq ca-certificates git
+          elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y ca-certificates git && update-ca-trust || true
+          elif command -v yum >/dev/null 2>&1; then
+            yum install -y ca-certificates git && update-ca-trust || true
+          fi
       - name: go build（多发行版 glibc 环境编译冒烟）
         run: go build ./...
