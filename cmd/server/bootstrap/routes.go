@@ -37,5 +37,8 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) *tools.Registry {
 	if tools.RegisterDiagTools(reg, &cfg.Diag) {
 		logger.Info("diag tools registered", "diagagent", cfg.Diag.DiagagentBaseURL)
 	}
+	if tools.RegisterManagerTools(reg, &cfg.Integration) {
+		logger.Info("manager tools registered", "manager", cfg.Integration.ManagerBaseURL)
+	}
 	return reg
 }

@@ -427,7 +427,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				return
 			}
 
-			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID}
+			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT}
 
 			// 需要确认的工具：保存 pending + user_confirm 事件 + 挂起返回。
 			if needs, confirmID := s.checkConfirm(tc, sess, tctx); needs {

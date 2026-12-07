@@ -18,6 +18,8 @@ type ToolContext struct {
 	UserID    string
 	// MachineIP 可选（记忆归属 / 诊断目标默认值）。
 	MachineIP string
+	// RawJWT 用户原始令牌（转发上游时透传；ManagerClient 未配静态令牌时使用）。
+	RawJWT string
 }
 
 // Tool 服务端工具接口。
