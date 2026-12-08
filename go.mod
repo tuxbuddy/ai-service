@@ -57,6 +57,8 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
+	github.com/oagentkit/guardx v0.30.1 // indirect
+	github.com/oagentkit/textx v0.14.1 // indirect
 	github.com/oekit/authx v0.17.1 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
 	github.com/oekit/logx/hlog v0.1.14 // indirect

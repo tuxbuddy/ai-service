@@ -160,6 +160,9 @@ type AgentBehaviorConfig struct {
 	SessionSummary bool
 	// KeepAliveIntervalSec SSE 保活注释间隔；缺省 15。
 	KeepAliveIntervalSec int
+	// ContextWindowTurns 历史滚动窗口（问答轮数；textx/conversation.Split）。
+	// 0 = 不限（兼容旧行为）；正数时更早轮次压缩为前缀摘要注入。
+	ContextWindowTurns int
 }
 
 type TracingConfig struct {
@@ -308,6 +311,7 @@ func Load() (*Config, error) {
 			ReloadIntervalSec:    config.GetIntWithDefault("AGENT_RELOAD_INTERVAL_SEC", 60),
 			SessionSummary:       boolWithDefault("AGENT_SESSION_SUMMARY", true),
 			KeepAliveIntervalSec: config.GetIntWithDefault("AGENT_KEEPALIVE_INTERVAL_SEC", 15),
+			ContextWindowTurns:   config.GetIntWithDefault("CONTEXT_WINDOW_TURNS", 0),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{

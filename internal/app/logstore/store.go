@@ -8,6 +8,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oagentkit/guardx/logredact"
+
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
@@ -22,7 +24,9 @@ func NewStore() *Store { return &Store{db: db.GetDB()} }
 
 // SaveRequest 记录一次请求/响应审计。
 func (s *Store) SaveRequest(ctx context.Context, entry RequestLog) error {
+	// 审计载荷落库前统一脱敏（guardx/logredact：连接串/URL/头凭据打码）。
 	payload, _ := json.Marshal(entry.Payload)
+	payload = logredact.RedactJSON(payload)
 	row := model.AgentLog{
 		Session:     entry.SessionID,
 		UserID:      entry.UserID,

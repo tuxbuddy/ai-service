@@ -117,6 +117,10 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8m
 github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOFAw7w=
 github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
 github.com/nyaruka/phonenumbers v1.0.55/go.mod h1:sDaTZ/KPX5f8qyV9qN+hIm+4ZBARJrupC6LuhshJq1U=
+github.com/oagentkit/guardx v0.30.1 h1:w1k/L3Z6sSfoOMDk6eRn8+HVof1oZEMUxiEAt/DeCBg=
+github.com/oagentkit/guardx v0.30.1/go.mod h1:iM4UEDE7q1IO47lTWh937wuJUaXiPQb78nJrORWEkiU=
+github.com/oagentkit/textx v0.14.1 h1:GOiA8oR5e6mTtTsyAeMKLaGo4PzD4+Sj/raVZQXLtUE=
+github.com/oagentkit/textx v0.14.1/go.mod h1:BFi4ek2zvqJqM6L8tuYtde8VY692jPa+6Bg/KnaFqLs=
 github.com/oekit/authx v0.17.1 h1:4htRzVKqc0Yna2AYbRcJ/rcY5YSxAlegBZCg6Xq7kOA=
 github.com/oekit/authx v0.17.1/go.mod h1:g4eT30TVeQPs2AmRp7kJDvgOCdgzvfZCrjYDnO5/ZDY=
 github.com/oekit/bootstrap v0.9.1 h1:708QwclqKvDh1mpuagjbg1hlKmtF4Rs8S6c7hx7Mlp8=
