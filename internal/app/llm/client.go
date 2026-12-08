@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/concurrency/async"
+
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
 
@@ -247,7 +249,7 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 		return nil, err
 	}
 	ch := make(chan StreamEvent, 64)
-	go func() {
+	async.GoSafe(func() {
 		defer resp.Body.Close()
 		defer close(ch)
 		acc := newStreamAccumulator()
@@ -296,7 +298,7 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 				return
 			}
 		}
-	}()
+	})
 	return ch, nil
 }
 

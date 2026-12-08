@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // HTTPTransport implements Transport for HTTP streaming communication.
@@ -147,14 +149,14 @@ func (t *HTTPTransport) Receive(ctx context.Context) ([]byte, error) {
 	}
 	resCh := make(chan readResult, 1)
 
-	go func() {
+	async.GoSafe(func() {
 		// bufio.Reader.ReadBytes will buffer until newline; if a peer
 		// never emits one we want to fail loudly rather than silently
 		// growing the buffer. We therefore read byte-by-byte through a
 		// length-limited helper for the unbounded case.
 		data, err := readLineLimited(reader, MaxMessageBytes)
 		resCh <- readResult{data, err}
-	}()
+	})
 
 	select {
 	case r := <-resCh:

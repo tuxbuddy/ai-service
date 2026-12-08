@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // stderrLogTailBytes is the maximum number of stderr bytes preserved
@@ -265,9 +267,9 @@ func (t *StdioTransport) Send(ctx context.Context, message []byte) error {
 	}
 
 	done := make(chan error, 1)
-	go func() {
+	async.GoSafe(func() {
 		done <- w.Write(message)
-	}()
+	})
 
 	select {
 	case err := <-done:
@@ -306,10 +308,10 @@ func (t *StdioTransport) Receive(ctx context.Context) ([]byte, error) {
 	}
 	resultChan := make(chan readResult, 1)
 
-	go func() {
+	async.GoSafe(func() {
 		message, err := reader.Read()
 		resultChan <- readResult{message, err}
-	}()
+	})
 
 	select {
 	case result := <-resultChan:

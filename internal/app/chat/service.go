@@ -216,14 +216,14 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 
 	// 过期锚点：deny-by-default，直接 timed_out 收敛，不进编排（kernel/deadline）。
 	if s.deadline > 0 && s.anchors.Remaining(sess.SessionID, s.deadline) <= 0 {
-		go func() {
+		async.GoSafe(func() {
 			defer close(out)
 			out <- Event{Type: EventCancel, Data: map[string]any{
 				"reason": "session_deadline", "timed_out": true}}
 			emit(out, Event{Type: EventMetrics, Data: map[string]any{"duration_ms": int64(0)}})
 			emit(out, Event{Type: EventDone, Data: map[string]any{
 				"finish_reason": "timed_out", "session_id": sess.SessionID, "query_id": req.QueryID}})
-		}()
+		})
 		return out, sess.SessionID, nil
 	}
 
@@ -242,20 +242,20 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	s.turns.add(sess.SessionID, turn)
 
 	ch := make(chan struct{})
-	go func() {
+	async.GoSafe(func() {
 		// 活跃轮注销挂在 runLoop 结束（不能挂 Stream——Stream 启动完
 		// goroutine 即返回，挂这儿注册表瞬间就空了，steer 永远 404）。
 		defer s.turns.remove(sess.SessionID)
 		defer llmCancel()
 		defer close(ch)
 		s.runLoop(llmCtx, out, req, uctx, sess, userInput, started, turn)
-	}()
+	})
 
 	// 转发 goroutine：runLoop 写 out；llmCtx 结束后关闭 out。
-	go func() {
+	async.GoSafe(func() {
 		<-ch
 		close(out)
-	}()
+	})
 	return out, sess.SessionID, nil
 }
 

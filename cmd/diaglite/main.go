@@ -23,6 +23,8 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/diag/store"
 	"github.com/tuxbuddy/ai-service/internal/diag/task"
 	"github.com/tuxbuddy/ai-service/internal/diag/tms"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // shutdownGrace 是退出时等待在途诊断任务落库的最长时间。
@@ -144,12 +146,12 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 	errCh := make(chan error, 1)
-	go func() {
+	async.GoSafe(func() {
 		log.Printf("diaglite 监听 %s SQLite=%s", cfg.Listen, cfg.SQLitePath)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
-	}()
+	})
 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)

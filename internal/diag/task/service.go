@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/concurrency/async"
+
 	"github.com/tuxbuddy/ai-service/internal/diag/catalog"
 	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -71,10 +73,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.shutdownMu.Unlock()
 
 	done := make(chan struct{})
-	go func() {
+	async.GoSafe(func() {
 		s.wg.Wait()
 		close(done)
-	}()
+	})
 
 	select {
 	case <-done:
@@ -251,10 +253,10 @@ func (s *Service) Create(req CreateRequest) (*model.Task, error) {
 	s.wg.Add(1)
 	s.shutdownMu.Unlock()
 
-	go func() {
+	async.GoSafe(func() {
 		defer s.wg.Done()
 		s.runAsync(*t)
-	}()
+	})
 	return t, nil
 }
 

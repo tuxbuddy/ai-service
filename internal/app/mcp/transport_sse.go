@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // SSETransport implements Transport for SSE (Server-Sent Events) communication
@@ -158,10 +160,10 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 	}
 	resultChan := make(chan connResult, 1)
 
-	go func() {
+	async.GoSafe(func() {
 		resp, err := t.client.Do(req)
 		resultChan <- connResult{resp, err}
-	}()
+	})
 
 	// Wait for connection or timeout
 	select {
@@ -260,7 +262,7 @@ func (t *SSETransport) startHeartbeat(interval time.Duration) {
 	t.heartbeatDone = done
 	t.mu.Unlock()
 
-	go func() {
+	async.GoSafe(func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		staleThreshold := 2 * interval
@@ -285,14 +287,14 @@ func (t *SSETransport) startHeartbeat(interval time.Duration) {
 				// Reconnect uses a context tied to the watcher lifecycle:
 				// it stops retrying when heartbeatDone is closed (i.e. Close()).
 				reconCtx, reconCancel := context.WithCancel(context.Background())
-				go func() {
+				async.GoSafe(func() {
 					<-done
 					reconCancel()
-				}()
+				})
 				_ = t.Reconnect(reconCtx)
 			}
 		}
-	}()
+	})
 }
 
 // waitForEndpoint waits for the 'endpoint' event from the server.
@@ -308,7 +310,7 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 	endpointChan := make(chan string, 1)
 	errChan := make(chan error, 1)
 
-	go func() {
+	async.GoSafe(func() {
 		var eventType string
 		var data []string
 
@@ -346,7 +348,7 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 				data = append(data, value)
 			}
 		}
-	}()
+	})
 
 	select {
 	case endpoint := <-endpointChan:
@@ -465,10 +467,10 @@ func (t *SSETransport) Receive(ctx context.Context) ([]byte, error) {
 		}
 
 		ch := make(chan lineResult, 1)
-		go func() {
+		async.GoSafe(func() {
 			s, err := reader.ReadString('\n')
 			ch <- lineResult{s, err}
-		}()
+		})
 
 		var line string
 		select {

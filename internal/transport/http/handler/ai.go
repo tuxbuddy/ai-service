@@ -15,6 +15,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"github.com/oekit/concurrency/async"
 
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
@@ -216,7 +217,7 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 
 		reader, writer := io.Pipe()
 		c.SetBodyStream(reader, -1)
-		go func() {
+		async.GoSafe(func() {
 			defer writer.Close()
 			// 首个 data prelude：session_id（对齐上游首个事件）。
 			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
@@ -244,7 +245,7 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 					}
 				}
 			}
-		}()
+		})
 	}
 }
 

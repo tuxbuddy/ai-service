@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // HTTPServer 对外提供综合诊断会话 API。
@@ -53,10 +55,10 @@ func (s *HTTPServer) trackSession(fn func(context.Context)) bool {
 	s.wg.Add(1)
 	s.shutdownMu.Unlock()
 
-	go func() {
+	async.GoSafe(func() {
 		defer s.wg.Done()
 		fn(s.baseCtx)
-	}()
+	})
 	return true
 }
 
@@ -69,10 +71,10 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.shutdownMu.Unlock()
 
 	done := make(chan struct{})
-	go func() {
+	async.GoSafe(func() {
 		s.wg.Wait()
 		close(done)
-	}()
+	})
 
 	select {
 	case <-done:

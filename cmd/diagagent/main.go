@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/diagagent"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // sessionShutdownGrace 是退出时等待在途诊断会话写入终态的最长时间。
@@ -89,12 +91,12 @@ func runHTTPServer(cfg *diagagent.Root, addr string) {
 		IdleTimeout:       120 * time.Second,
 	}
 	errCh := make(chan error, 1)
-	go func() {
+	async.GoSafe(func() {
 		log.Printf("diagagent 监听 %s（diaglite=%s）", addr, cfg.Diaglite.BaseURL)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
-	}()
+	})
 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)

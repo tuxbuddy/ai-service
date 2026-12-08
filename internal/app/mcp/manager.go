@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // Manager manages multiple MCP server connections
@@ -212,7 +214,8 @@ func (m *Manager) GetAllTools(ctx context.Context) (map[string][]Tool, error) {
 
 	for name, client := range clients {
 		wg.Add(1)
-		go func(serverName string, c *Client) {
+		serverName, c := name, client
+		async.GoSafe(func() {
 			defer wg.Done()
 
 			toolsResult, err := c.ListTools(ctx)
@@ -231,7 +234,7 @@ func (m *Manager) GetAllTools(ctx context.Context) (map[string][]Tool, error) {
 			mu.Lock()
 			result[serverName] = toolsResult.Tools
 			mu.Unlock()
-		}(name, client)
+		})
 	}
 
 	wg.Wait()
@@ -281,7 +284,8 @@ func (m *Manager) GetAllResources(ctx context.Context) (map[string][]Resource, e
 
 	for name, client := range clients {
 		wg.Add(1)
-		go func(serverName string, c *Client) {
+		serverName, c := name, client
+		async.GoSafe(func() {
 			defer wg.Done()
 
 			resourcesResult, err := c.ListResources(ctx)
@@ -295,7 +299,7 @@ func (m *Manager) GetAllResources(ctx context.Context) (map[string][]Resource, e
 			mu.Lock()
 			result[serverName] = resourcesResult.Resources
 			mu.Unlock()
-		}(name, client)
+		})
 	}
 
 	wg.Wait()
@@ -337,7 +341,8 @@ func (m *Manager) GetAllPrompts(ctx context.Context) (map[string][]Prompt, error
 
 	for name, client := range clients {
 		wg.Add(1)
-		go func(serverName string, c *Client) {
+		serverName, c := name, client
+		async.GoSafe(func() {
 			defer wg.Done()
 
 			promptsResult, err := c.ListPrompts(ctx)
@@ -351,7 +356,7 @@ func (m *Manager) GetAllPrompts(ctx context.Context) (map[string][]Prompt, error
 			mu.Lock()
 			result[serverName] = promptsResult.Prompts
 			mu.Unlock()
-		}(name, client)
+		})
 	}
 
 	wg.Wait()
