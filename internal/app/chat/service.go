@@ -633,6 +633,9 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			anyFailed = anyFailed || execErr != nil
 			// 失败分类（guardx/toolfail 判据单源）：类别→可重试/退避/需人工/
 			// 重发安全/模型指引全在 PolicyOf 策略表——不可分类即不可重试。
+			if execErr != nil {
+				result = "工具执行失败: " + execErr.Error()
+			}
 			var failPolicy *map[string]any
 			if execErr != nil {
 				cls := toolfail.Classify(execErr)
@@ -659,19 +662,23 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				toolResultData["failure"] = *failPolicy
 			}
 			emit(out, Event{Type: EventToolResult, Data: toolResultData})
-			// 工具结果落库 + 进入下一轮消息序列。
-			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "tool",
-				Content: result, Extra: mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name}),
-			}}); err != nil {
-				finish("error", fmt.Sprintf("persist tool result: %v", err), usage)
-				return
-			}
+			// 回灌模型的失败分类与处置指引（人读 Message 不进提示词——
+			// toolfail 纪律：模型要的是"下一步该干什么"）。
 			modelHint := ""
 			if failPolicy != nil {
 				modelHint = "\n[失败分类 " + (*failPolicy)["class"].(string) +
 					"；可重试: " + fmt.Sprint((*failPolicy)["retryable"]) +
 					"；指引: " + (*failPolicy)["remediation"].(string) + "]"
+			}
+			// 工具结果落库（result+modelHint：回放时模型同样看到失败分类）
+			// + 进入下一轮消息序列。
+			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+				MessageID: "msg_" + uuid.NewString(), Role: "tool",
+				Content: result + modelHint,
+				Extra:   mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name}),
+			}}); err != nil {
+				finish("error", fmt.Sprintf("persist tool result: %v", err), usage)
+				return
 			}
 			msgs = append(msgs, llm.Message{Role: "tool", Content: result + modelHint, ToolCallID: tc.ID, Name: tc.Function.Name})
 		}
