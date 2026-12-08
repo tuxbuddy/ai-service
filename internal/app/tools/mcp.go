@@ -9,13 +9,16 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 )
 
-// MCPTool 把 MCP server 工具包装为服务端 Tool，命名 "{server}_{tool}"（对齐上游）。
+// MCPTool 把 MCP server 工具包装为服务端 Tool，命名 "{server}_{tool}"
+// （对齐上游 ai-service 的 MCP 工具命名；MCP 协议实现移植自 ai-agent，
+// 支持 stdio / SSE / streamable-HTTP 传输，出站经 netguard SSRF 防护）。
 type MCPTool struct {
-	Server *mcp.Client
-	Tool   mcp.Tool
+	Manager *mcp.Manager
+	Server  string
+	Tool    mcp.Tool
 }
 
-func (t *MCPTool) Name() string { return t.Server.Name() + "_" + t.Tool.Name }
+func (t *MCPTool) Name() string { return t.Server + "_" + t.Tool.Name }
 
 func (t *MCPTool) Description() string {
 	if t.Tool.Description != "" {
@@ -32,32 +35,46 @@ func (t *MCPTool) Parameters() json.RawMessage {
 }
 
 func (t *MCPTool) Execute(ctx context.Context, args json.RawMessage, _ *ToolContext) (any, error) {
-	result, err := t.Server.CallTool(ctx, t.Tool.Name, args)
+	var argsMap map[string]any
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &argsMap); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	result, err := t.Manager.CallTool(ctx, t.Server, t.Tool.Name, argsMap)
 	if err != nil {
 		return nil, err
 	}
 	if result.IsError {
-		return nil, fmt.Errorf("mcp tool error: %s", result.Text())
+		return nil, fmt.Errorf("mcp tool error: %s", joinTexts(result))
 	}
-	return result.Text(), nil
+	return joinTexts(result), nil
 }
 
-// RegisterMCPTools 把已连接 MCP server 的工具注册进 registry。
-// 返回注册的工具数。
+func joinTexts(result *mcp.CallToolResult) string {
+	var out strings.Builder
+	for _, c := range result.Content {
+		if c.Text != "" {
+			if out.Len() > 0 {
+				out.WriteByte('\n')
+			}
+			out.WriteString(c.Text)
+		}
+	}
+	return out.String()
+}
+
+// RegisterMCPTools 把已连接 MCP server 的全部工具注册进 registry
+// （GetAllTools → map[server][]Tool）。返回注册的工具数。
 func RegisterMCPTools(r *Registry, mgr *mcp.Manager) int {
 	count := 0
-	ctx := context.Background()
-	for _, name := range mgr.Names() {
-		client, ok := mgr.Get(name)
-		if !ok {
-			continue
-		}
-		tools, err := client.ListTools(ctx)
-		if err != nil {
-			continue
-		}
-		for _, t := range tools {
-			r.Register(&MCPTool{Server: client, Tool: t})
+	toolsMap, err := mgr.GetAllTools(context.Background())
+	if err != nil {
+		return 0
+	}
+	for server, mcpTools := range toolsMap {
+		for _, t := range mcpTools {
+			r.Register(&MCPTool{Manager: mgr, Server: server, Tool: t})
 			count++
 		}
 	}

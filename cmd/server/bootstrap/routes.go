@@ -45,22 +45,21 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
 	// MCP：配置文件默认 ~/.ai_agent/mcp.json，可用 AGENT_MCP_CONFIG_FILE 覆盖。
+	// 协议实现移植自 ai-agent internal/mcp：stdio / SSE / streamable-HTTP，
+	// 兼容 Claude Desktop 的 mcpServers 对象形态，出站经 netguard SSRF 防护。
 	mcpEnabled := false
 	mcpPath := cfg.Agent.MCPConfigFile
 	if mcpPath == "" {
-		mcpPath = mcp.DefaultConfigPath()
+		mcpPath, _ = mcp.DefaultConfigPath()
 	}
-	if mcpCfg, err := mcp.LoadConfig(mcpPath); err == nil && len(mcpCfg.MCPServers) > 0 {
-		mgr := mcp.NewManager()
-		if errs := mgr.ConnectAll(context.Background(), mcpCfg); len(errs) > 0 {
-			for _, e := range errs {
-				logger.Warn("mcp server connect failed", logx.ErrKey, e)
-			}
-		}
-		if n := tools.RegisterMCPTools(reg, mgr); n > 0 {
-			logger.Info("mcp tools registered", "count", n, "servers", strings.Join(mgr.Names(), ","))
-			mcpEnabled = true
-		}
+	mgr := mcp.NewManager(mcp.ImplementationInfo{Name: "ai-service", Version: cfg.App.Version})
+	if mcpCfg, loadErr := mcp.LoadConfig(mcpPath); loadErr != nil {
+		logger.Warn("mcp config load failed", logx.ErrKey, loadErr)
+	} else if loadErr := mgr.LoadFromConfig(context.Background(), mcpCfg); loadErr != nil {
+		logger.Warn("mcp servers load failed", logx.ErrKey, loadErr)
+	} else if n := tools.RegisterMCPTools(reg, mgr); n > 0 {
+		logger.Info("mcp tools registered", "count", n, "servers", strings.Join(mgr.ListServers(), ","))
+		mcpEnabled = true
 	}
 
 	// 技能：默认 ~/.ai_agent/skills + 配置目录。

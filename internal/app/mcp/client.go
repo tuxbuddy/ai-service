@@ -1,362 +1,407 @@
-// Package mcp 轻量 MCP（Model Context Protocol）客户端：stdio 传输 +
-// tools/list + tools/call。配置兼容 Claude Desktop 的 mcp.json 形态。
-// SSE / streamable-HTTP 传输留作后续扩展（上游支持，stdio 覆盖最常见场景）。
 package mcp
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// ServerConfig 单个 MCP server（mcp.json 形态）。
-type ServerConfig struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	// Disabled 跳过连接。
-	Disabled bool `json:"disabled,omitempty"`
-}
-
-// Config mcp.json 的顶层结构。
-type Config struct {
-	MCPServers map[string]ServerConfig `json:"mcpServers"`
-}
-
-// LoadConfig 读取 mcp.json；文件不存在返回空配置。
-func LoadConfig(path string) (*Config, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &Config{MCPServers: map[string]ServerConfig{}}, nil
-		}
-		return nil, err
-	}
-	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	if cfg.MCPServers == nil {
-		cfg.MCPServers = map[string]ServerConfig{}
-	}
-	return &cfg, nil
-}
-
-// DefaultConfigPath 服务端 MCP 配置默认位置（与 ai-agent 的配置目录约定一致）。
-func DefaultConfigPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "mcp.json"
-	}
-	return filepath.Join(home, ".ai_agent", "mcp.json")
-}
-
-// Tool 上游 MCP 工具描述。
-type Tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
-}
-
-// CallResult tools/call 结果（text 内容拼接）。
-type CallResult struct {
-	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
-	IsError bool `json:"isError,omitempty"`
-}
-
-// Text 拼接全部 text 片段。
-func (r *CallResult) Text() string {
-	out := ""
-	for _, c := range r.Content {
-		out += c.Text
-	}
-	return out
-}
-
-// Client 单个 MCP server 连接（stdio 子进程）。
+// Client represents an MCP protocol client
 type Client struct {
-	name   string
-	cfg    ServerConfig
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
+	transport Transport
+	mu        sync.RWMutex
+	nextID    atomic.Int64
+	pending   map[interface{}]chan *JSONRPCResponse
+	pendingMu sync.RWMutex
 
-	mu       sync.Mutex // 序列化请求写 + 响应配对
-	nextID   atomic.Int64
-	pending  map[int64]chan rpcResponse
-	pendingMu sync.Mutex
-	toolsMu  sync.RWMutex
-	tools    []Tool
+	// Server information from initialization
+	serverInfo  *InitializeResult
+	initialized bool
 
-	closed atomic.Bool
+	// Notification handlers
+	notificationHandlers map[string]func(json.RawMessage)
+	notificationMu       sync.RWMutex
+
+	// Context for background operations
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// Error channel for async errors
+	errChan chan error
+
+	// Connection state
+	disconnected atomic.Bool
 }
 
-// rpcResponse JSON-RPC 响应。
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      int64           `json:"id"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
+// NewClient creates a new MCP client with the given transport
+func NewClient(transport Transport) *Client {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &Client{
+		transport:            transport,
+		pending:              make(map[interface{}]chan *JSONRPCResponse),
+		notificationHandlers: make(map[string]func(json.RawMessage)),
+		ctx:                  ctx,
+		cancel:               cancel,
+		errChan:              make(chan error, 10),
+	}
 }
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+// Connect connects to the MCP server
+func (c *Client) Connect(ctx context.Context) error {
+	// Connect transport
+	if err := c.transport.Connect(ctx); err != nil {
+		return err
+	}
+
+	// Start receiving messages in background
+	go c.receiveLoop()
+
+	return nil
 }
 
-func (e *rpcError) Error() string { return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message) }
-
-// Start 启动子进程并完成 initialize 握手。
-func Start(ctx context.Context, name string, cfg ServerConfig) (*Client, error) {
-	if cfg.Command == "" {
-		return nil, fmt.Errorf("mcp server %s: command is required", name)
-	}
-	cmd := exec.Command(cfg.Command, cfg.Args...)
-	if cfg.Env != nil {
-		env := os.Environ()
-		for k, v := range cfg.Env {
-			env = append(env, k+"="+v)
-		}
-		cmd.Env = env
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start mcp server %s (%s): %w", name, cfg.Command, err)
-	}
-
-	c := &Client{
-		name:    name,
-		cfg:     cfg,
-		cmd:     cmd,
-		stdin:   stdin,
-		stdout:  bufio.NewReaderSize(stdout, 64*1024),
-		pending: map[int64]chan rpcResponse{},
-	}
-
-	// 读循环：按行读 JSON-RPC 响应，派发到 pending。
-	go c.readLoop()
-
-	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var initResult struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	if err := c.call(initCtx, "initialize", map[string]any{
-		"protocolVersion": "2024-11-05",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "ai-service", "version": "1.0"},
-	}, &initResult); err != nil {
-		_ = c.Close()
-		return nil, fmt.Errorf("mcp %s initialize: %w", name, err)
-	}
-	// initialized 通知。
-	_ = c.notify("notifications/initialized", nil)
-	return c, nil
-}
-
-// Name 服务名。
-func (c *Client) Name() string { return c.name }
-
-func (c *Client) writeLine(payload []byte) error {
+// Initialize performs the MCP initialization handshake
+func (c *Client) Initialize(ctx context.Context, clientInfo ImplementationInfo) (*InitializeResult, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, err := c.stdin.Write(append(payload, '\n'))
-	return err
+	if c.initialized {
+		c.mu.Unlock()
+		return c.serverInfo, nil
+	}
+	c.mu.Unlock()
+
+	// Prepare initialization parameters
+	params := InitializeParams{
+		ProtocolVersion: "2024-11-05",
+		Capabilities: ClientCapabilities{
+			Roots: &RootsCapability{
+				ListChanged: true,
+			},
+		},
+		ClientInfo: clientInfo,
+	}
+
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal params: %w", err)
+	}
+
+	// Send initialize request
+	var result InitializeResult
+	if err := c.Call(ctx, MethodInitialize, paramsJSON, &result); err != nil {
+		return nil, fmt.Errorf("initialize failed: %w", err)
+	}
+
+	// Send initialized notification
+	if err := c.Notify(ctx, MethodInitialized, nil); err != nil {
+		return nil, fmt.Errorf("failed to send initialized notification: %w", err)
+	}
+
+	c.mu.Lock()
+	c.serverInfo = &result
+	c.initialized = true
+	c.mu.Unlock()
+
+	return &result, nil
 }
 
-func (c *Client) call(ctx context.Context, method string, params any, out any) error {
+// Call makes a synchronous RPC call
+func (c *Client) Call(ctx context.Context, method string, params json.RawMessage, result interface{}) error {
 	id := c.nextID.Add(1)
-	req, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
-	})
+
+	request := JSONRPCRequest{
+		JSONRPC: JSONRPCVersion,
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	}
+
+	reqJSON, err := json.Marshal(request)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to marshal request: %w", err)
 	}
-	ch := make(chan rpcResponse, 1)
+
+	// Create response channel
+	respChan := make(chan *JSONRPCResponse, 1)
+
 	c.pendingMu.Lock()
-	c.pending[id] = ch
+	c.pending[id] = respChan
 	c.pendingMu.Unlock()
-	if err := c.writeLine(req); err != nil {
+
+	// Clean up on exit
+	defer func() {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
-		return err
+	}()
+
+	// Send request
+	if err := c.transport.Send(ctx, reqJSON); err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
 	}
+
+	// Wait for response
 	select {
-	case resp := <-ch:
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
+	case resp := <-respChan:
 		if resp.Error != nil {
-			return resp.Error
+			return fmt.Errorf("RPC error %d: %s", resp.Error.Code, resp.Error.Message)
 		}
-		if out != nil && len(resp.Result) > 0 {
-			if err := json.Unmarshal(resp.Result, out); err != nil {
-				return fmt.Errorf("decode %s result: %w", method, err)
+
+		if result != nil && resp.Result != nil {
+			if err := json.Unmarshal(resp.Result, result); err != nil {
+				return fmt.Errorf("failed to unmarshal result: %w", err)
 			}
 		}
+
 		return nil
+
 	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
 		return ctx.Err()
 	}
 }
 
-func (c *Client) notify(method string, params any) error {
-	req, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": method, "params": params,
-	})
-	if err != nil {
-		return err
+// Notify sends a notification (no response expected)
+func (c *Client) Notify(ctx context.Context, method string, params json.RawMessage) error {
+	notification := JSONRPCNotification{
+		JSONRPC: JSONRPCVersion,
+		Method:  method,
+		Params:  params,
 	}
-	return c.writeLine(req)
+
+	notifJSON, err := json.Marshal(notification)
+	if err != nil {
+		return fmt.Errorf("failed to marshal notification: %w", err)
+	}
+
+	if err := c.transport.Send(ctx, notifJSON); err != nil {
+		return fmt.Errorf("failed to send notification: %w", err)
+	}
+
+	return nil
 }
 
-func (c *Client) readLoop() {
-	for !c.closed.Load() {
-		line, err := c.stdout.ReadString('\n')
+// OnNotification registers a handler for a notification method
+func (c *Client) OnNotification(method string, handler func(json.RawMessage)) {
+	c.notificationMu.Lock()
+	defer c.notificationMu.Unlock()
+
+	c.notificationHandlers[method] = handler
+}
+
+// receiveLoop receives messages from the transport
+func (c *Client) receiveLoop() {
+	// Configuration for retry behavior
+	const maxConsecutiveErrors = 5 // Stop retrying after 5 consecutive errors
+
+	// Exponential backoff for consecutive errors to prevent busy loop
+	consecutiveErrors := 0
+	maxBackoff := 5 * time.Second
+	baseBackoff := 100 * time.Millisecond
+
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		default:
+		}
+
+		message, err := c.transport.Receive(c.ctx)
 		if err != nil {
-			break
-		}
-		if line == "\n" || line == "\r\n" {
+			consecutiveErrors++
+
+			// Send error to channel (non-blocking)
+			select {
+			case c.errChan <- fmt.Errorf("receive error: %w", err):
+			default:
+			}
+
+			// Check if we should give up after too many consecutive errors
+			if consecutiveErrors >= maxConsecutiveErrors {
+				c.disconnected.Store(true)
+				select {
+				case c.errChan <- fmt.Errorf("MCP server connection lost after %d consecutive errors, giving up", consecutiveErrors):
+				default:
+				}
+				return // Exit the loop - connection is considered dead
+			}
+
+			// Exponential backoff before retry
+			backoff := baseBackoff * time.Duration(1<<min(consecutiveErrors, 6))
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+
+			select {
+			case <-time.After(backoff):
+			case <-c.ctx.Done():
+				return
+			}
 			continue
 		}
-		var resp rpcResponse
-		if err := json.Unmarshal([]byte(line), &resp); err != nil {
-			continue
+
+		// Reset error counter on successful receive
+		consecutiveErrors = 0
+		c.handleMessage(message)
+	}
+}
+
+// handleMessage handles a received message
+func (c *Client) handleMessage(message []byte) {
+	// Try to parse as response first
+	var resp JSONRPCResponse
+	if err := json.Unmarshal(message, &resp); err == nil && resp.ID != nil {
+		// Convert ID to the correct type (JSON unmarshals numbers as float64)
+		var lookupID interface{} = resp.ID
+		if f, ok := resp.ID.(float64); ok {
+			lookupID = int64(f)
 		}
-		c.pendingMu.Lock()
-		ch, ok := c.pending[resp.ID]
-		c.pendingMu.Unlock()
+
+		// This is a response
+		c.pendingMu.RLock()
+		respChan, ok := c.pending[lookupID]
+		c.pendingMu.RUnlock()
+
 		if ok {
 			select {
-			case ch <- resp:
+			case respChan <- &resp:
 			default:
 			}
 		}
+		return
+	}
+
+	// Try to parse as notification
+	var notif JSONRPCNotification
+	if err := json.Unmarshal(message, &notif); err == nil && notif.Method != "" {
+		// This is a notification
+		c.notificationMu.RLock()
+		handler, ok := c.notificationHandlers[notif.Method]
+		c.notificationMu.RUnlock()
+
+		if ok {
+			go handler(notif.Params)
+		}
+		return
 	}
 }
 
-// ListTools tools/list（结果缓存）。
-func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
-	c.toolsMu.RLock()
-	if len(c.tools) > 0 {
-		defer c.toolsMu.RUnlock()
-		return c.tools, nil
-	}
-	c.toolsMu.RUnlock()
-	c.toolsMu.Lock()
-	defer c.toolsMu.Unlock()
-	var result struct {
-		Tools []Tool `json:"tools"`
-	}
-	if err := c.call(ctx, "tools/list", map[string]any{}, &result); err != nil {
-		return nil, err
-	}
-	c.tools = result.Tools
-	return c.tools, nil
+// Close closes the client and transport
+func (c *Client) Close() error {
+	c.cancel()
+	return c.transport.Close()
 }
 
-// CallTool tools/call。
-func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage) (*CallResult, error) {
-	var result CallResult
-	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
-	}
-	if err := c.call(ctx, "tools/call", map[string]any{
-		"name": tool, "arguments": args,
-	}, &result); err != nil {
+// IsInitialized checks if the client has been initialized
+func (c *Client) IsInitialized() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.initialized
+}
+
+// IsDisconnected checks if the client has been disconnected due to errors
+func (c *Client) IsDisconnected() bool {
+	return c.disconnected.Load()
+}
+
+// GetServerInfo returns the server information from initialization
+func (c *Client) GetServerInfo() *InitializeResult {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.serverInfo
+}
+
+// High-level API methods
+
+// ListTools lists available tools from the server
+func (c *Client) ListTools(ctx context.Context) (*ListToolsResult, error) {
+	var result ListToolsResult
+	if err := c.Call(ctx, MethodListTools, nil, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
 }
 
-// Close 关闭子进程（幂等）。
-func (c *Client) Close() error {
-	if c.closed.Swap(true) {
-		return nil
+// CallTool calls a tool on the server
+func (c *Client) CallTool(ctx context.Context, name string, arguments map[string]interface{}) (*CallToolResult, error) {
+	params := CallToolParams{
+		Name:      name,
+		Arguments: arguments,
 	}
-	_ = c.stdin.Close()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal params: %w", err)
 	}
-	return c.cmd.Wait()
+
+	var result CallToolResult
+	if err := c.Call(ctx, MethodCallTool, paramsJSON, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
 }
 
-// Manager 全部 MCP server 连接管理。
-type Manager struct {
-	mu      sync.Mutex
-	clients map[string]*Client
-}
-
-// NewManager 构造。
-func NewManager() *Manager { return &Manager{clients: map[string]*Client{}} }
-
-// ConnectAll 连接配置中全部启用的 server；失败的服务跳过并返回错误列表。
-func (m *Manager) ConnectAll(ctx context.Context, cfg *Config) []error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var errs []error
-	for name, sc := range cfg.MCPServers {
-		if sc.Disabled {
-			continue
-		}
-		client, err := Start(ctx, name, sc)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		m.clients[name] = client
+// ListResources lists available resources from the server
+func (c *Client) ListResources(ctx context.Context) (*ListResourcesResult, error) {
+	var result ListResourcesResult
+	if err := c.Call(ctx, MethodListResources, nil, &result); err != nil {
+		return nil, err
 	}
-	return errs
+	return &result, nil
 }
 
-// Get 取连接。
-func (m *Manager) Get(name string) (*Client, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c, ok := m.clients[name]
-	return c, ok
-}
-
-// Names 已连接的服务名。
-func (m *Manager) Names() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]string, 0, len(m.clients))
-	for n := range m.clients {
-		out = append(out, n)
+// ReadResource reads a resource from the server
+func (c *Client) ReadResource(ctx context.Context, uri string) (*ReadResourceResult, error) {
+	params := ReadResourceParams{
+		URI: uri,
 	}
-	return out
+
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal params: %w", err)
+	}
+
+	var result ReadResourceResult
+	if err := c.Call(ctx, MethodReadResource, paramsJSON, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
 }
 
-// CloseAll 关闭全部连接。
-func (m *Manager) CloseAll() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, c := range m.clients {
-		_ = c.Close()
+// ListPrompts lists available prompts from the server
+func (c *Client) ListPrompts(ctx context.Context) (*ListPromptsResult, error) {
+	var result ListPromptsResult
+	if err := c.Call(ctx, MethodListPrompts, nil, &result); err != nil {
+		return nil, err
 	}
-	m.clients = map[string]*Client{}
+	return &result, nil
+}
+
+// GetPrompt gets a prompt from the server
+func (c *Client) GetPrompt(ctx context.Context, name string, arguments map[string]string) (*GetPromptResult, error) {
+	params := GetPromptParams{
+		Name:      name,
+		Arguments: arguments,
+	}
+
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal params: %w", err)
+	}
+
+	var result GetPromptResult
+	if err := c.Call(ctx, MethodGetPrompt, paramsJSON, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
+}
+
+// Ping sends a ping to the server
+func (c *Client) Ping(ctx context.Context) error {
+	var result PingResult
+	return c.Call(ctx, MethodPing, nil, &result)
 }
