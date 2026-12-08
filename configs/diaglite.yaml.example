@@ -64,6 +64,6 @@ ansible:
 rag:
   # 相对路径均相对于本配置文件所在目录（diaglite/）。启动时索引 .md/.txt/.log，供 GET /v1/rag/search 与 diagagent 的 rag_search 使用。
   index_paths:
-    - "./corpus"
+    - "../corpus"
     - "../rag/Document/docs"
   max_file_bytes: 1048576
