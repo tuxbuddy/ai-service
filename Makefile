@@ -1,7 +1,7 @@
 .PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent docker-build package-deb package-rpm
 
-APP_NAME=tuxai-service
-MODULE_NAME=github.com/tuxbuddy/tuxai-service
+APP_NAME=ai-service
+MODULE_NAME=github.com/tuxbuddy/ai-service
 MAIN_PATH=./cmd/server
 
 VERSION ?= 0.1.0
@@ -63,13 +63,13 @@ ARCH := $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 package-deb: build
 	@command -v nfpm >/dev/null 2>&1 || { echo "nfpm 未安装：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"; exit 1; }
 	@mkdir -p dist
-	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p deb -f nfpm.yaml -t dist/tuxai-service_$(VERSION)_$(ARCH).deb
+	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p deb -f nfpm.yaml -t dist/ai-service_$(VERSION)_$(ARCH).deb
 
 ## package-rpm: Build .rpm via nfpm
 package-rpm: build
 	@command -v nfpm >/dev/null 2>&1 || { echo "nfpm 未安装：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"; exit 1; }
 	@mkdir -p dist
-	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p rpm -f nfpm.yaml -t dist/tuxai-service-$(VERSION).$(ARCH).rpm
+	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p rpm -f nfpm.yaml -t dist/ai-service-$(VERSION).$(ARCH).rpm
 
 docker-build:
 	docker build -t $(APP_NAME):latest .
