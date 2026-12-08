@@ -106,8 +106,12 @@ type LLMConfig struct {
 	DeepThink bool
 	// TimeoutSec 单次上游请求超时；缺省 300（SSE 长流）。
 	TimeoutSec int
-	// MaxToolHops 单轮对话最多工具调用往返数；缺省 16。
+	// MaxToolHops 单轮对话最多工具调用往返数（roundguard MaxRounds）；缺省 16。
 	MaxToolHops int
+	// MaxToolCalls 工具调用总数上限（roundguard MaxToolCalls）；0 = 不限。
+	MaxToolCalls int
+	// ForceFinalPrompt 额度耗尽的强制收尾提示词；空 = 引擎缺省文案。
+	ForceFinalPrompt string
 	// Temperature 缺省 0.7。
 	Temperature float64
 	// MaxTokens 每次补全上限；0 = 上游默认。
@@ -274,20 +278,22 @@ func Load() (*Config, error) {
 			PassSignSecret: config.GetStringWithDefault("PASS_SIGN_SECRET", ""),
 		},
 		LLM: LLMConfig{
-			Name:         config.GetStringWithDefault("LLM_NAME", "default"),
-			Provider:     config.GetStringWithDefault("LLM_PROVIDER", "openai"),
-			DisplayName:  config.GetStringWithDefault("LLM_DISPLAY_NAME", "Default LLM"),
-			Description:  config.GetStringWithDefault("LLM_DESCRIPTION", "OpenAI-compatible chat model"),
-			BaseURL:      strings.TrimRight(config.GetStringWithDefault("LLM_BASE_URL", ""), "/"),
-			APIKey:       config.GetStringWithDefault("LLM_API_KEY", ""),
-			Model:        config.GetStringWithDefault("LLM_MODEL", ""),
-			SystemPrompt: config.GetStringWithDefault("LLM_SYSTEM_PROMPT", ""),
-			DeepThink:    boolWithDefault("LLM_DEEP_THINK", false),
-			TimeoutSec:   config.GetIntWithDefault("LLM_TIMEOUT_SEC", 300),
-			MaxToolHops:  config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", 16),
-			Temperature:  floatWithDefault("LLM_TEMPERATURE", 0.7),
-			MaxTokens:    config.GetIntWithDefault("LLM_MAX_TOKENS", 0),
-			ExtraYAML:    config.GetStringWithDefault("LLM_EXTRA_YAML", ""),
+			Name:             config.GetStringWithDefault("LLM_NAME", "default"),
+			Provider:         config.GetStringWithDefault("LLM_PROVIDER", "openai"),
+			DisplayName:      config.GetStringWithDefault("LLM_DISPLAY_NAME", "Default LLM"),
+			Description:      config.GetStringWithDefault("LLM_DESCRIPTION", "OpenAI-compatible chat model"),
+			BaseURL:          strings.TrimRight(config.GetStringWithDefault("LLM_BASE_URL", ""), "/"),
+			APIKey:           config.GetStringWithDefault("LLM_API_KEY", ""),
+			Model:            config.GetStringWithDefault("LLM_MODEL", ""),
+			SystemPrompt:     config.GetStringWithDefault("LLM_SYSTEM_PROMPT", ""),
+			DeepThink:        boolWithDefault("LLM_DEEP_THINK", false),
+			TimeoutSec:       config.GetIntWithDefault("LLM_TIMEOUT_SEC", 300),
+			MaxToolHops:      config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", 16),
+			MaxToolCalls:     config.GetIntWithDefault("LLM_MAX_TOOL_CALLS", 0),
+			ForceFinalPrompt: config.GetStringWithDefault("LLM_FORCE_FINAL_PROMPT", ""),
+			Temperature:      floatWithDefault("LLM_TEMPERATURE", 0.7),
+			MaxTokens:        config.GetIntWithDefault("LLM_MAX_TOKENS", 0),
+			ExtraYAML:        config.GetStringWithDefault("LLM_EXTRA_YAML", ""),
 		},
 		Integration: IntegrationConfig{
 			ManagerBaseURL:        strings.TrimRight(config.GetStringWithDefault("MANAGER_BASE_URL", ""), "/"),

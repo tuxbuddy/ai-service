@@ -19,6 +19,7 @@ const (
 	EventError       = "error"
 	EventDone        = "done"
 	EventCancel      = "cancel"
+	EventStalled     = "stalled"
 	EventSteered     = "steered"
 )
 

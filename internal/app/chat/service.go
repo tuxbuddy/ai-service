@@ -4,6 +4,8 @@ package chat
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +27,9 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/conf"
 	"github.com/yi-nology/goagent-kernel/deadline"
 	"github.com/yi-nology/goagent-kernel/steer"
+	rtchat "github.com/yi-nology/goagent-runtime/chat"
 
+	"github.com/oagentkit/agent/roundguard"
 	"github.com/yi-nology/goagent-kernel/drain"
 )
 
@@ -57,7 +61,8 @@ type Service struct {
 	// goagent-kernel 机制面：活跃轮注册表（drain/steer）+ 会话墙钟锚点。
 	turns    *turnRegistry
 	anchors  *deadlineAnchors
-	deadline time.Duration // 会话墙钟；0 = 无时限
+	deadline time.Duration     // 会话墙钟；0 = 无时限
+	budget   roundguard.Budget // 回合/工具额度（roundguard 判据）
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -98,6 +103,11 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		turns:     newTurnRegistry(),
 		anchors:   newDeadlineAnchors(),
 		deadline:  time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
+		budget: roundguard.Budget{
+			MaxRounds:    cfg.LLM.MaxToolHops,
+			MaxToolCalls: cfg.LLM.MaxToolCalls,
+			Policy:       roundguard.PolicyForceFinal,
+		},
 	}
 	return svc, nil
 }
@@ -114,14 +124,20 @@ func (s *Service) SetConfirmBackend(b ConfirmBackend) {
 func (s *Service) Models() []llm.ModelInfo { return s.llms.List() }
 
 // llmClient 按请求选择模型：显式 model 精确/前缀 → deep_think 偏好 → 默认。
-func (s *Service) llmClient(req *ChatRequest) (*llm.Client, error) {
+// 返回 goagent-runtime 的 chat.Model 窄接口（供应商中立接缝，官方指定接入点）。
+func (s *Service) llmClient(req *ChatRequest) (rtchat.Model, error) {
+	var c *llm.Client
 	if req.Model != "" {
-		if c := s.llms.Get(req.Model); c != nil {
-			return c, nil
+		if c = s.llms.Get(req.Model); c == nil {
+			return nil, fmt.Errorf("model %q not registered", req.Model)
 		}
-		return nil, fmt.Errorf("model %q not registered", req.Model)
+	} else {
+		c = s.llms.Select(req.DeepThink)
 	}
-	return s.llms.Select(req.DeepThink), nil
+	if c == nil {
+		return nil, fmt.Errorf("no LLM registered")
+	}
+	return c.AsRuntimeModel(req.Temperature, 0, ""), nil
 }
 
 // RunNonStream 非流式对话：复用同一引擎，聚合文本/工具结果后一次性返回
@@ -293,6 +309,7 @@ func extractText(m ClientMessage) string {
 // runLoop ReAct 主循环。
 func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time, turn *activeTurn) {
 	var steerSummaryLast string
+	stallShapeLast := ""
 	finish := func(reason, errMsg string, usage llm.Usage) {
 		metrics := map[string]any{
 			"duration_ms":   time.Since(started).Milliseconds(),
@@ -305,23 +322,19 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		switch reason {
 		case "steered":
 			emit(out, Event{Type: EventSteered, Data: map[string]any{
-				"summary":  steerSummaryLast,
-				"decision": "takeover",
-			}})
+				"summary": steerSummaryLast, "decision": "takeover"}})
 		case "timed_out":
 			emit(out, Event{Type: EventCancel, Data: map[string]any{
-				"reason":  "session_deadline",
-				"summary": steerSummaryLast,
-			}})
+				"reason": "session_deadline", "summary": steerSummaryLast}})
+		case "stalled":
+			emit(out, Event{Type: EventStalled, Data: map[string]any{
+				"shape": stallShapeLast, "summary": steerSummaryLast}})
 		case "cancel":
 			emit(out, Event{Type: EventCancel, Data: map[string]any{"reason": "requested"}})
 		}
 		emit(out, Event{Type: EventMetrics, Data: metrics})
 		emit(out, Event{Type: EventDone, Data: map[string]any{
-			"finish_reason": reason,
-			"session_id":    sess.SessionID,
-			"query_id":      req.QueryID,
-		}})
+			"finish_reason": reason, "session_id": sess.SessionID, "query_id": req.QueryID}})
 		_ = s.logs.SaveRequest(ctx, logstore.RequestLog{
 			SessionID: sess.SessionID, UserID: uctx.UserID,
 			RequestType: "chat_stream", Type: "response",
@@ -375,7 +388,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 
 	emit(out, Event{Type: EventTurnStart, Data: map[string]any{"session_id": sess.SessionID}})
 
-	client, err := s.llmClient(req)
+	model, err := s.llmClient(req)
 	if err != nil {
 		finish("error", err.Error(), llm.Usage{})
 		return
@@ -383,16 +396,20 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	toolDefs := s.registry.ToOpenAIFormat()
 	var finalContent, reasoning strings.Builder
 	var usage llm.Usage
-	hops := 0
-	maxHops := s.cfg.LLM.MaxToolHops
-	if maxHops <= 0 {
-		maxHops = 16
-	}
+
+	// roundguard（oagentkit/agent/roundguard 判据单源）：结局分类 / 次数预算 /
+	// 无进展五形态 / 组合结论（Continue / ForceFinal / Stalled）。
+	var meter roundguard.Meter
+	var obs []roundguard.Observation
+	var lastRound *roundResult
+	forcedFinal := false
+	budget := s.budget
+	guardCfg := roundguard.Config{}
 
 	for {
 		// kernel 五路收尾路由（次序纪律：steered → timed_out → cancelled → 停机）。
 		if steer.IsSteered(ctx) {
-			// 保产摘要（BuildSummary 纯机械，不调 LLM）：已完成工具回合入摘要。
+			// 保产摘要（BuildSummary 纯机械，不调 LLM）。
 			steps := steerSteps(turn)
 			steerSummaryLast = steer.BuildSummary(steps, steer.Caps{})
 			if steerSummaryLast != "" {
@@ -425,21 +442,79 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			finish("cancel", "", usage)
 			return
 		}
-		if hops >= maxHops {
-			finish("length", "max tool hops reached", usage)
-			return
+
+		// roundguard 组合结论（上一回合存在时）：Continue / 警告回灌 /
+		// ForceFinal / Stalled / 失败型终止。
+		if lastRound != nil {
+			decision := roundguard.Decide(roundguard.Snapshot{
+				Outcome: lastRound.outcome, Used: meter.Used(), Obs: obs,
+			}, budget, guardCfg)
+			switch {
+			case decision.Continue:
+				// 无进展首档：警告回灌给模型（给一次自我修正机会，不停止）。
+				if decision.Warn {
+					msgs = append(msgs, llm.Message{Role: "user",
+						Content: "系统提示：最近几轮工具调用没有进展（重复或空转），请调整策略。"})
+				}
+			case decision.Reason == roundguard.ReasonForcedFinal && !forcedFinal:
+				// 额度耗尽（PolicyForceFinal）：禁用工具 + 注入强制收尾提示，最后一轮。
+				forcedFinal = true
+				toolDefs = nil
+				msgs = append(msgs, llm.Message{Role: "user", Content: s.forceFinalPrompt()})
+				continue
+			case decision.Reason == roundguard.ReasonStalled:
+				// 无进展停止档：温和叫停（保产摘要落库，非失败）。
+				summary := steer.BuildSummary(steerSteps(turn), steer.Caps{})
+				if summary != "" {
+					_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+						MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+						Content: summary,
+						Extra:   mustJSON(map[string]any{"stalled": true, "shape": string(decision.Shape)}),
+					}})
+				}
+				steerSummaryLast = summary
+				stallShapeLast = string(decision.Shape)
+				finish("stalled", "", usage)
+				return
+			default:
+				finish("budget_exhausted", string(decision.Reason), usage)
+				return
+			}
 		}
-		hops++
 
 		finalContent.Reset()
 		reasoning.Reset()
-		stream, err := client.Stream(ctx, &llm.ChatRequest{
-			Messages:    msgs,
-			Tools:       toolDefs,
-			Temperature: req.Temperature,
-			User:        uctx.UserID,
+
+		// goagent-runtime chat.Model：Chat 单调用 + OnDelta 旁路增量；
+		// ctx 死因（steer/deadline/取消）在 Chat 返回后统一路由。
+		resp, chatErr := model.Chat(ctx, rtchat.ChatRequest{
+			Messages: llm.ToRuntimeMessages(msgs),
+			Tools:    llm.ToRuntimeTools(toolDefs),
+			OnDelta: func(d rtchat.Delta) {
+				switch d.Kind {
+				case rtchat.DeltaKindText:
+					finalContent.WriteString(d.Text)
+					emit(out, Event{Type: EventText, Data: map[string]any{"delta": d.Text}})
+				case "reasoning":
+					reasoning.WriteString(d.Text)
+					emit(out, Event{Type: EventThinking, Data: map[string]any{"delta": d.Text}})
+				case rtchat.DeltaKindUsage:
+					if d.Usage != nil {
+						usage = llm.Usage{
+							PromptTokens:     int64(d.Usage.PromptTokens),
+							CompletionTokens: int64(d.Usage.CompletionTokens),
+							TotalTokens:      int64(d.Usage.TotalTokens),
+						}
+						emit(out, Event{Type: "token_usage", Data: map[string]any{
+							"prompt_tokens":     usage.PromptTokens,
+							"completion_tokens": usage.CompletionTokens,
+							"total_tokens":      usage.TotalTokens,
+						}})
+					}
+				}
+			},
 		})
-		if err != nil {
+		if chatErr != nil {
 			// 五路 cause 路由：ctx 死因优先于裸错误（kernel deadline 纪律）。
 			if steer.IsSteered(ctx) {
 				steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
@@ -450,46 +525,20 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				finish("timed_out", "", usage)
 				return
 			}
-			finish("error", err.Error(), usage)
+			finish("error", chatErr.Error(), usage)
 			return
 		}
-
-		var toolCalls []llm.ToolCall
-		// 消费流：转发增量，聚合完整回复。
-		for ev := range stream {
-			switch ev.Kind {
-			case "text":
-				finalContent.WriteString(ev.Text)
-				emit(out, Event{Type: EventText, Data: map[string]any{"delta": ev.Text}})
-			case "reasoning":
-				reasoning.WriteString(ev.Text)
-				emit(out, Event{Type: EventThinking, Data: map[string]any{"delta": ev.Text}})
-			case "tool_call":
-				toolCalls = append(toolCalls, *ev.ToolCall)
-			case "usage":
-				usage = ev.Usage
-				emit(out, Event{Type: "token_usage", Data: map[string]any{
-					"prompt_tokens":     usage.PromptTokens,
-					"completion_tokens": usage.CompletionTokens,
-					"total_tokens":      usage.TotalTokens,
-				}})
-			case "error":
-				finish("error", ev.Err.Error(), usage)
-				return
+		if resp.Usage != nil {
+			usage = llm.Usage{
+				PromptTokens:     int64(resp.Usage.PromptTokens),
+				CompletionTokens: int64(resp.Usage.CompletionTokens),
+				TotalTokens:      int64(resp.Usage.TotalTokens),
 			}
-			select {
-			case <-ctx.Done():
-				if steer.IsSteered(ctx) {
-					steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
-					finish("steered", "", usage)
-				} else if cause := context.Cause(ctx); cause != nil && errors.Is(cause, ErrSessionDeadline) {
-					finish("timed_out", "", usage)
-				} else {
-					finish("cancel", "", usage)
-				}
-				return
-			default:
-			}
+		}
+		toolCalls := make([]llm.ToolCall, 0, len(resp.ToolCalls))
+		for _, tc := range resp.ToolCalls {
+			toolCalls = append(toolCalls, llm.ToolCall{ID: tc.ID, Type: "function",
+				Function: llm.FunctionCall{Name: tc.Name, Arguments: tc.Arguments}})
 		}
 
 		// 流结束后先检查取消：用户可能在生成中途点了取消。
@@ -500,7 +549,11 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		}
 
 		if len(toolCalls) == 0 {
-			// 最终文本回合：落库 + done。
+			// 最终文本回合：落库 + done（强制收尾步产出仍可用）。
+			reason := "stop"
+			if forcedFinal {
+				reason = "forced_final"
+			}
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 				MessageID: "msg_" + uuid.NewString(),
 				Role:      "assistant",
@@ -511,7 +564,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				return
 			}
 			emit(out, Event{Type: EventTextDone, Data: map[string]any{}})
-			finish("stop", "", usage)
+			finish(reason, "", usage)
 			s.maybeSummarize(sess.SessionID)
 			return
 		}
@@ -524,8 +577,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			Reasoning: reasoning.String(),
 			Parts:     mustJSON(toolCallSummaries(toolCalls)),
 		}
-		appended, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{assistantMsg})
-		if err != nil {
+		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{assistantMsg}); err != nil {
 			finish("error", fmt.Sprintf("persist assistant: %v", err), usage)
 			return
 		}
@@ -533,7 +585,15 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			Role: "assistant", Content: finalContent.String(), ToolCalls: toolCalls,
 		})
 
+		roundOutcome := roundguard.Outcome{ToolCalls: len(toolCalls)}
+		meter.Round()
+		anyFailed := false
+		fpHash := sha1.New()
+		normHash := sha1.New()
 		for _, tc := range toolCalls {
+			meter.Tool(tc.Function.Name)
+			fpHash.Write([]byte(tc.Function.Name + "|" + tc.Function.Arguments + "|"))
+			normHash.Write([]byte(tc.Function.Name + "|"))
 			if ctx.Err() != nil {
 				finish("cancel", "", usage)
 				return
@@ -565,6 +625,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			}})
 			execStart := time.Now()
 			result, execErr := s.registry.Execute(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments), tctx)
+			anyFailed = anyFailed || execErr != nil
 			if execErr != nil {
 				result = "工具执行失败: " + execErr.Error()
 			}
@@ -587,8 +648,26 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			}
 			msgs = append(msgs, llm.Message{Role: "tool", Content: result, ToolCallID: tc.ID, Name: tc.Function.Name})
 		}
-		_ = appended
+		// 本回合事实入观察（下一轮 Decide 的输入：结局 + 用量 + 历史）。
+		obs = append(obs, roundguard.Observation{
+			Fingerprint: hex.EncodeToString(fpHash.Sum(nil)),
+			Normalized:  hex.EncodeToString(normHash.Sum(nil)),
+			Tools:       len(toolCalls),
+			Failed:      anyFailed,
+		})
+		lastRound = &roundResult{outcome: roundOutcome}
 	}
+}
+
+// roundResult 上一回合的结局事实（roundguard Decide 输入）。
+type roundResult struct{ outcome roundguard.Outcome }
+
+// forceFinalPrompt 额度耗尽的强制收尾提示词（宿主注入；空 = 缺省文案）。
+func (s *Service) forceFinalPrompt() string {
+	if p := strings.TrimSpace(s.cfg.LLM.ForceFinalPrompt); p != "" {
+		return p
+	}
+	return "预算已用尽：请基于已收集的证据直接给出最终回答，不要再请求工具。"
 }
 
 // checkConfirm 判断工具是否需要用户确认；需要时登记 pending 并返回确认 ID。

@@ -1,0 +1,121 @@
+// runtime.go — goagent-runtime 的 chat.Model 窄接口适配器。
+//
+// chat.Model 是 runtime 生态的**唯一模型接缝**（供应商中立、单方法 Chat），
+// 本适配器把 OpenAI 兼容的流式客户端（含 reasoning/tool_calls/usage 增量）
+// 映射进去：引擎从此只依赖窄接口，未来可平替 agentloop/控制面等 runtime 件。
+package llm
+
+import (
+	"context"
+	rtchat "github.com/yi-nology/goagent-runtime/chat"
+)
+
+// RuntimeModel chat.Model 适配器（包装 Client + 单次调用参数）。
+type RuntimeModel struct {
+	c           *Client
+	temperature *float64
+	maxTokens   int
+	user        string
+}
+
+// AsRuntimeModel 构造 chat.Model 视图。
+func (c *Client) AsRuntimeModel(temperature *float64, maxTokens int, user string) rtchat.Model {
+	return RuntimeModel{c: c, temperature: temperature, maxTokens: maxTokens, user: user}
+}
+
+// runtimeModel 断言实现窄接口。
+var _ rtchat.Model = RuntimeModel{}
+
+// toRuntimeMessages llm.Message → chat.Message（ToolCalls 一并映射）。
+func ToRuntimeMessages(in []Message) []rtchat.Message {
+	out := make([]rtchat.Message, 0, len(in))
+	for _, m := range in {
+		rm := rtchat.Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, tc := range m.ToolCalls {
+			rm.ToolCalls = append(rm.ToolCalls, rtchat.ToolCall{
+				ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments,
+			})
+		}
+		out = append(out, rm)
+	}
+	return out
+}
+
+// toRuntimeTools ToolDef → ToolSpec。
+func ToRuntimeTools(in []ToolDef) []rtchat.ToolSpec {
+	out := make([]rtchat.ToolSpec, 0, len(in))
+	for _, t := range in {
+		out = append(out, rtchat.ToolSpec{
+			Name:        t.Function.Name,
+			Description: t.Function.Description,
+			Parameters:  string(t.Function.Parameters),
+		})
+	}
+	return out
+}
+
+// Chat 实现 chat.Model：内部走流式（text/reasoning/usage 增量经 OnDelta 旁路），
+// 最终聚合出 Content/ToolCalls/Usage。
+func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.ChatResponse, error) {
+	// 1) 消息与工具面转换。
+	msgs := make([]Message, 0, len(req.Messages))
+	for _, rm := range req.Messages {
+		lm := Message{Role: rm.Role, Content: rm.Content, ToolCallID: rm.ToolCallID}
+		for _, tc := range rm.ToolCalls {
+			lm.ToolCalls = append(lm.ToolCalls, ToolCall{
+				ID: tc.ID, Type: "function",
+				Function: FunctionCall{Name: tc.Name, Arguments: tc.Arguments},
+			})
+		}
+		msgs = append(msgs, lm)
+	}
+	tools := make([]ToolDef, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		tools = append(tools, ToolDef{Type: "function", Function: ToolDefFunc{
+			Name: t.Name, Description: t.Description,
+			Parameters: []byte(t.Parameters),
+		}})
+	}
+
+	// 2) 流式调用（复用既有 SSE 通道）。
+	stream, err := m.c.Stream(ctx, &ChatRequest{
+		Messages:    msgs,
+		Tools:       tools,
+		Temperature: m.temperature,
+		MaxTokens:   m.maxTokens,
+		User:        m.user,
+		Stream:      true,
+	})
+	if err != nil {
+		return rtchat.ChatResponse{}, err
+	}
+
+	resp := rtchat.ChatResponse{}
+	for ev := range stream {
+		switch ev.Kind {
+		case "text":
+			resp.Content += ev.Text
+			if req.OnDelta != nil {
+				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindText, Text: ev.Text})
+			}
+		case "reasoning":
+			if req.OnDelta != nil {
+				req.OnDelta(rtchat.Delta{Kind: "reasoning", Text: ev.Text})
+			}
+		case "tool_call":
+			tc := *ev.ToolCall
+			resp.ToolCalls = append(resp.ToolCalls, rtchat.ToolCall{
+				ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments,
+			})
+		case "usage":
+			resp.Usage = &rtchat.Usage{
+				PromptTokens:     int(ev.Usage.PromptTokens),
+				CompletionTokens: int(ev.Usage.CompletionTokens),
+				TotalTokens:      int(ev.Usage.TotalTokens),
+			}
+		case "error":
+			return rtchat.ChatResponse{}, ev.Err
+		}
+	}
+	return resp, nil
+}
