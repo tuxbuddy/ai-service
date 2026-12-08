@@ -5,7 +5,7 @@ SSE 流式）、工具编排（ReAct 循环）、机器记忆、监控诊断集�
 基于 oekit + CloudWeGo Hertz，单二进制 + 默认 SQLite 即可运行，
 Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
-> 迁移自 https://gitee.com/OpenCloudOS/ocai-service（Python FastAPI，GPL-2.0），
+> 迁移自 https://gitee.com/OpenCloudOS/ai-service（Python FastAPI，GPL-2.0），
 > 按 manage-service 的 oekit 基建模式原生化重写。`ops-mate` 的 diaglite / diagagent
 > 随本仓库以 `cmd/diaglite`、`cmd/diagagent` 二进制分发（internal/diag）。
 
