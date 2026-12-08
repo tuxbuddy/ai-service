@@ -141,9 +141,20 @@ func Run() error {
 			logger.Warn("chat service degraded: no LLM registered", logx.ErrKey, chatErr)
 			chatSvc = nil
 		}
-		if chatSvc != nil && cfg.Redis != nil {
-			// confirm 存储走 Redis（TTL 600s，对齐上游 ai:user_confirm:{id}）。
-			chatSvc.SetConfirmBackend(chat.NewConfirmStore(redis.GetClient(), 0))
+		if chatSvc != nil {
+			if cfg.Redis != nil {
+				// confirm 存储走 Redis（TTL 600s，对齐上游 ai:user_confirm:{id}）。
+				chatSvc.SetConfirmBackend(chat.NewConfirmStore(redis.GetClient(), 0))
+			}
+			// 停机排水（goagent-kernel/drain）：预算内等在途对话轮收敛，超时强杀。
+			drainBudget := time.Duration(cfg.Agent.DrainBudgetSec) * time.Second
+			if drainBudget <= 0 {
+				drainBudget = 10 * time.Second
+			}
+			app.AddResourceTimeout("chat-drain", drainBudget+2*time.Second, func(ctx context.Context) error {
+				chatSvc.DrainActive(context.WithoutCancel(ctx), drainBudget)
+				return nil
+			})
 		}
 
 		// --- HTTP ---

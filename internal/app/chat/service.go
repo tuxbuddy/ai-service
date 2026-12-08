@@ -5,6 +5,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/yi-nology/goagent-kernel/deadline"
+	"github.com/yi-nology/goagent-kernel/steer"
+
+	"github.com/yi-nology/goagent-kernel/drain"
 )
 
 // PendingConfirm 等待用户确认的工具调用。
@@ -49,7 +54,14 @@ type Service struct {
 	llms      *llm.Registry
 	cfg       *conf.Config
 	sysBlocks []llm.Message
+	// goagent-kernel 机制面：活跃轮注册表（drain/steer）+ 会话墙钟锚点。
+	turns    *turnRegistry
+	anchors  *deadlineAnchors
+	deadline time.Duration // 会话墙钟；0 = 无时限
 }
+
+// Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
+func (s *Service) Turns() drain.SessionTurns { return s.turns }
 
 // NewService 构造。多 LLM 注册失败时（未配置 BaseURL/EXTRA_YAML）服务无法创建，
 // 由 bootstrap 决定降级策略。
@@ -75,7 +87,7 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 			sysBlocks = append(sysBlocks, llm.Message{Role: "system", Content: blk.Content})
 		}
 	}
-	return &Service{
+	svc := &Service{
 		sessions:  sessions,
 		logs:      logs,
 		registry:  registry,
@@ -83,7 +95,11 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		llms:      llms,
 		cfg:       cfg,
 		sysBlocks: sysBlocks,
-	}, nil
+		turns:     newTurnRegistry(),
+		anchors:   newDeadlineAnchors(),
+		deadline:  time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
+	}
+	return svc, nil
 }
 
 // Confirms 暴露确认存储（/confirm 端点用）。
@@ -184,13 +200,41 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 		return nil, "", err
 	}
 
+	// 过期锚点：deny-by-default，直接 timed_out 收敛，不进编排（kernel/deadline）。
+	if s.deadline > 0 && s.anchors.Remaining(sess.SessionID, s.deadline) <= 0 {
+		go func() {
+			defer close(out)
+			out <- Event{Type: EventCancel, Data: map[string]any{
+				"reason": "session_deadline", "timed_out": true}}
+			emit(out, Event{Type: EventMetrics, Data: map[string]any{"duration_ms": int64(0)}})
+			emit(out, Event{Type: EventDone, Data: map[string]any{
+				"finish_reason": "timed_out", "session_id": sess.SessionID, "query_id": req.QueryID}})
+		}()
+		return out, sess.SessionID, nil
+	}
+
 	// llmCtx 独立于 HTTP 请求生命周期（SSE 断开即取消）。
-	llmCtx, llmCancel := context.WithCancel(ctx)
+	// kernel 机制叠层：steer 协作中止信号 → 会话墙钟（锚点余量，cause=ErrSessionDeadline）。
+	steerCtx, steerCancel := steer.Signal(ctx)
+	var llmCtx context.Context
+	var llmCancel context.CancelFunc
+	if s.deadline > 0 {
+		rem := s.anchors.Remaining(sess.SessionID, s.deadline)
+		llmCtx, llmCancel = deadline.WithCause(steerCtx, rem)
+	} else {
+		llmCtx, llmCancel = context.WithCancel(steerCtx)
+	}
+	turn := &activeTurn{cancel: llmCancel, steerFn: steerCancel}
+	s.turns.add(sess.SessionID, turn)
+
 	ch := make(chan struct{})
 	go func() {
+		// 活跃轮注销挂在 runLoop 结束（不能挂 Stream——Stream 启动完
+		// goroutine 即返回，挂这儿注册表瞬间就空了，steer 永远 404）。
+		defer s.turns.remove(sess.SessionID)
 		defer llmCancel()
 		defer close(ch)
-		s.runLoop(llmCtx, out, req, uctx, sess, userInput, started)
+		s.runLoop(llmCtx, out, req, uctx, sess, userInput, started, turn)
 	}()
 
 	// 转发 goroutine：runLoop 写 out；llmCtx 结束后关闭 out。
@@ -250,7 +294,8 @@ func extractText(m ClientMessage) string {
 }
 
 // runLoop ReAct 主循环。
-func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time) {
+func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time, turn *activeTurn) {
+	var steerSummaryLast string
 	finish := func(reason, errMsg string, usage llm.Usage) {
 		metrics := map[string]any{
 			"duration_ms":   time.Since(started).Milliseconds(),
@@ -260,7 +305,18 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		if errMsg != "" {
 			emit(out, Event{Type: EventError, Data: map[string]any{"message": errMsg}})
 		}
-		if reason == "cancel" {
+		switch reason {
+		case "steered":
+			emit(out, Event{Type: EventSteered, Data: map[string]any{
+				"summary":  steerSummaryLast,
+				"decision": "takeover",
+			}})
+		case "timed_out":
+			emit(out, Event{Type: EventCancel, Data: map[string]any{
+				"reason":  "session_deadline",
+				"summary": steerSummaryLast,
+			}})
+		case "cancel":
 			emit(out, Event{Type: EventCancel, Data: map[string]any{"reason": "requested"}})
 		}
 		emit(out, Event{Type: EventMetrics, Data: metrics})
@@ -337,6 +393,32 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	}
 
 	for {
+		// kernel 五路收尾路由（次序纪律：steered → timed_out → cancelled → 停机）。
+		if steer.IsSteered(ctx) {
+			// 保产摘要（BuildSummary 纯机械，不调 LLM）：已完成工具回合入摘要。
+			steps := steerSteps(turn)
+			steerSummaryLast = steer.BuildSummary(steps, steer.Caps{})
+			if steerSummaryLast != "" {
+				_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+					MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+					Content: steerSummaryLast,
+					Extra:   mustJSON(map[string]any{"steered": true}),
+				}})
+			}
+			// 新输入入队为下一轮 user 消息（takeover：接管不落失败终态）。
+			if steerInput, ok := s.turns.takeSteerInput(sess.SessionID); ok && steerInput != "" {
+				_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+					MessageID: "msg_" + uuid.NewString(), Role: "user", Content: steerInput,
+				}})
+			}
+			finish("steered", "", usage)
+			return
+		}
+		if cause := context.Cause(ctx); cause != nil && errors.Is(cause, ErrSessionDeadline) {
+			// timed_out deny-by-default：超时产出不可信——不落正文。
+			finish("timed_out", "", usage)
+			return
+		}
 		if ctx.Err() != nil {
 			finish("cancel", "", usage)
 			return
@@ -361,6 +443,16 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			User:        uctx.UserID,
 		})
 		if err != nil {
+			// 五路 cause 路由：ctx 死因优先于裸错误（kernel deadline 纪律）。
+			if steer.IsSteered(ctx) {
+				steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
+				finish("steered", "", usage)
+				return
+			}
+			if cause := context.Cause(ctx); cause != nil && errors.Is(cause, ErrSessionDeadline) {
+				finish("timed_out", "", usage)
+				return
+			}
 			finish("error", err.Error(), usage)
 			return
 		}
@@ -390,7 +482,14 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			}
 			select {
 			case <-ctx.Done():
-				finish("cancel", "", usage)
+				if steer.IsSteered(ctx) {
+					steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
+					finish("steered", "", usage)
+				} else if cause := context.Cause(ctx); cause != nil && errors.Is(cause, ErrSessionDeadline) {
+					finish("timed_out", "", usage)
+				} else {
+					finish("cancel", "", usage)
+				}
 				return
 			default:
 			}
@@ -682,6 +781,14 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 		msgs = append(msgs, llm.Message{Role: "user", Content: userInput})
 	}
 	return msgs
+}
+
+// steerSteps 把已完成工具回合投影为 steer 保产摘要的环节清单。
+func steerSteps(turn *activeTurn) []steer.DoneStep {
+	if turn == nil {
+		return nil
+	}
+	return turn.Steps()
 }
 
 func firstLine(s string) string {

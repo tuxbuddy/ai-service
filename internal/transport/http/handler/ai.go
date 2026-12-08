@@ -76,6 +76,7 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	// 聊天域。
 	g.POST("/chat", chatStream(deps))
 	g.POST("/chat/cancel", chatCancel(deps))
+	g.POST("/chat/steer", chatSteer(deps))
 	g.POST("/confirm", confirm(deps))
 
 	// 偏好域。
@@ -262,6 +263,35 @@ func chatCancel(d *AiDeps) app.HandlerFunc {
 			return
 		}
 		respOK(c, map[string]any{"cancel_requested": true})
+	}
+}
+
+// chatSteer 运行中接管（goagent-kernel/steer）：对在途轮注入新输入——
+// 协作中止当前轮（保产摘要），新输入入队由下一轮 /chat 续跑。
+func chatSteer(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Chat == nil {
+			respError(ctx, c, http.StatusServiceUnavailable, "LLM_NOT_CONFIGURED", "chat service unavailable")
+			return
+		}
+		var body struct {
+			SessionID string `json:"session_id"`
+			Input     string `json:"input"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" || body.Input == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id and input are required")
+			return
+		}
+		ok, err := d.Chat.Steer(ctx, body.SessionID, body.Input)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "STEER_FAILED", err.Error())
+			return
+		}
+		if !ok {
+			respError(ctx, c, http.StatusNotFound, "NO_ACTIVE_TURN", "no active turn for session")
+			return
+		}
+		respOK(c, map[string]any{"steered": true, "session_id": body.SessionID})
 	}
 }
 

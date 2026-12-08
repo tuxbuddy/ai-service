@@ -19,6 +19,7 @@ const (
 	EventError       = "error"
 	EventDone        = "done"
 	EventCancel      = "cancel"
+	EventSteered     = "steered"
 )
 
 // Event 单个 SSE 事件的 data 载荷。
