@@ -125,10 +125,6 @@ type IntegrationConfig struct {
 	MsgETLBaseURL string
 	// PermissionProvider 上游密钥解析（query_jwt_secret）；空 = 使用本地 JWTSecret。
 	PermissionProviderURL string
-	// IMGateway 企业微信通道； Enabled 缺省 false。
-	IMGatewayEnabled bool
-	WecomBotID       string
-	WecomBotSecret   string
 }
 
 // DiagConfig 监控诊断（diaglite 任务网关 + diagagent 多轮诊断）。
@@ -298,9 +294,6 @@ func Load() (*Config, error) {
 			ManagerToken:          config.GetStringWithDefault("MANAGER_TOKEN", ""),
 			MsgETLBaseURL:         strings.TrimRight(config.GetStringWithDefault("MSG_ETL_BASE_URL", ""), "/"),
 			PermissionProviderURL: strings.TrimRight(config.GetStringWithDefault("PERMISSION_PROVIDER_URL", ""), "/"),
-			IMGatewayEnabled:      boolWithDefault("IM_GATEWAY_ENABLED", false),
-			WecomBotID:            config.GetStringWithDefault("WECOM_BOT_ID", ""),
-			WecomBotSecret:        config.GetStringWithDefault("WECOM_BOT_SECRET", ""),
 		},
 		Diag: DiagConfig{
 			DiagliteBaseURL:          strings.TrimRight(config.GetStringWithDefault("DIAGLITE_BASE_URL", ""), "/"),

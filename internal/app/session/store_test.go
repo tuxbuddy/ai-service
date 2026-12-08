@@ -113,18 +113,6 @@ func TestSessionLifecycle(t *testing.T) {
 		t.Fatalf("search hits: %+v", hits)
 	}
 
-	// involved agents 幂等。
-	if err := store.AddInvolvedAgent(ctx, "sess-1", InvolvedAgent{Name: "diag"}); err != nil {
-		t.Fatalf("add agent: %v", err)
-	}
-	if err := store.AddInvolvedAgent(ctx, "sess-1", InvolvedAgent{Name: "diag"}); err != nil {
-		t.Fatalf("add agent again should be idempotent: %v", err)
-	}
-	agents, err := store.ListInvolvedAgents(ctx, "sess-1")
-	if err != nil || len(agents) != 1 {
-		t.Fatalf("agents: %v %+v", err, agents)
-	}
-
 	// confirm_id 反查。
 	if _, err := store.AppendMessages(ctx, "sess-1", []*Message{
 		{Role: "assistant", ConfirmRequest: []byte(`{"confirm_id":"cf_123","type":"confirm_action"}`)},

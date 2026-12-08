@@ -190,9 +190,6 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 		if err := tx.Where("session_id = ?", sessionID).Delete(&model.V2SessionMessage{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("session_id = ?", sessionID).Delete(&model.V2SessionInvolvedAgent{}).Error; err != nil {
-			return err
-		}
 		if err := tx.Where("session_id = ?", sessionID).Delete(&model.ChatSession{}).Error; err != nil {
 			return err
 		}
@@ -283,45 +280,6 @@ func (s *Store) ClearCancelRequested(ctx context.Context, sessionID string) erro
 	return s.db.WithContext(ctx).Model(&model.V2Session{}).
 		Where("session_id = ?", sessionID).
 		Update("cancel_requested_at", nil).Error
-}
-
-// AddInvolvedAgent 记录会话涉及的 Agent（幂等，UNIQUE(session_id,name)）。
-// glebarez/sqlite 不会把唯一约束翻译为 gorm.ErrDuplicatedKey，因此先查后插，
-// 插入冲突也按幂等成功处理。
-func (s *Store) AddInvolvedAgent(ctx context.Context, sessionID string, agent InvolvedAgent) error {
-	var count int64
-	if err := s.db.WithContext(ctx).Model(&model.V2SessionInvolvedAgent{}).
-		Where("session_id = ? AND name = ?", sessionID, agent.Name).
-		Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	if err := s.db.WithContext(ctx).Create(&model.V2SessionInvolvedAgent{
-		Session:         sessionID,
-		Name:            agent.Name,
-		Endpoint:        agent.Endpoint,
-		AgentExternalID: agent.AgentExternalID,
-	}).Error; err != nil && !errors.Is(err, gorm.ErrDuplicatedKey) {
-		return err
-	}
-	return nil
-}
-
-// ListInvolvedAgents 列出会话涉及的 Agent。
-func (s *Store) ListInvolvedAgents(ctx context.Context, sessionID string) ([]InvolvedAgent, error) {
-	var rows []model.V2SessionInvolvedAgent
-	if err := s.db.WithContext(ctx).
-		Where("session_id = ?", sessionID).Order("id ASC").
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]InvolvedAgent, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, InvolvedAgent{Name: r.Name, Endpoint: r.Endpoint, AgentExternalID: r.AgentExternalID})
-	}
-	return out, nil
 }
 
 // FindSessionIDByConfirmID 按确认请求 ID 反查会话（confirm_request JSON 内 LIKE）。

@@ -7,7 +7,6 @@ func AutoMigrate() error {
 	return DB.AutoMigrate(
 		&model.V2Session{},
 		&model.V2SessionMessage{},
-		&model.V2SessionInvolvedAgent{},
 		&model.ChatSession{},
 		&model.UserPreference{},
 		&model.AgentLog{},

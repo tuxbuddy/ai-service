@@ -53,17 +53,6 @@ type V2SessionMessage struct {
 
 func (V2SessionMessage) TableName() string { return "v2_session_messages" }
 
-// V2SessionInvolvedAgent 会话涉及的子 Agent / 远端 Agent（v2_session_involved_agents）。
-type V2SessionInvolvedAgent struct {
-	ID              int64  `gorm:"column:id;primaryKey;autoIncrement"`
-	Session         string `gorm:"column:session_id;size:64;uniqueIndex:uniq_v2sia_session_name,priority:1"`
-	Name            string `gorm:"column:name;size:128;uniqueIndex:uniq_v2sia_session_name,priority:2"`
-	Endpoint        string `gorm:"column:endpoint;size:255"`
-	AgentExternalID string `gorm:"column:agent_external_id;size:128"`
-}
-
-func (V2SessionInvolvedAgent) TableName() string { return "v2_session_involved_agents" }
-
 // ChatSession 旧版 v1 会话表（chat_sessions），保留最小兼容面。
 type ChatSession struct {
 	SessionID string    `gorm:"column:session_id;primaryKey;size:64"`

@@ -18,7 +18,6 @@ import (
 
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
-	"github.com/tuxbuddy/ai-service/internal/app/memory"
 	"github.com/tuxbuddy/ai-service/internal/app/pref"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
@@ -447,7 +446,3 @@ func defaultStr(v, def string) string {
 	}
 	return v
 }
-
-var (
-	_ = memory.NewStore // 预留：记忆检索端点扩展
-)

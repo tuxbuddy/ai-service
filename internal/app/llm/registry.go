@@ -177,13 +177,3 @@ func (r *Registry) Select(deepThink bool) *Client {
 	}
 	return r.Default()
 }
-
-// InfoOf 取模型信息。
-func (r *Registry) InfoOf(id string) (ModelInfo, bool) {
-	for _, e := range r.entries {
-		if e.info.ID == id {
-			return e.info, true
-		}
-	}
-	return ModelInfo{}, false
-}

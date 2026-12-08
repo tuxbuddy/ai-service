@@ -102,9 +102,6 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 	return svc, nil
 }
 
-// Confirms 暴露确认存储（/confirm 端点用）。
-func (s *Service) Confirms() ConfirmBackend { return s.confirms }
-
 // SetConfirmBackend 替换确认存储（bootstrap 在 Redis 初始化后调用，
 // 实现上游 Redis TTL 语义）。
 func (s *Service) SetConfirmBackend(b ConfirmBackend) {
