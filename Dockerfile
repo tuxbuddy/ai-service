@@ -7,11 +7,9 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -ldflags "-s -w -trimpath \
-    -X main.version=${VERSION} -X main.commit=${COMMIT}" \
-    -o /out/ai-service ./cmd/server && \
-    CGO_ENABLED=0 go build -ldflags "-s -w -trimpath" -o /out/diaglite ./cmd/diaglite && \
-    CGO_ENABLED=0 go build -ldflags "-s -w -trimpath" -o /out/diagagent ./cmd/diagagent
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/ai-service ./cmd/server && \
+    CGO_ENABLED=0 go build -trimpath -o /out/diaglite ./cmd/diaglite && \
+    CGO_ENABLED=0 go build -trimpath -o /out/diagagent ./cmd/diagagent
 
 FROM alpine:3.19
 RUN apk --no-cache add ca-certificates tzdata && \

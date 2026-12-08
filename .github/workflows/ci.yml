@@ -42,7 +42,13 @@ jobs:
           go-version: '1.26'
           cache: true
       - name: 安装构建依赖（发行版最小镜像缺 CA/git）
+        # 显式 bash + PATH：runner 在 rocky 容器上的默认 sh exec 可能丢 PATH
+        #（OCI runtime exec: "sh" not found），checkout/setup-go 走 node 全路径不受影响。
+        shell: bash
+        env:
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           if command -v apt-get >/dev/null 2>&1; then
             apt-get update -qq && apt-get install -y -qq ca-certificates git
           elif command -v dnf >/dev/null 2>&1; then
@@ -50,5 +56,13 @@ jobs:
           elif command -v yum >/dev/null 2>&1; then
             yum install -y ca-certificates git && update-ca-trust || true
           fi
+          # setup-go 装的 go 在版本化目录；软链到 /usr/local/bin 供显式 PATH 使用
+          if [ -d /opt/hostedtoolcache/go ]; then
+            go_bin="$(find /opt/hostedtoolcache/go -type f -name go | head -1)"
+            [ -n "$go_bin" ] && ln -sf "$go_bin" /usr/local/bin/go || true
+          fi
       - name: go build（多发行版 glibc 环境编译冒烟）
+        shell: bash
+        env:
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: go build ./...
