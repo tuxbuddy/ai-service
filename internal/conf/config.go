@@ -163,6 +163,9 @@ type AgentBehaviorConfig struct {
 	// ContextWindowTurns 历史滚动窗口（问答轮数；textx/conversation.Split）。
 	// 0 = 不限（兼容旧行为）；正数时更早轮次压缩为前缀摘要注入。
 	ContextWindowTurns int
+	// ContextBudgetTokens 会话段 token 预算（textx/budget 分段计量）；
+	// 0 = 关闭预算裁剪（回退轮数窗口/不限）。
+	ContextBudgetTokens int
 	// SessionDeadlineSec 会话级墙钟（goagent-kernel/deadline 锚点语义：
 	// 首轮认领写锚点，续跑沿用余量，到点 timed_out 收敛 deny-by-default）。
 	// 0 = 无会话级时限。
@@ -317,6 +320,7 @@ func Load() (*Config, error) {
 			SessionSummary:       boolWithDefault("AGENT_SESSION_SUMMARY", true),
 			KeepAliveIntervalSec: config.GetIntWithDefault("AGENT_KEEPALIVE_INTERVAL_SEC", 15),
 			ContextWindowTurns:   config.GetIntWithDefault("CONTEXT_WINDOW_TURNS", 0),
+			ContextBudgetTokens:  config.GetIntWithDefault("CONTEXT_BUDGET_TOKENS", 0),
 			SessionDeadlineSec:   config.GetIntWithDefault("SESSION_DEADLINE_SEC", 1800),
 			DrainBudgetSec:       config.GetIntWithDefault("DRAIN_BUDGET_SEC", 10),
 		},

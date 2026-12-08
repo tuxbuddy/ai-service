@@ -30,6 +30,7 @@ import (
 	rtchat "github.com/yi-nology/goagent-runtime/chat"
 
 	"github.com/oagentkit/agent/roundguard"
+	"github.com/oagentkit/textx/budget"
 	"github.com/yi-nology/goagent-kernel/drain"
 )
 
@@ -386,7 +387,10 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		}
 	}
 
-	emit(out, Event{Type: EventTurnStart, Data: map[string]any{"session_id": sess.SessionID}})
+	emit(out, Event{Type: EventTurnStart, Data: map[string]any{
+		"session_id":     sess.SessionID,
+		"context_budget": s.ContextReport(history, userInput),
+	}})
 
 	model, err := s.llmClient(req)
 	if err != nil {
@@ -662,6 +666,30 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 // roundResult 上一回合的结局事实（roundguard Decide 输入）。
 type roundResult struct{ outcome roundguard.Outcome }
 
+// cfgWindow 会话段 token 窗口（0 = 未配置预算模式）。
+func cfgWindow(s *Service) int {
+	if s.cfg == nil {
+		return 0
+	}
+	return s.cfg.Agent.ContextBudgetTokens
+}
+
+// evictedDigestOf 未保留消息的要点拼接（首行截断，防止摘要本身膨胀）。
+func evictedDigestOf(history []*session.Message, kept map[int]bool) string {
+	var b strings.Builder
+	for i, m := range history {
+		if kept[i] || strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		if m.Role == "user" {
+			b.WriteString("问: " + firstLine(m.Content) + "\n")
+		} else if m.Role == "assistant" {
+			b.WriteString("答: " + firstLine(m.Content) + "\n")
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // forceFinalPrompt 额度耗尽的强制收尾提示词（宿主注入；空 = 缺省文案）。
 func (s *Service) forceFinalPrompt() string {
 	if p := strings.TrimSpace(s.cfg.LLM.ForceFinalPrompt); p != "" {
@@ -752,6 +780,19 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 	if s.cfg != nil {
 		keepTurns = s.cfg.Agent.ContextWindowTurns
 	}
+	// textx/budget 分段计量：system/tools 先记，会话段逐条记。
+	var toolEst int
+	if s.registry != nil {
+		toolEst = toolsEstimate(s.registry.ToOpenAIFormat())
+	}
+	cb := newContextBudget(s.sysBlocks, toolEst)
+	for _, m := range history {
+		cb.meter.Add(budget.SegmentConversation, estimateTokens(m.Content))
+	}
+	if userInput != "" {
+		cb.meter.Add(budget.SegmentConversation, estimateTokens(userInput))
+	}
+	convBudget := cb.maxConversationTokens(cfgWindow(s))
 
 	// 第一遍：定位 user/assistant 问答对（assistant 空正文回合不成对）。
 	type pair struct{ user, assistant int }
@@ -780,7 +821,13 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 
 	kept := map[int]bool{}
 	var evictedDigest string
-	if keepTurns > 0 && len(pairs) > keepTurns {
+	budgetTrim := cb.overBudget(convBudget) && len(history) > 6
+	useTurnWindow := keepTurns > 0 && len(pairs) > keepTurns
+	if budgetTrim {
+		// 预算裁剪：保留集合 = trimByBudget；被裁的最早一段压成要点。
+		kept = cb.trimByBudget(history)
+		evictedDigest = evictedDigestOf(history, kept)
+	} else if useTurnWindow {
 		turns := make([]conversation.Turn, len(pairs))
 		for i, p := range pairs {
 			q, a := "", ""
@@ -816,7 +863,7 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 				}
 			}
 		}
-	} else {
+	} else if !budgetTrim {
 		for _, p := range pairs {
 			kept[p.user] = true
 			if p.assistant >= 0 {
