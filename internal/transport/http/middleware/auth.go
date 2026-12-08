@@ -168,15 +168,21 @@ func stripBearer(v string) string {
 	return v
 }
 
-// RequireAuth JWT 鉴权中间件：白名单路径放行，其余必须携带有效 JWT；
-// 通过后把 Identity 写入请求上下文。extraPass 供调用方注入额外放行判定
-// （如 agent 接入端点、SSE 回调地址），可为 nil。
-func RequireAuth(a *Authenticator, extraPass func(ctx context.Context, method, path string) bool) app.HandlerFunc {
+// RequireAuth 鉴权中间件：白名单路径放行；AUTH_METHODS 启用 pass 时先尝试
+// 信任网关 HMAC 头，否则要求有效 JWT。extraPass 供调用方注入额外放行判定，可为 nil。
+func RequireAuth(a *Authenticator, passSecret string, passOn bool, extraPass func(ctx context.Context, method, path string) bool) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Path())
 		if a.IsPassPath(path) || (extraPass != nil && extraPass(ctx, string(c.Method()), path)) {
 			c.Next(ctx)
 			return
+		}
+		if passOn {
+			if ident := passIdentity(c, passSecret); ident != nil {
+				c.Set(identityKey, ident)
+				c.Next(ctx)
+				return
+			}
 		}
 		ident, err := a.Verify(extractToken(c))
 		if err != nil {

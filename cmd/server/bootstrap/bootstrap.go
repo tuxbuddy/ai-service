@@ -171,7 +171,8 @@ func Run() error {
 		}))
 
 		if authEnabled {
-			h.Use(authmw.RequireAuth(authenticator, nil))
+			h.Use(authmw.RequireAuth(authenticator, cfg.Auth.PassSignSecret,
+				authmw.PassEnabled(cfg.Auth.AuthMethods), nil))
 		}
 
 		registerRoutes(h, cfg, chatSvc, mcpEnabled)

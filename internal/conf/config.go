@@ -83,6 +83,11 @@ type AuthConfig struct {
 	PassPaths []string
 	// JWTHeadKey 把验证过的用户 JWT 转发上游时使用的头名；缺省 Authorization。
 	JWTHeadKey string
+	// AuthMethods 鉴权方式（CSV）：jwt（默认）、pass（信任网关 HMAC 头）。
+	AuthMethods []string
+	// PassSignSecret pass 方式的 HMAC-SHA256 签名密钥（对 "{User}:{UserID}"）；
+	// pass 启用但密钥为空时拒绝 pass 请求（fail-closed）。
+	PassSignSecret string
 }
 
 // LLMConfig OpenAI 兼容推理服务；BaseURL 为空时对话接口返回未配置错误。
@@ -254,12 +259,14 @@ func Load() (*Config, error) {
 			DSN:      config.GetStringWithDefault("DB_DSN", ""),
 		},
 		Auth: AuthConfig{
-			JWTSecret:     config.GetStringWithDefault("AUTH_JWT_SECRET", ""),
-			JWTAlgorithm:  config.GetStringWithDefault("AUTH_JWT_ALGORITHM", "HS256"),
-			Issuer:        config.GetStringWithDefault("AUTH_ISSUER", ""),
-			Audience:      config.GetStringWithDefault("AUTH_JWT_AUDIENCE", ""),
-			LeewaySeconds: config.GetIntWithDefault("AUTH_LEEWAY_SECONDS", 30),
-			JWTHeadKey:    config.GetStringWithDefault("AUTH_JWT_HEAD_KEY", "Authorization"),
+			JWTSecret:      config.GetStringWithDefault("AUTH_JWT_SECRET", ""),
+			JWTAlgorithm:   config.GetStringWithDefault("AUTH_JWT_ALGORITHM", "HS256"),
+			Issuer:         config.GetStringWithDefault("AUTH_ISSUER", ""),
+			Audience:       config.GetStringWithDefault("AUTH_JWT_AUDIENCE", ""),
+			LeewaySeconds:  config.GetIntWithDefault("AUTH_LEEWAY_SECONDS", 30),
+			JWTHeadKey:     config.GetStringWithDefault("AUTH_JWT_HEAD_KEY", "Authorization"),
+			AuthMethods:    csv(config.Get("AUTH_METHODS")),
+			PassSignSecret: config.GetStringWithDefault("PASS_SIGN_SECRET", ""),
 		},
 		LLM: LLMConfig{
 			Name:         config.GetStringWithDefault("LLM_NAME", "default"),
