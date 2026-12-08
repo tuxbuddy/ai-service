@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
+
+	"github.com/oagentkit/toolname"
 )
 
 // MCPTool 把 MCP server 工具包装为服务端 Tool，命名 "{server}_{tool}"
@@ -81,7 +83,8 @@ func RegisterMCPTools(r *Registry, mgr *mcp.Manager) int {
 	return count
 }
 
-// SanitizeMCPToolName 上游工具名 defensively 清理（禁止注入分隔符）。
+// SanitizeMCPToolName 工具名净化（oagentkit/toolname 单源：JS 标识符规整）。
+// 返回空串表示名字完全不可用，调用方必须按「无效名」处理而非继续拼接。
 func SanitizeMCPToolName(server, tool string) string {
-	return strings.ReplaceAll(server+"_"+tool, " ", "_")
+	return toolname.Normalize(server + "_" + tool)
 }

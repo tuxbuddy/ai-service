@@ -12,6 +12,7 @@ import (
 
 	"github.com/oekit/gormx/sqlitedrv"
 
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
@@ -82,7 +83,7 @@ func newFixture(t *testing.T, chunks []string) (*Service, *httptest.Server) {
 	reg.Register(echoTool{})
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
-	svc, err := NewService(session.NewStore(), logstore.NewStore(), reg, cfg)
+	svc, err := NewService(session.NewStore(), logstore.NewStore(), reg, cfg, "")
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -275,7 +276,7 @@ func (c *confirmTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.Too
 
 // 历史里的空 assistant / 空工具结果不能回放给上游（严格校验会返回 400），必须跳过。
 func TestBuildMessagesSkipsEmptyAssistant(t *testing.T) {
-	s := &Service{sysPrompt: "SYS"}
+	s := &Service{sysBlocks: []llm.Message{{Role: "system", Content: "SYS"}}}
 	history := []*session.Message{
 		{Role: "user", Content: "第一个问题"},
 		{Role: "assistant", Content: ""},

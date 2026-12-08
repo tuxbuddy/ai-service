@@ -131,13 +131,10 @@ func Run() error {
 
 		// --- 领域服务 ---
 		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
-		if alwaysPrompt != "" && cfg.LLM.SystemPrompt == "" {
-			cfg.LLM.SystemPrompt = alwaysPrompt
-		} else if alwaysPrompt != "" {
-			cfg.LLM.SystemPrompt += "\n\n" + alwaysPrompt
-		}
+		// always-skills 作为 dynamic 段传给 chat（sysprompt 分块：stable=配置
+		// 身份段持续命中前缀缓存；dynamic=技能热更不击穿缓存）。
 		chatSvc, chatErr := chat.NewService(
-			session.NewStore(), logstore.NewStore(), registry, cfg,
+			session.NewStore(), logstore.NewStore(), registry, cfg, alwaysPrompt,
 		)
 		if chatErr != nil {
 			// LLM 未配置（如纯会话管理用途）：服务仍可起，对话接口返回明确错误。

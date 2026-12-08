@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 )
@@ -13,7 +14,7 @@ import (
 func TestBuildMessagesRollingWindow(t *testing.T) {
 	cfg := &conf.Config{}
 	cfg.Agent.ContextWindowTurns = 2
-	s := &Service{cfg: cfg, sysPrompt: "SYS"}
+	s := &Service{cfg: cfg, sysBlocks: []llm.Message{{Role: "system", Content: "SYS"}}}
 
 	var history []*session.Message
 	// 3 轮问答（每轮内容唯一，便于断言裁剪边界）。生产顺序：本轮 user 输入
@@ -31,8 +32,11 @@ func TestBuildMessagesRollingWindow(t *testing.T) {
 	if len(msgs) != 7 {
 		t.Fatalf("got %d messages, want 7: %+v", len(msgs), msgs)
 	}
-	if !strings.Contains(msgs[1].Content, "[早期对话已裁剪") || !strings.Contains(msgs[1].Content, "q") {
-		t.Errorf("msgs[1] should be evicted digest containing q1, got %q", msgs[1].Content)
+	// digest 走 injectband 通道：system-reminder 来源标记 + 要点含被裁轮次。
+	if !strings.Contains(msgs[1].Content, `<system-reminder source="session-digest">`) ||
+		!strings.Contains(msgs[1].Content, "早期对话已裁剪") ||
+		!strings.Contains(msgs[1].Content, "问: q") {
+		t.Errorf("msgs[1] should be injectband digest containing evicted turn, got %q", msgs[1].Content)
 	}
 	want := []string{"qq", "aa", "qqq", "aaa", "q4"}
 	for i, w := range want {

@@ -17,6 +17,8 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 
+	"github.com/oagentkit/guardx/injectband"
+	"github.com/oagentkit/promptx/sysprompt"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -46,15 +48,32 @@ type Service struct {
 	confirms  ConfirmBackend
 	llms      *llm.Registry
 	cfg       *conf.Config
-	sysPrompt string
+	sysBlocks []llm.Message
 }
 
 // NewService 构造。多 LLM 注册失败时（未配置 BaseURL/EXTRA_YAML）服务无法创建，
 // 由 bootstrap 决定降级策略。
-func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.Registry, cfg *conf.Config) (*Service, error) {
+func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.Registry, cfg *conf.Config, alwaysSkills string) (*Service, error) {
 	llms, err := llm.NewRegistry(&cfg.LLM)
 	if err != nil {
 		return nil, err
+	}
+	// system prompt 分块组装（promptx/sysprompt）：stable 段（配置身份/行为约束）
+	// 在前且字节不变 → provider 前缀缓存持续命中；dynamic 段（always 技能）
+	// 隔离在后，热更不击穿前面的缓存。
+	b := &sysprompt.Builder{}
+	if p := strings.TrimSpace(cfg.LLM.SystemPrompt); p != "" {
+		b.Add(sysprompt.IdentitySection(p))
+	}
+	if p := strings.TrimSpace(alwaysSkills); p != "" {
+		b.Add(sysprompt.NewSection("skills", sysprompt.TargetSystem, sysprompt.Dynamic, p))
+	}
+	res := b.Build()
+	var sysBlocks []llm.Message
+	for _, blk := range res.System {
+		if strings.TrimSpace(blk.Content) != "" {
+			sysBlocks = append(sysBlocks, llm.Message{Role: "system", Content: blk.Content})
+		}
 	}
 	return &Service{
 		sessions:  sessions,
@@ -63,7 +82,7 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		confirms:  NewConfirmStore(nil, 0),
 		llms:      llms,
 		cfg:       cfg,
-		sysPrompt: cfg.LLM.SystemPrompt,
+		sysBlocks: sysBlocks,
 	}, nil
 }
 
@@ -549,10 +568,8 @@ func (s *Service) appendCancel(ctx context.Context, sess *session.Session, sb *s
 
 // buildMessages 组装 LLM 消息：系统提示 + 历史文本（含工具结果摘要）+ 本轮输入。
 func (s *Service) buildMessages(history []*session.Message, userInput string, uctx *UserContext) []llm.Message {
-	msgs := make([]llm.Message, 0, len(history)+2)
-	if s.sysPrompt != "" {
-		msgs = append(msgs, llm.Message{Role: "system", Content: s.sysPrompt})
-	}
+	msgs := make([]llm.Message, 0, len(history)+2+len(s.sysBlocks))
+	msgs = append(msgs, s.sysBlocks...)
 
 	// 历史滚动窗口（textx/conversation.Split 单源切分）：只保留最近 N 轮问答
 	// 原样注入，被裁掉的轮次压缩为前缀要点。0 = 不限（兼容旧行为）。
@@ -634,8 +651,11 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 	}
 
 	if evictedDigest != "" {
-		msgs = append(msgs, llm.Message{Role: "system",
-			Content: "[早期对话已裁剪，要点如下；细节以最近对话与工具结果为准]\n" + evictedDigest})
+		// 系统带外注入走 injectband 统一通道：来源标记 + body 防伪转义
+		//（digest 内含历史正文=不可信内容）。
+		band := injectband.Wrap("session-digest", injectband.SanitizeBody(
+			"早期对话已裁剪，要点如下；细节以最近对话与工具结果为准。\n"+evictedDigest))
+		msgs = append(msgs, llm.Message{Role: "system", Content: band})
 	}
 
 	// 第二遍：按原顺序重建消息（保留区间内的 user/assistant + tool 回放；

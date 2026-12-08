@@ -7,6 +7,10 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/hertz-contrib/cors v0.1.0
+	github.com/oagentkit/guardx v0.30.1
+	github.com/oagentkit/promptx v0.11.1
+	github.com/oagentkit/textx v0.14.1
+	github.com/oagentkit/toolname v0.2.1
 	github.com/oekit/bootstrap v0.9.1
 	github.com/oekit/concurrency v0.44.1
 	github.com/oekit/core v0.23.0
@@ -57,8 +61,6 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/oagentkit/guardx v0.30.1 // indirect
-	github.com/oagentkit/textx v0.14.1 // indirect
 	github.com/oekit/authx v0.17.1 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
 	github.com/oekit/logx/hlog v0.1.14 // indirect
