@@ -315,6 +315,98 @@ func (t *OCMListMetricsMetaTool) Execute(ctx context.Context, args json.RawMessa
 	return t.Client.get(ctx, path, tctx)
 }
 
+
+// OCMListProjectsTool 项目（部门）列表：把项目名映射成 ID，供按项目统计实例使用。
+type OCMListProjectsTool struct{ Client *ManagerClient }
+
+func (t *OCMListProjectsTool) Name() string { return "ocm_list_projects" }
+func (t *OCMListProjectsTool) Description() string {
+	return "列出当前用户可见的项目（部门）及其 ID。需要按项目统计或查询主机时，先用它拿到 project_id。"
+}
+func (t *OCMListProjectsTool) Parameters() json.RawMessage {
+	return SchemaObject(nil, map[string]any{
+		"keyword": map[string]any{"type": "string", "description": "可选：按项目名称/英文简称过滤"},
+	})
+}
+
+func (t *OCMListProjectsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+	var in struct {
+		Keyword string `json:"keyword"`
+	}
+	_ = json.Unmarshal(args, &in)
+	path := "/api/v1/projects?page=1&page_size=200"
+	if strings.TrimSpace(in.Keyword) != "" {
+		path += "&keyword=" + url.QueryEscape(strings.TrimSpace(in.Keyword))
+	}
+	return t.Client.get(ctx, path, tctx)
+}
+
+// OCMListInstancesTool 实例列表：支持按项目/状态/关键字过滤，是主机计数与在线率统计的入口。
+type OCMListInstancesTool struct{ Client *ManagerClient }
+
+func (t *OCMListInstancesTool) Name() string { return "ocm_list_instances" }
+func (t *OCMListInstancesTool) Description() string {
+	return "分页列出受管主机（实例）：主机名、IP、状态、所属项目/环境、最后心跳。可按项目、状态、关键字过滤，" +
+		"用于统计主机总数以及在线/离线/封禁数量。未给 project_id 时返回当前用户可见的全部主机。"
+}
+func (t *OCMListInstancesTool) Parameters() json.RawMessage {
+	return SchemaObject(nil, map[string]any{
+		"project_id": map[string]any{"type": "string", "description": "项目（部门）ID；省略则用当前项目，仍为空时查全部可见项目"},
+		"status":     map[string]any{"type": "string", "description": "状态过滤：allowed（准入）/blocked（封禁）"},
+		"keyword":    map[string]any{"type": "string", "description": "按主机名/IP 关键字过滤"},
+		"page":       map[string]any{"type": "string", "description": "页码，默认 1"},
+		"page_size":  map[string]any{"type": "string", "description": "每页条数，默认 50、最大 500"},
+	})
+}
+
+func (t *OCMListInstancesTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+	var in struct {
+		ProjectID string `json:"project_id"`
+		Status    string `json:"status"`
+		Keyword   string `json:"keyword"`
+		Page      string `json:"page"`
+		PageSize  string `json:"page_size"`
+	}
+	_ = json.Unmarshal(args, &in)
+	page := clampInt(strings.TrimSpace(in.Page), 1, 1, 1000)
+	size := clampInt(strings.TrimSpace(in.PageSize), 50, 1, 500)
+	query := "?page=" + strconv.Itoa(page) + "&page_size=" + strconv.Itoa(size)
+	if status := strings.TrimSpace(in.Status); status != "" {
+		query += "&status=" + url.QueryEscape(status)
+	}
+	if keyword := strings.TrimSpace(in.Keyword); keyword != "" {
+		query += "&keyword=" + url.QueryEscape(keyword)
+	}
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID == "" && tctx != nil {
+		// 未显式指定时沿用控制台当前项目，避免把全部可见项目的主机混在一起统计。
+		projectID = strings.TrimSpace(tctx.ProjectID)
+	}
+	path := "/api/v1/agents" + query
+	if projectID != "" {
+		path = "/api/v1/projects/" + url.PathEscape(projectID) + "/instances" + query
+	}
+	return t.Client.get(ctx, path, tctx)
+}
+
+// clampInt 解析可选整型参数并夹到 [min,max]，非法输入回落到 fallback。
+func clampInt(raw string, fallback, min, max int) int {
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	if n < min {
+		return min
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
 // RegisterManagerTools 组装 ocm_* 工具；ManagerBaseURL 未配置时跳过。
 func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	client := NewManagerClient(cfg)
@@ -327,5 +419,7 @@ func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	r.Register(&OCMListInstanceSystemArgsTool{Client: client})
 	r.Register(&OCMListInstancePatchesTool{Client: client})
 	r.Register(&OCMListMetricsMetaTool{Client: client})
+	r.Register(&OCMListProjectsTool{Client: client})
+	r.Register(&OCMListInstancesTool{Client: client})
 	return true
 }

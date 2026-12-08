@@ -20,6 +20,8 @@ type ToolContext struct {
 	MachineIP string
 	// RawJWT 用户原始令牌（转发上游时透传；ManagerClient 未配静态令牌时使用）。
 	RawJWT string
+	// ProjectID 控制台当前项目 ID（工具默认作用域，可能为空）。
+	ProjectID string
 }
 
 // Tool 服务端工具接口。

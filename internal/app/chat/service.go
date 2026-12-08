@@ -66,6 +66,8 @@ type ChatRequest struct {
 	Context map[string]any `json:"context,omitempty"`
 	// Model 显式指定模型（registry exact→prefix 解析）；空 = deep_think 偏好。
 	Model string `json:"model,omitempty"`
+	// ProjectID 控制台当前项目（部门）ID；工具默认按它做项目作用域查询。
+	ProjectID string `json:"project_id,omitempty"`
 	// PageName / PageData 页面技能上下文（前端当前页注入）。
 	PageName string          `json:"page_name,omitempty"`
 	PageData json.RawMessage `json:"page_data,omitempty"`
@@ -504,7 +506,8 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				return
 			}
 
-			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT, MachineIP: uctx.MachineIP}
+			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
+				MachineIP: uctx.MachineIP, ProjectID: req.ProjectID}
 
 			// 需要确认的工具：保存 pending + user_confirm 事件 + 挂起返回。
 			if needs, confirmID := s.checkConfirm(tc, sess, tctx); needs {
@@ -630,8 +633,17 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 	for _, m := range history {
 		switch m.Role {
 		case "user", "assistant":
+			// 工具调用回合落库的 assistant 消息可能没有文本内容（只有 tool_calls/parts），
+			// 直接回放会被严格的上游校验拒绝（"Assistant messages must contain text,
+			// reasoning content, or tool_calls" → 400），因此跳过空正文消息。
+			if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" {
+				continue
+			}
 			msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Content})
 		case "tool":
+			if strings.TrimSpace(m.Content) == "" {
+				continue
+			}
 			msgs = append(msgs, llm.Message{Role: "assistant", Content: "[工具结果] " + m.Content})
 		}
 	}

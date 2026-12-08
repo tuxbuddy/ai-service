@@ -272,3 +272,33 @@ func (c *confirmTool) NeedsConfirm(json.RawMessage) bool { return true }
 func (c *confirmTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.ToolContext) (any, error) {
 	return "executed", nil
 }
+
+// 历史里的空 assistant / 空工具结果不能回放给上游（严格校验会返回 400），必须跳过。
+func TestBuildMessagesSkipsEmptyAssistant(t *testing.T) {
+	s := &Service{sysPrompt: "SYS"}
+	history := []*session.Message{
+		{Role: "user", Content: "第一个问题"},
+		{Role: "assistant", Content: ""},
+		{Role: "assistant", Content: "  "},
+		{Role: "tool", Content: ""},
+		{Role: "assistant", Content: "第一个回答"},
+		{Role: "tool", Content: "工具输出"},
+	}
+	msgs := s.buildMessages(history, "第二个问题", nil)
+	want := []struct{ role, content string }{
+		{"system", "SYS"},
+		{"user", "第一个问题"},
+		{"assistant", "第一个回答"},
+		{"assistant", "[工具结果] 工具输出"},
+		{"user", "第二个问题"},
+	}
+	if len(msgs) != len(want) {
+		t.Fatalf("got %d messages, want %d: %+v", len(msgs), len(want), msgs)
+	}
+	for i, w := range want {
+		if msgs[i].Role != w.role || msgs[i].Content != w.content {
+			t.Fatalf("message %d = {%s %q}, want {%s %q}", i, msgs[i].Role, msgs[i].Content, w.role, w.content)
+		}
+	}
+}
+
