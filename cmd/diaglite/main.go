@@ -14,14 +14,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/ansible"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/api"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/config"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/rag"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/store"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/task"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/tms"
+	"github.com/tuxbuddy/ai-service/internal/diag/ansible"
+	"github.com/tuxbuddy/ai-service/internal/diag/api"
+	"github.com/tuxbuddy/ai-service/internal/diag/config"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/manage"
+	"github.com/tuxbuddy/ai-service/internal/diag/rag"
+	"github.com/tuxbuddy/ai-service/internal/diag/store"
+	"github.com/tuxbuddy/ai-service/internal/diag/task"
+	"github.com/tuxbuddy/ai-service/internal/diag/tms"
 )
 
 // shutdownGrace 是退出时等待在途诊断任务落库的最长时间。
@@ -45,8 +46,8 @@ func main() {
 			log.Fatalf("创建数据目录: %v", err)
 		}
 	}
-	// ansible 后端需要 work_dir 存放 inventory/临时脚本；tms 后端经 agent 通道下发，无需本地文件。
-	if cfg.ExecutorBackend() != "tms" {
+	// ansible 后端需要 work_dir 存放 inventory/临时脚本；tms/manage 后端经 agent 通道下发，无需本地文件。
+	if cfg.ExecutorBackend() != "tms" && cfg.ExecutorBackend() != "manage" {
 		if err := os.MkdirAll(cfg.Ansible.WorkDir, 0o755); err != nil {
 			log.Fatalf("ansible work_dir: %v", err)
 		}
@@ -75,7 +76,8 @@ func main() {
 		}
 	}
 
-	// 根据配置选择执行后端：tms 走 旧系统控制面 agent 通道；ansible（默认）走 SSH+Ansible。
+	// 根据配置选择执行后端：tms 走 旧系统控制面 agent 通道；manage 走 manage-service
+	// 原生 REST（run_artifact ops 任务，末端由其 agent 通道投递）；ansible（默认）走 SSH+Ansible。
 	var exec executor.Executor
 	switch cfg.ExecutorBackend() {
 	case "tms":
@@ -85,6 +87,14 @@ func main() {
 		}
 		exec = te
 		log.Printf("[diaglite] 执行后端: tms base_url=%s", executor.Redact(cfg.Executor.TMS.BaseURL))
+	case "manage":
+		me, err := manage.NewExecutor(cfg.Executor.Manage, cfg.Ansible.RunTimeout)
+		if err != nil {
+			log.Fatalf("初始化 ManageExecutor: %v", err)
+		}
+		exec = me
+		log.Printf("[diaglite] 执行后端: manage base_url=%s wrapper=%s",
+			executor.Redact(cfg.Executor.Manage.BaseURL), cfg.Executor.Manage.WrapperFormat)
 	default:
 		ac := &ansible.DispatchConfig{
 			Binary:          cfg.Ansible.Binary,
@@ -101,12 +111,18 @@ func main() {
 		log.Printf("[diaglite] 执行后端: ansible")
 	}
 
-	// TMS 任务可能在 agent 侧运行较久（上限 1800s），需保证 Service 超时足够覆盖 publish+轮询。
+	// TMS/manage 任务可能在 agent 侧运行较久（上限 1800s），需保证 Service 超时足够覆盖下发+轮询。
 	svcTimeout := cfg.Ansible.RunTimeout
 	if cfg.ExecutorBackend() == "tms" {
 		tmsTO := time.Duration(cfg.Executor.TMS.TimeoutSeconds) * time.Second
 		if svcTimeout < tmsTO+90*time.Second {
 			svcTimeout = tmsTO + 90*time.Second
+		}
+	}
+	if cfg.ExecutorBackend() == "manage" {
+		mTO := time.Duration(cfg.Executor.Manage.TimeoutSeconds) * time.Second
+		if svcTimeout < mTO+90*time.Second {
+			svcTimeout = mTO + 90*time.Second
 		}
 	}
 	svc := task.NewService(st, exec, svcTimeout, ragIdx, cfg.Ansible.InventoryGroups, cfg.Ansible.BatchMaxHosts, cfg.PerHostIPKeys())

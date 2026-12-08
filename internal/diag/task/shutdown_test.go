@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/store"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/store"
 )
 
 // blockingExecutor 阻塞直到 ctx 取消或 release 关闭，用于观察关闭时的生命周期。

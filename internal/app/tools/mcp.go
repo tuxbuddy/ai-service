@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/mcp"
+	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 )
 
 // MCPTool 把 MCP server 工具包装为服务端 Tool，命名 "{server}_{tool}"（对齐上游）。

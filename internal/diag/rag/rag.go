@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // Indexer 轻量 RAG：SQLite FTS5 全文检索（对标原 rag 的「检索」能力，无向量库依赖）。

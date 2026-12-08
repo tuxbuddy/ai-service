@@ -9,7 +9,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/llm"
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
 )
 
 // ToolContext 执行工具时可用的请求上下文。

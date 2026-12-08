@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/catalog"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/rag"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/store"
+	"github.com/tuxbuddy/ai-service/internal/diag/catalog"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/rag"
+	"github.com/tuxbuddy/ai-service/internal/diag/store"
 )
 
 // ErrShuttingDown 表示服务正在关闭，不再接受新任务。

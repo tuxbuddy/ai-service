@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# tuxai-service 安装脚本：适用于 Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 等。
+# ai-service 安装脚本：适用于 Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 等。
 #
 # 用法：
 #   sudo bash scripts/install.sh                      # 从 ./bin 安装
 #   DOWNLOAD_URL=... bash scripts/install.sh          # 先下载再安装（可选 SHA256 校验）
 #
 # 布局：
-#   /usr/local/bin/tuxai-service /usr/local/bin/diaglite /usr/local/bin/diagagent
-#   /etc/tuxai-service/config.yaml
-#   systemd: tuxai-service.service（可选 DIAGLITE/DIAGAGENT 单元）
+#   /usr/local/bin/ai-service /usr/local/bin/diaglite /usr/local/bin/diagagent
+#   /etc/ai-service/config.yaml
+#   systemd: ai-service.service（可选 DIAGLITE/DIAGAGENT 单元）
 set -euo pipefail
 
 PREFIX="${PREFIX:-/usr/local}"
 BIN_DIR="$PREFIX/bin"
-CONF_DIR="${CONF_DIR:-/etc/tuxai-service}"
+CONF_DIR="${CONF_DIR:-/etc/ai-service}"
 DOWNLOAD_URL="${DOWNLOAD_URL:-}"
 SHA256="${SHA256:-}"
 WITH_DIAG="${WITH_DIAG:-1}"
@@ -24,7 +24,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-tmp_dir="$(mktemp -d /tmp/tuxai-install.XXXXXX)"
+tmp_dir="$(mktemp -d /tmp/ai-install.XXXXXX)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
 download() {
@@ -48,7 +48,7 @@ download() {
   fi
 }
 
-download tuxai-service
+download ai-service
 if [ "$WITH_DIAG" = "1" ]; then
   download diaglite
   download diagagent
@@ -56,12 +56,12 @@ fi
 
 if [ -n "$SHA256" ]; then
   echo "==> 校验 sha256"
-  echo "$SHA256  $tmp_dir/tuxai-service" | sha256sum -c -
+  echo "$SHA256  $tmp_dir/ai-service" | sha256sum -c -
 fi
 
 echo "==> 安装到 $BIN_DIR"
 install -d -m 755 "$BIN_DIR"
-install -m 755 "$tmp_dir/tuxai-service" "$BIN_DIR/tuxai-service"
+install -m 755 "$tmp_dir/ai-service" "$BIN_DIR/ai-service"
 if [ "$WITH_DIAG" = "1" ]; then
   install -m 755 "$tmp_dir/diaglite" "$BIN_DIR/diaglite" 2>/dev/null || true
   install -m 755 "$tmp_dir/diagagent" "$BIN_DIR/diagagent" 2>/dev/null || true
@@ -78,11 +78,11 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
   echo "==> 安装 systemd 单元"
-  sed "s|__BIN_DIR__|$BIN_DIR|g" "$repo/deploy/systemd/tuxai-service.service" \
-    > /etc/systemd/system/tuxai-service.service
+  sed "s|__BIN_DIR__|$BIN_DIR|g" "$repo/deploy/systemd/ai-service.service" \
+    > /etc/systemd/system/ai-service.service
   systemctl daemon-reload
-  systemctl enable tuxai-service.service
-  echo "    已启用 tuxai-service.service（启动: systemctl start tuxai-service）"
+  systemctl enable ai-service.service
+  echo "    已启用 ai-service.service（启动: systemctl start ai-service）"
 else
   echo "==> 未检测到 systemd，跳过服务单元安装"
 fi

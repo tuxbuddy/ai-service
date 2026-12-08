@@ -1,4 +1,4 @@
-module github.com/tuxbuddy/tuxai-service
+module github.com/tuxbuddy/ai-service
 
 go 1.26.0
 

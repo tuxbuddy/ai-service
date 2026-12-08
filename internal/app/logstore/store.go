@@ -8,8 +8,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db/model"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
+	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
 
 // Store 日志仓储。

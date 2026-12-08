@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 
 	_ "modernc.org/sqlite"
 )

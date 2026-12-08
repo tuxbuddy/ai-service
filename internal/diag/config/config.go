@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/ansible"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/tms"
+	"github.com/tuxbuddy/ai-service/internal/diag/ansible"
+	"github.com/tuxbuddy/ai-service/internal/diag/manage"
+	"github.com/tuxbuddy/ai-service/internal/diag/tms"
 	"gopkg.in/yaml.v3"
 )
 
@@ -21,10 +22,13 @@ type Root struct {
 }
 
 // ExecutorConfig 执行后端选择。backend 为 "tms" 时走 旧系统控制面 TMS agent 通道；
-// 为 "ansible"（默认）时走原有 SSH+Ansible，便于平滑过渡与回退。
+// 为 "manage" 时走 manage-service 原生 REST（run_artifact ops 任务，末端由其
+// agent 通道投递：legacy TCP 帧 + mTLS 或 HTTP 拉取）；为 "ansible"（默认）时
+// 走原有 SSH+Ansible，便于平滑过渡与回退。
 type ExecutorConfig struct {
-	Backend string     `yaml:"backend"` // "tms" | "ansible"（默认 "ansible"）
-	TMS     tms.Config `yaml:"tms"`
+	Backend string        `yaml:"backend"` // "tms" | "manage" | "ansible"（默认 "ansible"）
+	TMS     tms.Config    `yaml:"tms"`
+	Manage  manage.Config `yaml:"manage"`
 }
 
 type Ansible struct {
@@ -199,9 +203,30 @@ func (c *Root) applyExecutorDefaults() {
 	}
 	t.ArtifactMD5X86 = strings.TrimSpace(expandEnv(t.ArtifactMD5X86))
 	t.ArtifactMD5Arm = strings.TrimSpace(expandEnv(t.ArtifactMD5Arm))
+
+	m := &c.Executor.Manage
+	m.BaseURL = expandEnv(strings.TrimSpace(m.BaseURL))
+	if m.BaseURL == "" {
+		m.BaseURL = "http://127.0.0.1:18080"
+	}
+	m.Token = strings.TrimSpace(expandEnv(m.Token))
+	if m.TimeoutSeconds <= 0 {
+		m.TimeoutSeconds = 300
+	}
+	if m.TimeoutSeconds > 1800 {
+		m.TimeoutSeconds = 1800 // 与 tms 后端一致的上限
+	}
+	switch strings.ToLower(strings.TrimSpace(m.WrapperFormat)) {
+	case "", manage.WrapperFormatTarGz:
+		m.WrapperFormat = manage.WrapperFormatTarGz // 默认：legacy TCP 通道 agent
+	case manage.WrapperFormatRaw:
+		m.WrapperFormat = manage.WrapperFormatRaw
+	default:
+		m.WrapperFormat = manage.WrapperFormatTarGz
+	}
 }
 
-// ExecutorBackend 返回归一化后的执行后端名（"tms" 或 "ansible"）。
+// ExecutorBackend 返回归一化后的执行后端名（"tms"、"manage" 或 "ansible"）。
 func (c *Root) ExecutorBackend() string { return c.Executor.Backend }
 
 // expandEnv 展开 ${VAR} 与 $VAR。未设置的环境变量展开为空串。

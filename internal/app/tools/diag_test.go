@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
 func TestDiagnoseMachineWaitTerminal(t *testing.T) {

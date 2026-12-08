@@ -2,11 +2,21 @@
 listen: ":8787"
 sqlite_path: "./data/diaglite.sqlite"
 
-# 执行后端选择：tms 走 旧系统控制面 TMS（agent mTLS 通道）；ansible（默认）走 SSH+Ansible。
-# backend: tms 时下述 ansible.* 的 SSH 字段不再必需（仅 inventory_groups 命名主机列表仍可用）；
-# 目标机需已在 asset-manager 注册 ocm-agent，迁移后无需打通 SSH / 分发私钥。
+# 执行后端选择：manage 走 manage-service 原生 REST（run_artifact ops 任务，末端由其
+# agent 通道投递：legacy TCP 帧 + mTLS 推送或 HTTP 模式拉取）；tms 走 旧系统控制面 TMS
+# （agent mTLS 通道）；ansible（默认）走 SSH+Ansible。
+# backend: tms/manage 时下述 ansible.* 的 SSH 字段不再必需（仅 inventory_groups 命名主机列表仍可用）；
+# manage/tms 模式下目标机需已在管控面注册 agent，无需打通 SSH / 分发私钥。
 executor:
-  backend: ansible          # tms | ansible
+  backend: ansible          # manage | tms | ansible
+  manage:
+    base_url: "${MANAGE_BASE_URL}"   # manage-service 根地址；默认 http://127.0.0.1:18080
+    token: "${MANAGE_TOKEN}"         # manage-service 签发的 Bearer JWT；须为超管或目标项目管理员
+    timeout_seconds: 300             # 任务级超时（下发+轮询总预算），上限 1800
+    # project_id: 1                  # ops 任务归属项目；留空则从首个目标 agent 解析（要求超管 token）
+    # artifact_id: 0                 # 预上传的通用 runner 制品 ID；留空则首次执行时自动上传并缓存
+    # wrapper_format: tar_gz         # tar_gz（默认）= tar.gz 内含 run.sh，兼容 legacy TCP 通道 agent；
+    #                                # raw = 单文件脚本，适用于 control_plane HTTP 模式 agent
   tms:
     base_url: "${TMS}"            # 默认 http://127.0.0.1:8080；Docker 内用 http://ocm-api:8080
     user_id: "${TMS_USER_ID}"     # X-User-Name 审计标识；默认 diaglite

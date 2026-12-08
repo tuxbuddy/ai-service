@@ -1,4 +1,4 @@
-# tuxai-service
+# ai-service
 
 终端 AI 基础服务（原 OpenCloudOS AI-Service 的 Go 重写）：AI 对话（OpenAI 兼容
 SSE 流式）、工具编排（ReAct 循环）、机器记忆、监控诊断集成、MCP、技能。
@@ -21,8 +21,8 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 | diag 工具 | `diagnose_machine` / `get_diagnosis_session` / `list_recent_diagnosis_sessions` / `list_diagnosis_presets` / `search_diagnosis_kb`（需 DIAGAGENT_BASE_URL） |
 | manager 工具 | `ocm_list_instance_ips` / `ocm_describe_instance` / `ocm_list_instance_packages` / `ocm_list_instance_system_args` / `ocm_list_instance_patches` / `ocm_list_metrics_meta`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
 | MCP | Claude Desktop 兼容 `mcp.json`（stdio 传输），工具以 `{server}_{tool}` 注册 |
-| 技能 | `~/.tuxai_agent/skills/` 等目录发现（SKILL.md / frontmatter 单文件）；`type: always` 注入系统提示 |
-| 诊断网关 | `cmd/diaglite`（任务网关/内置 RAG/ansible|tms 后端，:8787）+ `cmd/diagagent`（多轮 LLM 诊断，:8788） |
+| 技能 | `~/.ai_agent/skills/` 等目录发现（SKILL.md / frontmatter 单文件）；`type: always` 注入系统提示 |
+| 诊断网关 | `cmd/diaglite`（任务网关/内置 RAG/ansible\|manage\|tms 后端，:8787）+ `cmd/diagagent`（多轮 LLM 诊断，:8788） |
 | 鉴权 | JWT HS256/RS256（旧系统控制面 claims 兼容 login_name/full_name/user_type/id），路径白名单 |
 | 审计 | agent_logs（请求/响应）+ /metrics /metrics/recent 用量聚合 |
 
@@ -31,8 +31,8 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 要求 Go 1.26+。
 
 ```bash
-make build            # 产出 bin/tuxai-service bin/diaglite bin/diagagent
-make run              # 本地运行（默认 sqlite：data/tuxai-service.db，端口 18000）
+make build            # 产出 bin/ai-service bin/diaglite bin/diagagent
+make run              # 本地运行（默认 sqlite：data/ai-service.db，端口 18000）
 ```
 
 配置：`cp configs/config.yaml.example configs/config.yaml`，或全部走环境变量：
@@ -45,13 +45,13 @@ make run              # 本地运行（默认 sqlite：data/tuxai-service.db，�
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容上游 | 空=对话接口报未配置 |
 | `DIAGAGENT_BASE_URL` / `DIAGLITE_BASE_URL` | 诊断集成（启用 diag 工具组） | 空=关闭 |
 | `MANAGER_BASE_URL` / `MANAGER_TOKEN` | 管控面集成（启用 ocm_* 工具） | 空=关闭 |
-| `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.tuxai_agent/mcp.json` |
+| `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
 | `REDIS_ADDR` + `ENABLE_REDIS=true` | 可选 Redis | 关闭 |
 
 ## 布局
 
 ```
-cmd/server          tuxai-service 主服务（oekit bootstrap + Hertz）
+cmd/server          ai-service 主服务（oekit bootstrap + Hertz）
 cmd/diaglite        监控诊断任务网关（原 ops-mate/diaglite）
 cmd/diagagent       多轮 LLM 诊断 Agent（原 ops-mate/diagagent）
 internal/app/{chat,llm,tools,mcp,skills,session,pref,memory,logstore}

@@ -233,7 +233,7 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		App: AppConfig{
-			Name:    config.GetStringWithDefault("APP_NAME", "tuxai-service"),
+			Name:    config.GetStringWithDefault("APP_NAME", "ai-service"),
 			Version: config.GetStringWithDefault("APP_VERSION", "0.1.0"),
 		},
 		Server: ServerConfig{
@@ -248,9 +248,9 @@ func Load() (*Config, error) {
 			Driver:   config.GetStringWithDefault("DB_DRIVER", "sqlite"),
 			Host:     config.GetStringWithDefault("DB_HOST", "127.0.0.1"),
 			Port:     config.GetIntWithDefault("DB_PORT", 3306),
-			User:     config.GetStringWithDefault("DB_USER", "tuxai"),
+			User:     config.GetStringWithDefault("DB_USER", "ai"),
 			Password: config.GetStringWithDefault("DB_PASSWORD", ""),
-			DBName:   config.GetStringWithDefault("DB_NAME", "data/tuxai-service.db"),
+			DBName:   config.GetStringWithDefault("DB_NAME", "data/ai-service.db"),
 			DSN:      config.GetStringWithDefault("DB_DSN", ""),
 		},
 		Auth: AuthConfig{

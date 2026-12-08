@@ -11,7 +11,7 @@ import (
 	"github.com/oekit/gormx"
 	"github.com/oekit/gormx/sqlitedrv"
 	"github.com/oekit/logx"
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )

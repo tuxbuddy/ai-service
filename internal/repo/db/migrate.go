@@ -1,6 +1,6 @@
 package db
 
-import "github.com/tuxbuddy/tuxai-service/internal/repo/db/model"
+import "github.com/tuxbuddy/ai-service/internal/repo/db/model"
 
 // AutoMigrate 建表 / 增量迁移。新增领域时在此追加模型。
 func AutoMigrate() error {

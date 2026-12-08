@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
 // DiagClient 监控诊断上游客户端（diagagent 多轮诊断 + diaglite 网关）。

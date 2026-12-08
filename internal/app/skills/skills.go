@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 )
 
 // Skill 技能定义。

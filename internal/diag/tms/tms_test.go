@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // okEnvelope 返回 code="OK" 的成功信封。

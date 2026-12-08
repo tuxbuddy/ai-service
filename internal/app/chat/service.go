@@ -14,11 +14,11 @@ import (
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/llm"
-	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
-	"github.com/tuxbuddy/tuxai-service/internal/app/session"
-	"github.com/tuxbuddy/tuxai-service/internal/app/tools"
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
+	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
 // SSE 事件类型（对齐上游 EventType）。

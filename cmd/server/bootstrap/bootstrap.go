@@ -27,12 +27,12 @@ import (
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
-	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
-	"github.com/tuxbuddy/tuxai-service/internal/app/session"
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
-	authmw "github.com/tuxbuddy/tuxai-service/internal/transport/http/middleware"
+	"github.com/tuxbuddy/ai-service/internal/app/chat"
+	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
+	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。

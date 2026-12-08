@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db/model"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
+	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
 
 // Store 用户偏好仓储。

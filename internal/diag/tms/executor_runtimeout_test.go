@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // newNeverTerminalServer 返回一个任务永不进入终态的 TMS 桩服务，用于验证超时路径。

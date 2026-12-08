@@ -11,9 +11,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
-	"github.com/tuxbuddy/tuxai-service/internal/pkg/errors"
-	"github.com/tuxbuddy/tuxai-service/internal/pkg/resp"
+	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/pkg/errors"
+	"github.com/tuxbuddy/ai-service/internal/pkg/resp"
 )
 
 // Identity 通过鉴权的用户身份。
@@ -28,7 +28,7 @@ type Identity struct {
 	RawToken string
 }
 
-const identityKey = "tuxai_identity"
+const identityKey = "ai_identity"
 
 // IdentityOf 从请求上下文取身份；未鉴权返回 nil。
 func IdentityOf(c *app.RequestContext) *Identity {

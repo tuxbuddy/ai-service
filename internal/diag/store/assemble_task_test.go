@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // 时间字段损坏时应返回错误，而不是静默回落到零值时间。

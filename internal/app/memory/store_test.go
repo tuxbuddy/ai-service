@@ -7,7 +7,7 @@ import (
 
 	"github.com/oekit/gormx/sqlitedrv"
 
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
 )
 
 func newStore(t *testing.T) *Store {

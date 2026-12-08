@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // wrapperScript 是上传到 TMS 的通用 run.sh 制品（架构无关的 bash runner）。

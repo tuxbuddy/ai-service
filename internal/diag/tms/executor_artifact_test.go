@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // newFlowServer 返回 publish/query/detail 均成功的 TMS 桩服务，

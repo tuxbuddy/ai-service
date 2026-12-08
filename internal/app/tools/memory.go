@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
+	"github.com/tuxbuddy/ai-service/internal/app/memory"
 )
 
 // schemaObject 组装 JSON Schema。

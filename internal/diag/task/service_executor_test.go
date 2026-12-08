@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/store"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/store"
 )
 
 // newTestStore 构造临时 SQLite TaskStore。

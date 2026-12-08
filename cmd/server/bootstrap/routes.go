@@ -9,17 +9,17 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/oekit/logx"
-	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
-	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
-	"github.com/tuxbuddy/tuxai-service/internal/app/mcp"
-	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
-	"github.com/tuxbuddy/tuxai-service/internal/app/pref"
-	"github.com/tuxbuddy/tuxai-service/internal/app/session"
-	"github.com/tuxbuddy/tuxai-service/internal/app/skills"
+	"github.com/tuxbuddy/ai-service/internal/app/chat"
+	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/mcp"
+	"github.com/tuxbuddy/ai-service/internal/app/memory"
+	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/skills"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/tools"
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
-	httphandler "github.com/tuxbuddy/tuxai-service/internal/transport/http/handler"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/conf"
+	httphandler "github.com/tuxbuddy/ai-service/internal/transport/http/handler"
 )
 
 // registerRoutes 挂载业务路由。领域切片在各自落地时追加。
@@ -44,7 +44,7 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	reg := tools.NewRegistry()
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
-	// MCP：配置文件默认 ~/.tuxai_agent/mcp.json，可用 AGENT_MCP_CONFIG_FILE 覆盖。
+	// MCP：配置文件默认 ~/.ai_agent/mcp.json，可用 AGENT_MCP_CONFIG_FILE 覆盖。
 	mcpEnabled := false
 	mcpPath := cfg.Agent.MCPConfigFile
 	if mcpPath == "" {
@@ -63,10 +63,10 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 		}
 	}
 
-	// 技能：默认 ~/.tuxai_agent/skills + 配置目录。
+	// 技能：默认 ~/.ai_agent/skills + 配置目录。
 	skillDirs := []string{}
 	if home, err := os.UserHomeDir(); err == nil {
-		skillDirs = append(skillDirs, filepath.Join(home, ".tuxai_agent", "skills"))
+		skillDirs = append(skillDirs, filepath.Join(home, ".ai_agent", "skills"))
 	}
 	skillDirs = append(skillDirs, cfg.Agent.SkillDirectories...)
 	discovered := skills.Discover(skillDirs)

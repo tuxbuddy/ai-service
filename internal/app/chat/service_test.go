@@ -12,12 +12,12 @@ import (
 
 	"github.com/oekit/gormx/sqlitedrv"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
-	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
-	"github.com/tuxbuddy/tuxai-service/internal/app/session"
-	"github.com/tuxbuddy/tuxai-service/internal/app/tools"
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
-	"github.com/tuxbuddy/tuxai-service/internal/repo/db"
+	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/memory"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
 )
 
 // echoTool 测试工具。

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 )
 
 // 旧系统 HTTP 接口路径常量。

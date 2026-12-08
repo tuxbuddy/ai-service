@@ -15,12 +15,12 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/tuxbuddy/tuxai-service/internal/app/chat"
-	"github.com/tuxbuddy/tuxai-service/internal/app/logstore"
-	"github.com/tuxbuddy/tuxai-service/internal/app/memory"
-	"github.com/tuxbuddy/tuxai-service/internal/app/pref"
-	"github.com/tuxbuddy/tuxai-service/internal/app/session"
-	authmw "github.com/tuxbuddy/tuxai-service/internal/transport/http/middleware"
+	"github.com/tuxbuddy/ai-service/internal/app/chat"
+	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/memory"
+	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
 )
 
 // AiDeps AI 路由依赖。

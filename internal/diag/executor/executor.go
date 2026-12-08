@@ -1,17 +1,19 @@
 // Package executor 定义指令下发后端抽象。
 //
-// 现有两个实现：
+// 现有三个实现：
 //   - internal/ansible.Executor：通过 ansible CLI ad-hoc script 模块经 SSH 执行（回退/兼容后端）；
-//   - internal/tms.Executor：通过 旧系统控制面 TMS（agent mTLS 通道）下发 run_artifact 任务。
+//   - internal/tms.Executor：通过 旧系统控制面 TMS（agent mTLS 通道）下发 run_artifact 任务；
+//   - internal/manage.Executor：通过 manage-service 原生 REST 下发 run_artifact ops 任务
+//     （末端由其 agent 通道投递：legacy TCP 帧 + mTLS 推送或 HTTP 模式拉取）。
 //
 // task.Service 面向本接口编排（写脚本 -> Execute -> 落库），不再直接依赖具体后端，
-// 从而可在「SSH+Ansible」与「TMS agent 通道」之间通过配置切换，并最终去除 SSH/Ansible 运行时依赖。
+// 从而可在「SSH+Ansible」与「agent 通道（tms / manage）」之间通过配置切换，并最终去除 SSH/Ansible 运行时依赖。
 package executor
 
 import (
 	"context"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // Executor 指令下发后端抽象：在 targets 上执行 script，返回聚合结果。

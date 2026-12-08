@@ -50,13 +50,13 @@ func LoadConfig(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// DefaultConfigPath 服务端 MCP 配置默认位置（与 tuxai-agent 的配置目录约定一致）。
+// DefaultConfigPath 服务端 MCP 配置默认位置（与 ai-agent 的配置目录约定一致）。
 func DefaultConfigPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "mcp.json"
 	}
-	return filepath.Join(home, ".tuxai_agent", "mcp.json")
+	return filepath.Join(home, ".ai_agent", "mcp.json")
 }
 
 // Tool 上游 MCP 工具描述。
@@ -163,7 +163,7 @@ func Start(ctx context.Context, name string, cfg ServerConfig) (*Client, error) 
 	if err := c.call(initCtx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "tuxai-service", "version": "1.0"},
+		"clientInfo":      map[string]any{"name": "ai-service", "version": "1.0"},
 	}, &initResult); err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("mcp %s initialize: %w", name, err)

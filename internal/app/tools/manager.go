@@ -7,10 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
 // ManagerClient 管控面（manage-service / 旧系统控制面 语义 REST）客户端。
@@ -88,6 +89,7 @@ func eqNum(v any, want int) bool {
 }
 
 // resolveAgentID 支持 agent_id 直接给出，或用 ip/sn/hostname 经 quick-search 解析。
+// 注意 manage-service 的 quick-search 检索参数名为 keyword，且实例视图的 id 是数字。
 func (c *ManagerClient) resolveAgentID(ctx context.Context, tctx *ToolContext, agentID, ip string) (string, error) {
 	if agentID != "" {
 		return agentID, nil
@@ -95,7 +97,7 @@ func (c *ManagerClient) resolveAgentID(ctx context.Context, tctx *ToolContext, a
 	if ip == "" {
 		return "", fmt.Errorf("agent_id or ip is required")
 	}
-	data, err := c.get(ctx, "/api/v1/instances/quick-search?q="+url.QueryEscape(ip), tctx)
+	data, err := c.get(ctx, "/api/v1/instances/quick-search?keyword="+url.QueryEscape(ip), tctx)
 	if err != nil {
 		return "", err
 	}
@@ -104,8 +106,15 @@ func (c *ManagerClient) resolveAgentID(ctx context.Context, tctx *ToolContext, a
 		if !ok {
 			continue
 		}
-		if id := strField(m, "agent_id", "agentId", "id"); id != "" {
+		// 精确匹配 ip 字段，避免 LIKE 命中主机名等近邻行。
+		if rowIP := strField(m, "ip"); rowIP != "" && rowIP != ip {
+			continue
+		}
+		if id := strField(m, "agent_id", "agentId"); id != "" {
 			return id, nil
+		}
+		if id := numField(m, "agent_id", "agentId", "id"); id > 0 {
+			return strconv.FormatUint(id, 10), nil
 		}
 	}
 	return "", fmt.Errorf("no instance resolved for ip %s", ip)
@@ -132,6 +141,23 @@ func strField(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// numField 取数字字段（manage-service 视图的 id/agent_id 为 JSON number）。
+func numField(m map[string]any, keys ...string) uint64 {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if v > 0 {
+				return uint64(v)
+			}
+		case uint64:
+			if v > 0 {
+				return v
+			}
+		}
+	}
+	return 0
 }
 
 // ---------- 工具 ----------

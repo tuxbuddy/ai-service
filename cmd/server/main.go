@@ -1,10 +1,10 @@
-// tuxai-service 服务入口：oekit bootstrap 组合根 + Hertz RunServer。
+// ai-service 服务入口：oekit bootstrap 组合根 + Hertz RunServer。
 package main
 
 import (
 	"os"
 
-	"github.com/tuxbuddy/tuxai-service/cmd/server/bootstrap"
+	"github.com/tuxbuddy/ai-service/cmd/server/bootstrap"
 )
 
 // 版本元数据由 Makefile / Dockerfile -ldflags -X 注入。

@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/diagagent"
+	"github.com/tuxbuddy/ai-service/internal/diag/diagagent"
 )
 
 // sessionShutdownGrace 是退出时等待在途诊断会话写入终态的最长时间。

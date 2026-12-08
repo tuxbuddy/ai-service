@@ -5,11 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=tuxai
-Group=tuxai
-WorkingDirectory=/var/lib/tuxai-service
-EnvironmentFile=-/etc/tuxai-service/tuxai-service.env
-ExecStart=__BIN_DIR__/tuxai-service
+User=ai
+Group=ai
+WorkingDirectory=/var/lib/ai-service
+EnvironmentFile=-/etc/ai-service/ai-service.env
+ExecStart=__BIN_DIR__/ai-service
 Restart=on-failure
 RestartSec=5
 # SSE 长流：不限制写超时，优雅关停给足预算
@@ -17,7 +17,7 @@ KillSignal=SIGTERM
 TimeoutStopSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/tuxai-service
+ReadWritePaths=/var/lib/ai-service
 ProtectHome=true
 
 [Install]

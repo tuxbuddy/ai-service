@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tuxbuddy/tuxai-service/internal/diag/catalog"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/rag"
-	"github.com/tuxbuddy/tuxai-service/internal/diag/task"
+	"github.com/tuxbuddy/ai-service/internal/diag/catalog"
+	"github.com/tuxbuddy/ai-service/internal/diag/rag"
+	"github.com/tuxbuddy/ai-service/internal/diag/task"
 )
 
 type Server struct {
