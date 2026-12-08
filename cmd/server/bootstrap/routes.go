@@ -81,5 +81,8 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	if tools.RegisterManagerTools(reg, &cfg.Integration) {
 		logger.Info("manager tools registered", "manager", cfg.Integration.ManagerBaseURL)
 	}
+	if tools.RegisterMsgETLTools(reg, &cfg.Integration) {
+		logger.Info("msg_etl tools registered", "msg_etl", cfg.Integration.MsgETLBaseURL)
+	}
 	return reg, always, mcpEnabled
 }
