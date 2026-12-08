@@ -55,7 +55,8 @@ type ChatRequest struct {
 	QueryID   string `json:"query_id"`
 	// Messages 取最后一条 user 消息作为本轮输入；为空且无待确认时视为纯续跑。
 	Messages  []ClientMessage `json:"messages"`
-	Stream    bool            `json:"stream"`
+	// Stream 流式开关；指针形缺失时默认 true（对齐上游 stream=True 语义）。
+	Stream    *bool           `json:"stream,omitempty"`
 	DeepThink bool            `json:"deep_think"`
 	// Temperature nil = 用配置默认。
 	Temperature *float64 `json:"temperature,omitempty"`
@@ -70,6 +71,11 @@ type ChatRequest struct {
 	PageData json.RawMessage `json:"page_data,omitempty"`
 	// EnableRetrieval 预留（服务端无 RAG，恒忽略）。
 	EnableRetrieval bool `json:"enable_retrieval,omitempty"`
+}
+
+// StreamEnabled 流式开关：字段缺失（nil）默认 true，对齐上游。
+func (r *ChatRequest) StreamEnabled() bool {
+	return r.Stream == nil || *r.Stream
 }
 
 // UserContext 请求身份（鉴权中间件产出）。

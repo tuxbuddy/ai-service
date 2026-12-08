@@ -185,8 +185,8 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 		}
 		uctx := currentUser(c)
 
-		// stream=false：非流式 JSON（对齐上游 AgentChatRequest.stream 语义）。
-		if !req.Stream {
+		// stream=false 才走非流式 JSON；缺省/true 均 SSE（对齐上游 stream=True 默认）。
+		if !req.StreamEnabled() {
 			result, err := d.Chat.RunNonStream(ctx, &req, uctx)
 			if err != nil {
 				respError(ctx, c, http.StatusBadRequest, "CHAT_REJECTED", err.Error())
