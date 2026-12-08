@@ -16,31 +16,6 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26'
-          cache: true
-      - name: go build
-        run: go build ./...
-      - name: go test
-        run: go test ./... -count=1
-
-  test-matrix-distros:
-    name: Distro container (${{ matrix.container }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        container: ['debian:12', 'debian:13', 'ubuntu:24.04', 'rockylinux:9']
-    container:
-      image: ${{ matrix.container }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26'
-          cache: true
       - name: 安装构建依赖（发行版最小镜像缺 CA/git）
         # 显式 bash + PATH：runner 在 rocky 容器上的默认 sh exec 可能丢 PATH
         #（OCI runtime exec: "sh" not found），checkout/setup-go 走 node 全路径不受影响。
@@ -61,6 +36,31 @@ jobs:
             go_bin="$(find /opt/hostedtoolcache/go -type f -name go | head -1)"
             [ -n "$go_bin" ] && ln -sf "$go_bin" /usr/local/bin/go || true
           fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+      - name: go build
+        run: go build ./...
+      - name: go test
+        run: go test ./... -count=1
+
+  test-matrix-distros:
+    name: Distro container (${{ matrix.container }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        container: ['debian:12', 'debian:13', 'ubuntu:24.04', 'rockylinux:9']
+    container:
+      image: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
       - name: go build（多发行版 glibc 环境编译冒烟）
         shell: /usr/bin/bash -e {0}
         env:
