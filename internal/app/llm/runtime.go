@@ -90,32 +90,48 @@ func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.
 		return rtchat.ChatResponse{}, err
 	}
 
-	resp := rtchat.ChatResponse{}
+	// chat.DeltaAggregator（runtime 协议级归并器）：text 按到达序拼接、
+	// tool_call 按 Index 归组、usage 累加、Dropped 记账——不再手写聚合。
+	var agg rtchat.DeltaAggregator
+	fragIdx := 0
 	for ev := range stream {
 		switch ev.Kind {
 		case "text":
-			resp.Content += ev.Text
 			if req.OnDelta != nil {
 				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindText, Text: ev.Text})
 			}
 		case "reasoning":
 			if req.OnDelta != nil {
-				req.OnDelta(rtchat.Delta{Kind: "reasoning", Text: ev.Text})
+				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindReasoning, Text: ev.Text})
 			}
-		case "tool_call":
-			tc := *ev.ToolCall
-			resp.ToolCalls = append(resp.ToolCalls, rtchat.ToolCall{
-				ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments,
-			})
 		case "usage":
-			resp.Usage = &rtchat.Usage{
-				PromptTokens:     int(ev.Usage.PromptTokens),
-				CompletionTokens: int(ev.Usage.CompletionTokens),
-				TotalTokens:      int(ev.Usage.TotalTokens),
+			if req.OnDelta != nil {
+				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindUsage, Usage: &rtchat.Usage{
+					PromptTokens:     int(ev.Usage.PromptTokens),
+					CompletionTokens: int(ev.Usage.CompletionTokens),
+					TotalTokens:      int(ev.Usage.TotalTokens),
+				}})
 			}
 		case "error":
 			return rtchat.ChatResponse{}, ev.Err
 		}
+		// 上游 accumulator 已按 Index 合并完整调用——作为单片段喂给
+		// runtime 归并器（局部递增 Index 即调用顺序）。
+		if ev.ToolCall != nil {
+			agg.Add(rtchat.Delta{Kind: rtchat.DeltaKindToolCall, ToolCall: &rtchat.ToolCallFragment{
+				Index: fragIdx, ID: ev.ToolCall.ID, Name: ev.ToolCall.Function.Name,
+				Arguments: ev.ToolCall.Function.Arguments,
+			}})
+			fragIdx++
+		}
 	}
+	resp := agg.Response()
+	resp.Usage = func() *rtchat.Usage {
+		u := agg.Usage()
+		if u.TotalTokens == 0 {
+			return nil
+		}
+		return &rtchat.Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens}
+	}()
 	return resp, nil
 }

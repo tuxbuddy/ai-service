@@ -828,38 +828,54 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 		kept = cb.trimByBudget(history)
 		evictedDigest = evictedDigestOf(history, kept)
 	} else if useTurnWindow {
-		turns := make([]conversation.Turn, len(pairs))
-		for i, p := range pairs {
-			q, a := "", ""
-			if p.user >= 0 {
-				q = history[p.user].Content
-			}
-			if p.assistant >= 0 {
-				a = history[p.assistant].Content
-			}
-			turns[i] = conversation.Turn{Question: q, Answer: a}
-		}
-		_, evicted := conversation.Split(turns, keepTurns)
-		var b strings.Builder
-		for _, t := range evicted {
-			if t.Question != "" {
-				b.WriteString("问: " + firstLine(t.Question) + "\n")
-			}
-			if t.Answer != "" {
-				b.WriteString("答: " + firstLine(t.Answer) + "\n")
-			}
-		}
-		if s.sessions != nil {
-			if sess, err := s.sessions.GetSession(context.Background(), history[0].SessionID); err == nil && sess.Summary != "" {
-				b.WriteString("会话摘要: " + sess.Summary + "\n")
-			}
-		}
-		evictedDigest = strings.TrimSpace(b.String())
-		for i, p := range pairs {
-			if i >= len(pairs)-keepTurns {
+		// BuildPlan 判据（textx/budget 单源）：三条 no-op 守卫
+		//（条目不足 < MinEffectiveItems / 截断过低 / 待摘要过少）任一命中
+		// ⇒ 整段 verbatim 保留、不产摘要（宁不动，不做假压实）。
+		plan, planErr := budget.BuildPlan(budget.PlanInput{
+			Items: len(pairs), KeepTail: keepTurns,
+		})
+		useTurnWindow = planErr == nil && plan.Cutoff > 0
+		if !useTurnWindow {
+			for _, p := range pairs {
 				kept[p.user] = true
 				if p.assistant >= 0 {
 					kept[p.assistant] = true
+				}
+			}
+		} else {
+			turns := make([]conversation.Turn, len(pairs))
+			for i, p := range pairs {
+				q, a := "", ""
+				if p.user >= 0 {
+					q = history[p.user].Content
+				}
+				if p.assistant >= 0 {
+					a = history[p.assistant].Content
+				}
+				turns[i] = conversation.Turn{Question: q, Answer: a}
+			}
+			_, evicted := conversation.Split(turns, keepTurns)
+			var b strings.Builder
+			for _, t := range evicted {
+				if t.Question != "" {
+					b.WriteString("问: " + firstLine(t.Question) + "\n")
+				}
+				if t.Answer != "" {
+					b.WriteString("答: " + firstLine(t.Answer) + "\n")
+				}
+			}
+			if s.sessions != nil {
+				if sess, err := s.sessions.GetSession(context.Background(), history[0].SessionID); err == nil && sess.Summary != "" {
+					b.WriteString("会话摘要: " + sess.Summary + "\n")
+				}
+			}
+			evictedDigest = strings.TrimSpace(b.String())
+			for i, p := range pairs {
+				if i >= plan.Cutoff {
+					kept[p.user] = true
+					if p.assistant >= 0 {
+						kept[p.assistant] = true
+					}
 				}
 			}
 		}
