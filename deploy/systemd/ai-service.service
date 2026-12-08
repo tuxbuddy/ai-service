@@ -1,5 +1,5 @@
 [Unit]
-Description=TuxAI Service (AI chat & tool orchestration)
+Description=AI Service (chat & tool orchestration)
 After=network-online.target
 Wants=network-online.target
 
