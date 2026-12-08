@@ -82,7 +82,10 @@ func newFixture(t *testing.T, chunks []string) (*Service, *httptest.Server) {
 	reg.Register(echoTool{})
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
-	svc := NewService(session.NewStore(), logstore.NewStore(), reg, cfg)
+	svc, err := NewService(session.NewStore(), logstore.NewStore(), reg, cfg)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
 	return svc, srv
 }
 

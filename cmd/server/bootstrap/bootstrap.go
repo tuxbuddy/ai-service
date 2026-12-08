@@ -124,9 +124,14 @@ func Run() error {
 		} else if alwaysPrompt != "" {
 			cfg.LLM.SystemPrompt += "\n\n" + alwaysPrompt
 		}
-		chatSvc := chat.NewService(
+		chatSvc, chatErr := chat.NewService(
 			session.NewStore(), logstore.NewStore(), registry, cfg,
 		)
+		if chatErr != nil {
+			// LLM 未配置（如纯会话管理用途）：服务仍可起，对话接口返回明确错误。
+			logger.Warn("chat service degraded: no LLM registered", logx.ErrKey, chatErr)
+			chatSvc = nil
+		}
 
 		// --- HTTP ---
 		addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)

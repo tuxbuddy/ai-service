@@ -64,6 +64,13 @@ type ChatRequest struct {
 	EnabledMCPTools []string `json:"enabled_mcp_tools,omitempty"`
 	// Context 附加上下文（拼入本轮 user 消息前缀）。
 	Context map[string]any `json:"context,omitempty"`
+	// Model 显式指定模型（registry exact→prefix 解析）；空 = deep_think 偏好。
+	Model string `json:"model,omitempty"`
+	// PageName / PageData 页面技能上下文（前端当前页注入）。
+	PageName string          `json:"page_name,omitempty"`
+	PageData json.RawMessage `json:"page_data,omitempty"`
+	// EnableRetrieval 预留（服务端无 RAG，恒忽略）。
+	EnableRetrieval bool `json:"enable_retrieval,omitempty"`
 }
 
 // UserContext 请求身份（鉴权中间件产出）。
@@ -72,6 +79,8 @@ type UserContext struct {
 	FullName string
 	// RawJWT 原始令牌（转发上游工具时透传）。
 	RawJWT string
+	// MachineIP 客户端来源 IP（记忆归属 / 诊断目标默认值）。
+	MachineIP string
 }
 
 // PendingConfirm 等待用户确认的工具调用。
@@ -136,32 +145,106 @@ type Service struct {
 	logs      *logstore.Store
 	registry  *tools.Registry
 	confirms  *ConfirmStore
+	llms      *llm.Registry
 	cfg       *conf.Config
 	sysPrompt string
 }
 
-// NewService 构造。
-func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.Registry, cfg *conf.Config) *Service {
+// NewService 构造。多 LLM 注册失败时（未配置 BaseURL/EXTRA_YAML）服务无法创建，
+// 由 bootstrap 决定降级策略。
+func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.Registry, cfg *conf.Config) (*Service, error) {
+	llms, err := llm.NewRegistry(&cfg.LLM)
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
 		sessions:  sessions,
 		logs:      logs,
 		registry:  registry,
 		confirms:  NewConfirmStore(0),
+		llms:      llms,
 		cfg:       cfg,
 		sysPrompt: cfg.LLM.SystemPrompt,
-	}
+	}, nil
 }
 
 // Confirms 暴露确认存储（/confirm 端点用）。
 func (s *Service) Confirms() *ConfirmStore { return s.confirms }
 
-// llmClient 每次从全局配置构造（配置可热更）。
-func (s *Service) llmClient() *llm.Client {
-	opts := []llm.Option{llm.WithTemperature(s.cfg.LLM.Temperature)}
-	if s.cfg.LLM.MaxTokens > 0 {
-		opts = append(opts, llm.WithMaxTokens(s.cfg.LLM.MaxTokens))
+// Models 模型列表（models 端点）。
+func (s *Service) Models() []llm.ModelInfo { return s.llms.List() }
+
+// llmClient 按请求选择模型：显式 model 精确/前缀 → deep_think 偏好 → 默认。
+func (s *Service) llmClient(req *ChatRequest) (*llm.Client, error) {
+	if req.Model != "" {
+		if c := s.llms.Get(req.Model); c != nil {
+			return c, nil
+		}
+		return nil, fmt.Errorf("model %q not registered", req.Model)
 	}
-	return llm.NewClient(s.cfg.LLM.BaseURL, s.cfg.LLM.APIKey, s.cfg.LLM.Model, opts...)
+	return s.llms.Select(req.DeepThink), nil
+}
+
+// RunNonStream 非流式对话：复用同一引擎，聚合文本/工具结果后一次性返回
+// （对齐上游 stream=false 的 JSON 形态）。
+func (s *Service) RunNonStream(ctx context.Context, req *ChatRequest, uctx *UserContext) (*NonStreamResult, error) {
+	events, sessionID, err := s.Stream(ctx, req, uctx)
+	if err != nil {
+		return nil, err
+	}
+	res := &NonStreamResult{SessionID: sessionID}
+	for ev := range events {
+		switch ev.Type {
+		case EventText:
+			if m, ok := ev.Data.(map[string]any); ok {
+				res.Content += toString(m["delta"])
+			}
+		case EventToolResult:
+			if m, ok := ev.Data.(map[string]any); ok {
+				res.ToolResults = append(res.ToolResults, m)
+			}
+		case EventError:
+			if m, ok := ev.Data.(map[string]any); ok {
+				res.Error = toString(m["message"])
+			}
+		case EventDone:
+			if m, ok := ev.Data.(map[string]any); ok {
+				res.FinishReason = toString(m["finish_reason"])
+			}
+		case EventMetrics:
+			if m, ok := ev.Data.(map[string]any); ok {
+				if v, ok := m["duration_ms"].(int64); ok {
+					res.DurationMs = v
+				}
+				if v, ok := m["prompt_tokens"].(int64); ok {
+					res.PromptTokens = v
+				}
+				if v, ok := m["total_tokens"].(int64); ok {
+					res.TotalTokens = v
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+// NonStreamResult 非流式响应。
+type NonStreamResult struct {
+	SessionID    string           `json:"session_id"`
+	Content      string           `json:"content"`
+	FinishReason string           `json:"finish_reason"`
+	Error        string           `json:"error,omitempty"`
+	DurationMs   int64            `json:"duration_ms"`
+	PromptTokens int64            `json:"prompt_tokens"`
+	TotalTokens  int64            `json:"total_tokens"`
+	ToolResults  []map[string]any `json:"tool_results,omitempty"`
+}
+
+func toString(v any) string {
+	if sv, ok := v.(string); ok {
+		return sv
+	}
+	return ""
 }
 
 // Stream 执行一轮对话；返回 SSE 事件通道（关闭即结束）。
@@ -297,6 +380,18 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		return
 	}
 
+	// 页面技能上下文（page_name/page_data）注入本轮输入前缀。
+	if req.PageName != "" || len(req.PageData) > 0 {
+		ctxBlock := "\n\n[页面上下文]"
+		if req.PageName != "" {
+			ctxBlock += "\n页面: " + req.PageName
+		}
+		if len(req.PageData) > 0 {
+			ctxBlock += "\n页面数据: " + string(req.PageData)
+		}
+		userInput += ctxBlock
+	}
+
 	// 组装 LLM 消息序列。
 	msgs := s.buildMessages(history, userInput, uctx)
 	if userInput != "" {
@@ -310,7 +405,11 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 
 	emit(out, Event{Type: EventTurnStart, Data: map[string]any{"session_id": sess.SessionID}})
 
-	client := s.llmClient()
+	client, err := s.llmClient(req)
+	if err != nil {
+		finish("error", err.Error(), llm.Usage{})
+		return
+	}
 	toolDefs := s.registry.ToOpenAIFormat()
 	var finalContent, reasoning strings.Builder
 	var usage llm.Usage
@@ -363,6 +462,11 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				toolCalls = append(toolCalls, *ev.ToolCall)
 			case "usage":
 				usage = ev.Usage
+				emit(out, Event{Type: "token_usage", Data: map[string]any{
+					"prompt_tokens":     usage.PromptTokens,
+					"completion_tokens": usage.CompletionTokens,
+					"total_tokens":      usage.TotalTokens,
+				}})
 			case "error":
 				finish("error", ev.Err.Error(), usage)
 				return
@@ -427,7 +531,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				return
 			}
 
-			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT}
+			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT, MachineIP: uctx.MachineIP}
 
 			// 需要确认的工具：保存 pending + user_confirm 事件 + 挂起返回。
 			if needs, confirmID := s.checkConfirm(tc, sess, tctx); needs {
@@ -587,7 +691,10 @@ func (s *Service) maybeSummarize(sessionID string) {
 		if text == "" {
 			return
 		}
-		client := s.llmClient()
+		client := s.llms.Default()
+		if client == nil {
+			return
+		}
 		resp, err := client.Complete(bgCtx, &llm.ChatRequest{Messages: []llm.Message{
 			{Role: "system", Content: "用不超过 30 字总结这段对话主题，只输出摘要本身。"},
 			{Role: "user", Content: text},

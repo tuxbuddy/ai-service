@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -173,12 +174,27 @@ func sessionDelete(d *AiDeps) app.HandlerFunc {
 
 func chatStream(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Chat == nil {
+			respError(ctx, c, http.StatusServiceUnavailable, "LLM_NOT_CONFIGURED", "chat service unavailable: no LLM registered (set LLM_BASE_URL or LLM_EXTRA_YAML)")
+			return
+		}
 		var req chat.ChatRequest
 		if err := json.Unmarshal(c.Request.Body(), &req); err != nil {
 			// 空 body 允许（续跑场景）。
 			req = chat.ChatRequest{}
 		}
 		uctx := currentUser(c)
+
+		// stream=false：非流式 JSON（对齐上游 AgentChatRequest.stream 语义）。
+		if !req.Stream {
+			result, err := d.Chat.RunNonStream(ctx, &req, uctx)
+			if err != nil {
+				respError(ctx, c, http.StatusBadRequest, "CHAT_REJECTED", err.Error())
+				return
+			}
+			respOK(c, result)
+			return
+		}
 
 		events, sessionID, err := d.Chat.Stream(ctx, &req, uctx)
 		if err != nil {
@@ -203,10 +219,23 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 			// 首个 data prelude：session_id（对齐上游首个事件）。
 			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
 			_, _ = fmt.Fprintf(writer, "event: data\ndata: %s\n\n", prelude)
-			for ev := range events {
-				data, _ := json.Marshal(ev.Data)
-				if _, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", ev.Type, data); err != nil {
-					return
+			// keepalive 注释帧（对齐上游 : keepalive）。
+			keepalive := time.NewTicker(15 * time.Second)
+			defer keepalive.Stop()
+			for {
+				select {
+				case ev, ok := <-events:
+					if !ok {
+						return
+					}
+					data, _ := json.Marshal(ev.Data)
+					if _, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", ev.Type, data); err != nil {
+						return
+					}
+				case <-keepalive.C:
+					if _, err := fmt.Fprint(writer, ": keepalive\n\n"); err != nil {
+						return
+					}
 				}
 			}
 		}()
@@ -309,7 +338,11 @@ func suggestedQuestions(d *AiDeps) app.HandlerFunc {
 
 func aiModels(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		respOK(c, map[string]any{"models": []any{}})
+		if d.Chat == nil {
+			respOK(c, map[string]any{"models": []any{}})
+			return
+		}
+		respOK(c, map[string]any{"models": d.Chat.Models()})
 	}
 }
 
@@ -347,10 +380,29 @@ func currentUserID(c *app.RequestContext) string {
 }
 
 func currentUser(c *app.RequestContext) *chat.UserContext {
+	uctx := &chat.UserContext{}
 	if ident := authmw.IdentityOf(c); ident != nil {
-		return &chat.UserContext{UserID: ident.UserID, FullName: ident.FullName, RawJWT: ident.RawToken}
+		uctx.UserID, uctx.FullName, uctx.RawJWT = ident.UserID, ident.FullName, ident.RawToken
 	}
-	return &chat.UserContext{}
+	uctx.MachineIP = clientIP(c)
+	return uctx
+}
+
+// clientIP 取来源 IP：X-Real-IP → X-Forwarded-For 首段 → RemoteAddr。
+func clientIP(c *app.RequestContext) string {
+	if v := string(c.GetHeader("X-Real-IP")); v != "" {
+		return v
+	}
+	if v := string(c.GetHeader("X-Forwarded-For")); v != "" {
+		if idx := strings.IndexByte(v, ','); idx > 0 {
+			return strings.TrimSpace(v[:idx])
+		}
+		return strings.TrimSpace(v)
+	}
+	if addr := c.RemoteAddr(); addr != nil {
+		return addr.String()
+	}
+	return ""
 }
 
 func defaultStr(v, def string) string {
