@@ -16,6 +16,7 @@ import (
 	"github.com/oekit/concurrency/async"
 
 	"github.com/oagentkit/guardx/fence"
+	"github.com/oagentkit/guardx/toolfail"
 	"github.com/oagentkit/textx/conversation"
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
@@ -630,18 +631,34 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			execStart := time.Now()
 			result, execErr := s.registry.Execute(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments), tctx)
 			anyFailed = anyFailed || execErr != nil
+			// 失败分类（guardx/toolfail 判据单源）：类别→可重试/退避/需人工/
+			// 重发安全/模型指引全在 PolicyOf 策略表——不可分类即不可重试。
+			var failPolicy *map[string]any
 			if execErr != nil {
-				result = "工具执行失败: " + execErr.Error()
+				cls := toolfail.Classify(execErr)
+				pol := toolfail.PolicyOf(cls)
+				failPolicy = &map[string]any{
+					"class":            string(cls),
+					"retryable":        pol.Retryable,
+					"backoff":          pol.Backoff,
+					"needs_operator":   pol.NeedsOperator,
+					"safe_to_resubmit": pol.SafeToResubmit,
+					"remediation":      pol.Remediation,
+				}
 			}
 			if len(result) > 16000 {
 				result = result[:16000] + "\n...[截断]"
 			}
-			emit(out, Event{Type: EventToolResult, Data: map[string]any{
+			toolResultData := map[string]any{
 				"id": tc.ID, "name": tc.Function.Name,
 				"content":     result,
 				"error":       execErr != nil,
 				"duration_ms": time.Since(execStart).Milliseconds(),
-			}})
+			}
+			if failPolicy != nil {
+				toolResultData["failure"] = *failPolicy
+			}
+			emit(out, Event{Type: EventToolResult, Data: toolResultData})
 			// 工具结果落库 + 进入下一轮消息序列。
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 				MessageID: "msg_" + uuid.NewString(), Role: "tool",
@@ -650,7 +667,13 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 				finish("error", fmt.Sprintf("persist tool result: %v", err), usage)
 				return
 			}
-			msgs = append(msgs, llm.Message{Role: "tool", Content: result, ToolCallID: tc.ID, Name: tc.Function.Name})
+			modelHint := ""
+			if failPolicy != nil {
+				modelHint = "\n[失败分类 " + (*failPolicy)["class"].(string) +
+					"；可重试: " + fmt.Sprint((*failPolicy)["retryable"]) +
+					"；指引: " + (*failPolicy)["remediation"].(string) + "]"
+			}
+			msgs = append(msgs, llm.Message{Role: "tool", Content: result + modelHint, ToolCallID: tc.ID, Name: tc.Function.Name})
 		}
 		// 本回合事实入观察（下一轮 Decide 的输入：结局 + 用量 + 历史）。
 		obs = append(obs, roundguard.Observation{

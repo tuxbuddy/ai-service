@@ -10,7 +10,7 @@ import (
 )
 
 // TestBuildMessagesRollingWindow：轮数窗口开启时，BuildPlan 三条 no-op 守卫
-//（textx/budget 单源）不命中 ⇒ 不压实、整段 verbatim 保留（宁不做假压实）。
+// （textx/budget 单源）不命中 ⇒ 不压实、整段 verbatim 保留（宁不做假压实）。
 func TestBuildMessagesRollingWindow(t *testing.T) {
 	cfg := &conf.Config{}
 	cfg.Agent.ContextWindowTurns = 2
