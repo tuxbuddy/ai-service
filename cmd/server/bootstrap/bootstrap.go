@@ -31,6 +31,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/pkg/redis"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
 )
@@ -117,6 +118,17 @@ func Run() error {
 			logger.Warn("AUTH_JWT_SECRET is not set; /api/v2/ai endpoints are unauthenticated (dev mode)")
 		}
 
+		// --- Redis（可选：ENABLE_REDIS + REDIS_ADDR；confirm 存储走 Redis TTL）---
+		if cfg.Redis != nil {
+			if err := redis.Init(cfg.Redis); err != nil {
+				logger.Error("init redis failed", logx.ErrKey, err)
+				return err
+			}
+			app.AddResourceTimeout("redis", 5*time.Second, func(ctx context.Context) error {
+				return redis.Close()
+			})
+		}
+
 		// --- 领域服务 ---
 		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
 		if alwaysPrompt != "" && cfg.LLM.SystemPrompt == "" {
@@ -131,6 +143,10 @@ func Run() error {
 			// LLM 未配置（如纯会话管理用途）：服务仍可起，对话接口返回明确错误。
 			logger.Warn("chat service degraded: no LLM registered", logx.ErrKey, chatErr)
 			chatSvc = nil
+		}
+		if chatSvc != nil && cfg.Redis != nil {
+			// confirm 存储走 Redis（TTL 600s，对齐上游 ai:user_confirm:{id}）。
+			chatSvc.SetConfirmBackend(chat.NewConfirmStore(redis.GetClient(), 0))
 		}
 
 		// --- HTTP ---

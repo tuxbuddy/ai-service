@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,52 +98,12 @@ type ConfirmResult struct {
 	Approved  bool   `json:"approved"`
 }
 
-// ConfirmStore 内存确认存储（TTL 600s，对齐上游 Redis TTL）。
-type ConfirmStore struct {
-	mu      sync.Mutex
-	pending map[string]*PendingConfirm
-	ttl     time.Duration
-}
-
-// NewConfirmStore 构造。
-func NewConfirmStore(ttl time.Duration) *ConfirmStore {
-	if ttl <= 0 {
-		ttl = 600 * time.Second
-	}
-	return &ConfirmStore{pending: map[string]*PendingConfirm{}, ttl: ttl}
-}
-
-// SavePending 保存待确认项。
-func (s *ConfirmStore) SavePending(p *PendingConfirm) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if p.ExpiresAt.IsZero() {
-		p.ExpiresAt = time.Now().Add(s.ttl)
-	}
-	s.pending[p.ConfirmID] = p
-}
-
-// Take 取出（并移除）待确认项；不存在或过期返回 nil。
-func (s *ConfirmStore) Take(confirmID string) *PendingConfirm {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, ok := s.pending[confirmID]
-	if !ok {
-		return nil
-	}
-	delete(s.pending, confirmID)
-	if time.Now().After(p.ExpiresAt) {
-		return nil
-	}
-	return p
-}
-
 // Service 对话服务。
 type Service struct {
 	sessions  *session.Store
 	logs      *logstore.Store
 	registry  *tools.Registry
-	confirms  *ConfirmStore
+	confirms  ConfirmBackend
 	llms      *llm.Registry
 	cfg       *conf.Config
 	sysPrompt string
@@ -161,7 +120,7 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		sessions:  sessions,
 		logs:      logs,
 		registry:  registry,
-		confirms:  NewConfirmStore(0),
+		confirms:  NewConfirmStore(nil, 0),
 		llms:      llms,
 		cfg:       cfg,
 		sysPrompt: cfg.LLM.SystemPrompt,
@@ -169,7 +128,15 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 }
 
 // Confirms 暴露确认存储（/confirm 端点用）。
-func (s *Service) Confirms() *ConfirmStore { return s.confirms }
+func (s *Service) Confirms() ConfirmBackend { return s.confirms }
+
+// SetConfirmBackend 替换确认存储（bootstrap 在 Redis 初始化后调用，
+// 实现上游 Redis TTL 语义）。
+func (s *Service) SetConfirmBackend(b ConfirmBackend) {
+	if b != nil {
+		s.confirms = b
+	}
+}
 
 // Models 模型列表（models 端点）。
 func (s *Service) Models() []llm.ModelInfo { return s.llms.List() }

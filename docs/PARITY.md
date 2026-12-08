@@ -61,7 +61,7 @@
 | use_skill | ✅ | SKILL.md / frontmatter 发现 |
 | run_skill_script（bwrap 沙箱脚本执行） | ⏸ | 服务端无 bubblewrap 依赖；技能脚本由调用方（ai-agent）执行 |
 | MCP stdio | ✅ | mcp.json 兼容 |
-| MCP SSE / streamable-HTTP | ✅ | 本轮补齐（自 ai-agent internal/mcp 移植） |
+| MCP SSE / streamable-HTTP | ✅ | 协议实现整体移植自 ai-agent internal/mcp（含重连 + netguard SSRF 防护） |
 | page skill 分发（page_name/page_data） | ✅ | 本轮补齐（上下文注入，无独立 page skill 路由） |
 | ProjectBaselineProvider（项目基线注入） | ⏸ | 上游懒加载 旧系统控制面 项目规范；Go 版以 config SystemPrompt 承载 |
 
@@ -93,7 +93,7 @@
 | 旧系统Client | 🟡 | 改为 manage-service REST（去 tRPC，遵循“直接重写”决策） |
 | MsgEtlClient（tRPC msg_etl.Metrics/*） | ✅ | 本轮补齐 |
 | WeCom IM 网关（WebSocket 通道） | ⏸ | 需企业微信机器人凭据与外部回调域名；能力开关恒 disabled，配置面已保留 |
-| Redis（confirm TTL / 会话缓存） | ✅ | 本轮补齐（ENABLE_REDIS 时 confirm 走 Redis，TTL 600s；否则内存） |
+| Redis（confirm TTL / 会话缓存） | ✅ | ENABLE_REDIS 时 confirm 走 Redis GETDEL（TTL 600s，键 ai:user_confirm:{id}）；否则内存 |
 
 ## ai-agent vs ai-agent
 
