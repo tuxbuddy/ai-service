@@ -13,7 +13,7 @@ import (
 type Root struct {
 	// Listen HTTP 服务监听地址；非空时默认以服务模式启动（如 :8788）。CLI 单次诊断用 -ip/-q 覆盖。
 	Listen string `yaml:"listen"`
-	LLM struct {
+	LLM    struct {
 		BaseURL     string  `yaml:"base_url"`
 		APIKey      string  `yaml:"api_key"`
 		Model       string  `yaml:"model"`

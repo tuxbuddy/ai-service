@@ -242,9 +242,9 @@ func Load() (*Config, error) {
 			Version: config.GetStringWithDefault("APP_VERSION", "0.1.0"),
 		},
 		Server: ServerConfig{
-			Host:         config.GetStringWithDefault("SERVER_HOST", "0.0.0.0"),
-			Port:         config.GetIntWithDefault("SERVER_PORT", 18000),
-			Mode:         config.GetStringWithDefault("SERVER_MODE", "debug"),
+			Host: config.GetStringWithDefault("SERVER_HOST", "0.0.0.0"),
+			Port: config.GetIntWithDefault("SERVER_PORT", 18000),
+			Mode: config.GetStringWithDefault("SERVER_MODE", "debug"),
 			// 写超时 0 = 不限制：SSE 对话流可能长时间静默。
 			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
 			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 0),

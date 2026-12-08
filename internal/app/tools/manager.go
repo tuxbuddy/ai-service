@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
+
+	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
 
 // ManagerClient 管控面（manage-service / 旧系统控制面 语义 REST）客户端。
@@ -32,7 +34,7 @@ func NewManagerClient(cfg *conf.IntegrationConfig) *ManagerClient {
 	return &ManagerClient{
 		baseURL:     strings.TrimRight(cfg.ManagerBaseURL, "/"),
 		StaticToken: cfg.ManagerToken,
-		httpClient:  &http.Client{Timeout: 15 * time.Second},
+		httpClient:  netguard.GuardedHTTPClient(15 * time.Second),
 	}
 }
 
@@ -314,7 +316,6 @@ func (t *OCMListMetricsMetaTool) Execute(ctx context.Context, args json.RawMessa
 	}
 	return t.Client.get(ctx, path, tctx)
 }
-
 
 // OCMListProjectsTool 项目（部门）列表：把项目名映射成 ID，供按项目统计实例使用。
 type OCMListProjectsTool struct{ Client *ManagerClient }

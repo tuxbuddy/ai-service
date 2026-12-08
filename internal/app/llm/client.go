@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
 
 // Message 对话消息。ToolCalls 非空表示 assistant 发起的工具调用；
@@ -133,7 +135,7 @@ func NewClient(baseURL, apiKey, model string, opts ...Option) *Client {
 		apiKey:     apiKey,
 		model:      model,
 		maxTokens:  0,
-		httpClient: &http.Client{Timeout: 300 * time.Second},
+		httpClient: netguard.GuardedHTTPClient(300 * time.Second),
 		Now:        time.Now,
 	}
 	for _, o := range opts {

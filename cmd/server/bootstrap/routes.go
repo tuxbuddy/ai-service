@@ -34,6 +34,7 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mc
 		HasManager:         cfg.Integration.ManagerBaseURL != "",
 		HasDiag:            cfg.Diag.DiagagentBaseURL != "",
 		HasMCP:             mcpEnabled,
+		KeepAliveSec:       cfg.Agent.KeepAliveIntervalSec,
 	}
 	httphandler.RegisterAI(h, deps)
 }

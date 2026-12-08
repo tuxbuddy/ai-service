@@ -195,10 +195,10 @@ func (s *TaskStore) ListRecent(limit int) ([]model.Task, error) {
 func scanTask(row *sql.Row) (*model.Task, error) {
 	var (
 		id, ip, tjson, cmd, preset, title, pjson, status string
-		sshPort, exit                                   int
-		out, msg                                        string
-		created, updated                                string
-		started, finished                               sql.NullString
+		sshPort, exit                                    int
+		out, msg                                         string
+		created, updated                                 string
+		started, finished                                sql.NullString
 	)
 	if err := row.Scan(&id, &ip, &tjson, &cmd, &preset, &title, &pjson, &sshPort, &status, &exit, &out, &msg, &created, &updated, &started, &finished); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -212,10 +212,10 @@ func scanTask(row *sql.Row) (*model.Task, error) {
 func scanTaskRows(rows *sql.Rows) (*model.Task, error) {
 	var (
 		id, ip, tjson, cmd, preset, title, pjson, status string
-		sshPort, exit                                   int
-		out, msg                                        string
-		created, updated                                string
-		started, finished                               sql.NullString
+		sshPort, exit                                    int
+		out, msg                                         string
+		created, updated                                 string
+		started, finished                                sql.NullString
 	)
 	if err := rows.Scan(&id, &ip, &tjson, &cmd, &preset, &title, &pjson, &sshPort, &status, &exit, &out, &msg, &created, &updated, &started, &finished); err != nil {
 		return nil, err
@@ -254,7 +254,7 @@ func assembleTask(id, ip, tjson, cmd, preset, title, pjson string, sshPort int, 
 	}
 	t := &model.Task{
 		ID: id, IP: ip, Targets: targets, SSHPort: sshPort, Command: cmd, PresetID: preset, Title: title, ParamsJSON: pjson,
-		Status: model.TaskStatus(status),
+		Status:   model.TaskStatus(status),
 		ExitCode: exit, Output: out, Msg: msg,
 		CreatedAt: ct, UpdatedAt: ut,
 	}

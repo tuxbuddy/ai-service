@@ -15,9 +15,9 @@ const (
 )
 
 type Task struct {
-	ID         string     `json:"id"`
-	IP         string     `json:"ip"`
-	Targets    []string   `json:"targets,omitempty"`
+	ID      string   `json:"id"`
+	IP      string   `json:"ip"`
+	Targets []string `json:"targets,omitempty"`
 	// SSHPort 为本任务覆盖的 SSH 端口（0 表示仅用 config 中 ansible.port / per_host.port）。
 	SSHPort    int        `json:"ssh_port,omitempty"`
 	Command    string     `json:"command"`

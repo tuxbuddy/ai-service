@@ -50,10 +50,10 @@ type RequestLog struct {
 
 // UsageSummary LLM 用量聚合（metrics 端点数据源）。
 type UsageSummary struct {
-	TotalRequests      int64   `json:"total_requests"`
-	TotalPromptTokens  int64   `json:"total_prompt_tokens"`
-	TotalTokens        int64   `json:"total_tokens"`
-	AvgDurationMs      float64 `json:"avg_duration_ms"`
+	TotalRequests     int64   `json:"total_requests"`
+	TotalPromptTokens int64   `json:"total_prompt_tokens"`
+	TotalTokens       int64   `json:"total_tokens"`
+	AvgDurationMs     float64 `json:"avg_duration_ms"`
 }
 
 // MetricsSummary 聚合最近 n 条 response 记录。

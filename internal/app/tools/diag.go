@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
+
+	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
 
 // DiagClient 监控诊断上游客户端（diagagent 多轮诊断 + diaglite 网关）。
@@ -41,7 +43,7 @@ func NewDiagClient(cfg *conf.DiagConfig) *DiagClient {
 		agentBase:   strings.TrimRight(cfg.DiagagentBaseURL, "/"),
 		liteBase:    strings.TrimRight(cfg.DiagliteBaseURL, "/"),
 		authHeader:  cfg.AuthHeader,
-		httpClient:  &http.Client{Timeout: timeout},
+		httpClient:  netguard.GuardedHTTPClient(timeout),
 		pollEvery:   poll,
 		waitTimeout: wait,
 	}

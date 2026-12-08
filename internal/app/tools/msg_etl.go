@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
+
+	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
 
 // MsgETLClient 时序指标旁路客户端：旧 旧系统 msg-etl 的 tRPC JSON 面板
@@ -27,7 +29,7 @@ func NewMsgETLClient(cfg *conf.IntegrationConfig) *MsgETLClient {
 	}
 	return &MsgETLClient{
 		baseURL:    strings.TrimRight(cfg.MsgETLBaseURL, "/"),
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		httpClient: netguard.GuardedHTTPClient(15 * time.Second),
 	}
 }
 

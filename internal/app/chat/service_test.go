@@ -301,4 +301,3 @@ func TestBuildMessagesSkipsEmptyAssistant(t *testing.T) {
 		}
 	}
 }
-

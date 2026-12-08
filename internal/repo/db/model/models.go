@@ -66,8 +66,8 @@ func (V2SessionInvolvedAgent) TableName() string { return "v2_session_involved_a
 
 // ChatSession 旧版 v1 会话表（chat_sessions），保留最小兼容面。
 type ChatSession struct {
-	SessionID string `gorm:"column:session_id;primaryKey;size:64"`
-	StaffName string `gorm:"column:staff_name;size:128"`
+	SessionID string    `gorm:"column:session_id;primaryKey;size:64"`
+	StaffName string    `gorm:"column:staff_name;size:128"`
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"`
 }
 
@@ -75,8 +75,8 @@ func (ChatSession) TableName() string { return "chat_sessions" }
 
 // UserPreference 用户偏好（user_preferences）：启用的 MCP 工具列表。
 type UserPreference struct {
-	UserID          string `gorm:"column:user_id;primaryKey;size:128"`
-	EnabledMCPTools string `gorm:"column:enabled_mcp_tools;type:text"`
+	UserID          string    `gorm:"column:user_id;primaryKey;size:128"`
+	EnabledMCPTools string    `gorm:"column:enabled_mcp_tools;type:text"`
 	CreatedAt       time.Time `gorm:"column:created_at;autoCreateTime"`
 	UpdatedAt       time.Time `gorm:"column:updated_at;autoUpdateTime"`
 }
@@ -107,8 +107,8 @@ type AgentMemory struct {
 	Title     string `gorm:"column:title;size:255"`
 	Content   string `gorm:"column:content;type:text"`
 	// Tags JSON 数组字符串。
-	Tags      string `gorm:"column:tags;type:text"`
-	Payload   string `gorm:"column:payload;type:text"`
+	Tags      string    `gorm:"column:tags;type:text"`
+	Payload   string    `gorm:"column:payload;type:text"`
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"`
 	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime;index:idx_am_user_updated,priority:2"`
 }

@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -188,5 +187,3 @@ func (r *Registry) InfoOf(id string) (ModelInfo, bool) {
 	}
 	return ModelInfo{}, false
 }
-
-var _ = json.Marshal

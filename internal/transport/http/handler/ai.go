@@ -36,6 +36,8 @@ type AiDeps struct {
 	HasManager bool
 	HasDiag    bool
 	HasMCP     bool
+	// KeepAliveSec SSE keepalive 注释帧间隔；<=0 用默认 15s。
+	KeepAliveSec int
 }
 
 // envelope 统一响应信封（对齐上游 {"code","msg","data"}）。
@@ -220,7 +222,11 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
 			_, _ = fmt.Fprintf(writer, "event: data\ndata: %s\n\n", prelude)
 			// keepalive 注释帧（对齐上游 : keepalive）。
-			keepalive := time.NewTicker(15 * time.Second)
+			ka := time.Duration(d.KeepAliveSec) * time.Second
+			if ka <= 0 {
+				ka = 15 * time.Second
+			}
+			keepalive := time.NewTicker(ka)
 			defer keepalive.Stop()
 			for {
 				select {
