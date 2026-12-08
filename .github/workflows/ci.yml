@@ -46,10 +46,13 @@ jobs:
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           if command -v apt-get >/dev/null 2>&1; then
             apt-get update -qq && apt-get install -y -qq ca-certificates git
+            git config --global --add safe.directory '*' || true
           elif command -v dnf >/dev/null 2>&1; then
             dnf install -y ca-certificates git && update-ca-trust || true
+            git config --global --add safe.directory '*' || true
           elif command -v yum >/dev/null 2>&1; then
             yum install -y ca-certificates git && update-ca-trust || true
+            git config --global --add safe.directory '*' || true
           fi
           if [ -d /opt/hostedtoolcache/go ]; then
             go_bin="$(find /opt/hostedtoolcache/go -type f -name go | head -1)"
@@ -64,4 +67,5 @@ jobs:
         shell: /usr/bin/bash -e {0}
         env:
           PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          GOFLAGS: -buildvcs=false
         run: go build ./...
