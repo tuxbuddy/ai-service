@@ -14,7 +14,9 @@ import (
 	"github.com/oekit/concurrency/async"
 
 	"github.com/oagentkit/guardx/fence"
+	"github.com/oagentkit/guardx/permgate"
 	"github.com/oagentkit/guardx/toolfail"
+	"github.com/oekit/logx"
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 
@@ -61,6 +63,14 @@ type Service struct {
 	llms      *llm.Registry
 	cfg       *conf.Config
 	sysBlocks []llm.Message
+	// guardx/permgate 许可判定（allow/ask/deny 三态，配置驱动 + 工具自报融合）。
+	gate         *permgate.Service
+	permgateMode string
+	// gateEnabled 仅当 permgate 有任何配置（白/黑名单、规则、subject_keys、
+	// 非 default 模式）时为 true。零值配置跳过判定链——permgate 兜底是
+	// ask（ZCode 交互语义），与本服务"默认放行、工具 NeedsConfirm 才问"
+	// 的原语义冲突；无策略时保持原行为。
+	gateEnabled bool
 	// goagent-kernel 机制面：活跃轮注册表（drain/steer）+ 会话墙钟锚点。
 	turns    *turnRegistry
 	anchors  *deadlineAnchors
@@ -96,16 +106,19 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		}
 	}
 	svc := &Service{
-		sessions:  sessions,
-		logs:      logs,
-		registry:  registry,
-		confirms:  NewConfirmStore(nil, 0),
-		llms:      llms,
-		cfg:       cfg,
-		sysBlocks: sysBlocks,
-		turns:     newTurnRegistry(),
-		anchors:   newDeadlineAnchors(),
-		deadline:  time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
+		sessions:     sessions,
+		logs:         logs,
+		registry:     registry,
+		gate:         newPermgate(cfg.Permgate, logx.Default()),
+		permgateMode: cfg.Permgate.Mode,
+		gateEnabled:  permgateConfigured(cfg.Permgate),
+		confirms:     NewConfirmStore(nil, 0),
+		llms:         llms,
+		cfg:          cfg,
+		sysBlocks:    sysBlocks,
+		turns:        newTurnRegistry(),
+		anchors:      newDeadlineAnchors(),
+		deadline:     time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
 		budget: roundguard.Budget{
 			MaxRounds:    cfg.LLM.MaxToolHops,
 			MaxToolCalls: cfg.LLM.MaxToolCalls,
@@ -722,44 +735,6 @@ func hasUserConfirmPart(parts []map[string]any, confirmID string) bool {
 	return false
 }
 
-// checkConfirm 判断工具是否需要用户确认；需要时登记 pending 并返回确认 ID。
-// 当前策略：默认无需确认；实现 NeedsConfirm 接口的工具按声明处理。
-func (s *Service) checkConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext) (bool, string) {
-	t, ok := s.registry.Get(tc.Function.Name)
-	if !ok {
-		return false, ""
-	}
-	nc, ok := t.(interface {
-		NeedsConfirm(args json.RawMessage) bool
-	})
-	if !ok || !nc.NeedsConfirm(json.RawMessage(tc.Function.Arguments)) {
-		return false, ""
-	}
-	confirmID := "cf_" + uuid.NewString()
-	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
-	// parts 里同时落一份 user_confirm 片段：刷新会话时历史回放才能重建确认卡片
-	// （只写 confirm_request 列的话，控制台拿不到 message/options，卡片会消失）。
-	part := UserConfirmPart(confirmID, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
-	msgID := "msg_" + uuid.NewString()
-	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
-		MessageID:      msgID,
-		Role:           "assistant",
-		Content:        "等待用户确认执行 " + tc.Function.Name,
-		Parts:          mustJSON([]map[string]any{part}),
-		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
-	}})
-	s.confirms.SavePending(&PendingConfirm{
-		ConfirmID: confirmID,
-		SessionID: sess.SessionID,
-		ToolName:  tc.Function.Name,
-		Arguments: json.RawMessage(tc.Function.Arguments),
-		ProjectID: tctx.ProjectID,
-		MessageID: msgID,
-		CreatedAt: time.Now(),
-	})
-	return true, confirmID
-}
-
 // executeTool 执行单个工具调用并归一化结果——runLoop 主循环与 /confirm
 // 批准执行两条路径共用：失败经 toolfail 分类（类别/可重试/处置指引单源）、
 // 结果截断 16k、附时长。modelHint 是给模型回灌的失败指引片段。
@@ -798,6 +773,11 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 	pending := s.confirms.Take(confirmID)
 	if pending == nil {
 		return nil, ErrConfirmExpired
+	}
+	if approved {
+		// 批准 = 会话钥匙（permgate 语义：钥匙是本会话的授权——
+		// 同一工具+同内容的后续调用走会话授权段不再问；硬禁仍压过钥匙）。
+		s.gate.AllowForSession(pending.ToolName, string(pending.Arguments))
 	}
 	if !approved {
 		// 拒绝也要回写卡片状态：否则刷新后按钮仍在，再点只会拿到 410。

@@ -94,8 +94,11 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 		tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
 			MachineIP: uctx.MachineIP, ProjectID: req.ProjectID}
 
-		// 需要确认的工具：保存 pending + user_confirm 事件 + 挂起返回。
-		if needs, confirmID := s.checkConfirm(tc, sess, tctx); needs {
+		// 许可判定三态（guardx/permgate 单源：白/黑名单、三档规则、模式、
+		// 会话钥匙 + 工具自报 NeedsConfirm→AlwaysAsk 融合）。
+		verdict, confirmID, dec := s.checkConfirm(ctx, tc, sess, tctx)
+		switch verdict {
+		case verdictAsk:
 			emit(out, Event{Type: EventUserConfirm, Data: map[string]any{
 				"confirm_id": confirmID,
 				"type":       "confirm_action",
@@ -106,9 +109,35 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 				"title":   "需要确认后执行",
 				"message": ConfirmPrompt(tc.Function.Name, tc.Function.Arguments),
 				"options": ConfirmOptions(),
+				// 许可判定留痕（RuleID 结构化审计：哪条规则/哪一段问的）。
+				"rule_id": dec.RuleID,
+				"reason":  dec.Reason,
 			}})
 			finish("user_confirm", "", usage)
 			return toolRoundStop, roundguard.Observation{}
+		case verdictDeny:
+			// 策略拒绝：不执行，回灌拒绝原因给模型（跳过该调用继续本回合）。
+			// 策略拒绝是确定性结果而非执行失败——不置 Failed（不触发错误螺旋）。
+			denyMsg := "[工具被许可策略拒绝"
+			if dec.RuleID != "" {
+				denyMsg += "（" + dec.RuleID + "）"
+			}
+			denyMsg += ": " + dec.Reason + "]"
+			emit(out, Event{Type: EventToolResult, Data: map[string]any{
+				"id": tc.ID, "name": tc.Function.Name,
+				"content": denyMsg, "denied": true,
+				"rule_id": dec.RuleID, "reason": dec.Reason,
+			}})
+			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+				MessageID: "msg_" + uuid.NewString(), Role: "tool",
+				Content: denyMsg,
+				Extra:   mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name, "denied": true}),
+			}}); err != nil {
+				finish("error", "persist tool denial: "+err.Error(), usage)
+				return toolRoundStop, roundguard.Observation{}
+			}
+			*msgsPtr = append(*msgsPtr, llm.Message{Role: "tool", Content: denyMsg, ToolCallID: tc.ID, Name: tc.Function.Name})
+			continue
 		}
 
 		emit(out, Event{Type: EventToolCall, Data: map[string]any{

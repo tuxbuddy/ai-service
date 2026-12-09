@@ -21,6 +21,7 @@ type Config struct {
 	Integration     IntegrationConfig
 	Diag            DiagConfig
 	Agent           AgentBehaviorConfig
+	Permgate        PermgateConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
 	CORSAllowOrigins []string
@@ -147,6 +148,38 @@ type DiagConfig struct {
 }
 
 // AgentBehaviorConfig 服务侧行为参数。
+// PermgateConfig 工具调用许可判定（guardx/permgate 判据单源）：
+// 谁在什么模式下对什么输入得到 allow/ask/deny——15 段优先级状态机
+// （顺序踩坑固化，勿调换）。
+type PermgateConfig struct {
+	// Mode 会话模式：default / readonly / yolo（词表见 permgate.Mode）。
+	Mode string
+	// AllowedTools 配置级白名单（break-glass：压过只读档与 project ask，
+	// 压不过 disallowed）。
+	AllowedTools []string
+	// DisallowedTools 配置级黑名单（压过 yolo、确认段与白名单）。
+	DisallowedTools []string
+	// SubjectKeys 内容匹配字段清单（工具输入 schema 的字段名）。
+	// 清单外字段是匹配盲区——内容级规则对它们静默失配（fail-loud 出口）。
+	SubjectKeys []string
+	// Rules 三档规则集（tool + content 两字段；content 支持
+	// 精确 / "prefix:*" 前缀 / "*" 通配，三形态不可混用）。
+	Rules PermgateRulesConfig
+}
+
+// PermgateRulesConfig 三档规则集。
+type PermgateRulesConfig struct {
+	Allow []PermgateRuleConfig
+	Ask   []PermgateRuleConfig
+	Deny  []PermgateRuleConfig
+}
+
+// PermgateRuleConfig 单条规则：ToolName + Content（空 content = 该工具全部调用）。
+type PermgateRuleConfig struct {
+	Tool    string `yaml:"tool"`
+	Content string `yaml:"content,omitempty"`
+}
+
 type AgentBehaviorConfig struct {
 	// SuggestedQuestions 建议问题列表（YAML/env CSV）。
 	SuggestedQuestions []string
@@ -344,6 +377,14 @@ func Load() (*Config, error) {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
 			cfg.Tracing.SampleRate = f
 		}
+	}
+
+	// permgate 许可判定配置（env CSV + PERMGATE_MODE；规则集走 YAML CONFIG_PATH）。
+	cfg.Permgate = PermgateConfig{
+		Mode:            config.GetStringWithDefault("PERMGATE_MODE", "default"),
+		AllowedTools:    csv(config.Get("PERMGATE_ALLOWED_TOOLS")),
+		DisallowedTools: csv(config.Get("PERMGATE_DISALLOWED_TOOLS")),
+		SubjectKeys:     csv(config.Get("PERMGATE_SUBJECT_KEYS")),
 	}
 
 	// CORS 白名单：逗号分隔。

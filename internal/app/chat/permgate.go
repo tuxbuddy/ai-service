@@ -1,0 +1,157 @@
+// permgate.go — 工具调用许可判定（guardx/permgate 判据单源）。
+//
+// 谁在什么模式下对什么输入得到 allow/ask/deny：15 段优先级状态机
+// （顺序踩坑固化，勿在调用侧重排）。与工具自报能力融合：
+//   - NeedsConfirm(args) → Capability.AlwaysAsk（逐次确认，不可被模式/白名单绕过）
+//   - ReadOnly() bool    → Capability.ReadOnly（只读档放行面）
+//
+// 会话钥匙：Ask 挂起、用户批准后 AllowForSession——本会话同类调用不再问。
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/oagentkit/guardx/permgate"
+	"github.com/oekit/logx"
+
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
+	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/conf"
+)
+
+// confirmVerdict 许可判定三态（checkConfirm 返回）。
+type confirmVerdict int
+
+const (
+	verdictAllow confirmVerdict = iota // 放行：直接执行
+	verdictAsk                         // 询问：挂起 user_confirm
+	verdictDeny                        // 拒绝：不执行，回灌模型
+)
+
+// newPermgate 从配置构造许可判定服务。
+// OnConfigWarn 走 logx（fail-loud：清单外字段的内容级规则静默失配是
+// deny 规则最坏的失效形态，必须有告警出口）。
+func newPermgate(cfg conf.PermgateConfig, logger logx.Logger) *permgate.Service {
+	allowed := map[string]bool{}
+	for _, t := range cfg.AllowedTools {
+		allowed[t] = true
+	}
+	disallowed := map[string]bool{}
+	for _, t := range cfg.DisallowedTools {
+		disallowed[t] = true
+	}
+	return &permgate.Service{
+		AllowedTools:    allowed,
+		DisallowedTools: disallowed,
+		SubjectKeys:     cfg.SubjectKeys,
+		ProjectRules:    toRuleset(cfg.Rules),
+		OnConfigWarn:    func(msg string) { logger.Warn("permgate config", "msg", msg) },
+	}
+}
+
+// toRuleset 三档规则转换。
+func toRuleset(rc conf.PermgateRulesConfig) permgate.Ruleset {
+	return permgate.Ruleset{
+		Allow: toRules(rc.Allow),
+		Ask:   toRules(rc.Ask),
+		Deny:  toRules(rc.Deny),
+	}
+}
+
+func toRules(in []conf.PermgateRuleConfig) []permgate.Rule {
+	out := make([]permgate.Rule, 0, len(in))
+	for _, r := range in {
+		out = append(out, permgate.Rule{ToolName: r.Tool, Content: r.Content})
+	}
+	return out
+}
+
+// toolCapability 工具自报能力 → permgate.Capability（可选接口融合）。
+func toolCapability(t tools.Tool, args json.RawMessage) permgate.Capability {
+	cap := permgate.Capability{}
+	if nc, ok := t.(interface{ NeedsConfirm(json.RawMessage) bool }); ok {
+		cap.AlwaysAsk = nc.NeedsConfirm(args)
+	}
+	if ro, ok := t.(interface{ ReadOnly() bool }); ok {
+		cap.ReadOnly = ro.ReadOnly()
+	}
+	return cap
+}
+
+// permgateConfigured 判定配置是否非零值（决定是否启用判定链）。
+func permgateConfigured(cfg conf.PermgateConfig) bool {
+	return cfg.Mode != "" && cfg.Mode != "default" ||
+		len(cfg.AllowedTools) > 0 || len(cfg.DisallowedTools) > 0 ||
+		len(cfg.SubjectKeys) > 0 ||
+		len(cfg.Rules.Allow) > 0 || len(cfg.Rules.Ask) > 0 || len(cfg.Rules.Deny) > 0
+}
+
+// checkConfirm 许可判定三态：
+//   - permgate.Check（配置驱动：白/黑名单、三档规则、模式、会话钥匙）优先；
+//   - 工具 NeedsConfirm 经 Capability.AlwaysAsk 融合进判定链第一段；
+//   - unknown tool → Deny（与 invoke tool-exists 环同口径）。
+//
+// Ask 分支保留挂起落库（confirmID + parts 片段，控制台回放可重建卡片）。
+func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext) (confirmVerdict, string, permgate.Decision) {
+	t, ok := s.registry.Get(tc.Function.Name)
+	if !ok {
+		return verdictDeny, "", permgate.Decision{
+			Behavior: permgate.Deny, Reason: "unknown tool: " + tc.Function.Name,
+		}
+	}
+	args := json.RawMessage(tc.Function.Arguments)
+	cap := toolCapability(t, args)
+
+	// 零值配置：跳过判定链，保持原语义（默认放行，仅工具自报 NeedsConfirm 才问）。
+	if !s.gateEnabled {
+		if cap.AlwaysAsk {
+			return s.askConfirm(tc, sess, tctx, args, permgate.Decision{
+				Behavior: permgate.Ask, Reason: "tool requires confirmation",
+			})
+		}
+		return verdictAllow, "", permgate.Decision{Behavior: permgate.Allow}
+	}
+
+	dec := s.gate.Check(ctx, tc.Function.Name, string(args), permgate.Mode(s.permgateMode), cap)
+	switch dec.Behavior {
+	case permgate.Allow:
+		return verdictAllow, "", dec
+	case permgate.Deny:
+		return verdictDeny, "", dec
+	default: // permgate.Ask
+		return s.askConfirm(tc, sess, tctx, args, dec)
+	}
+}
+
+// askConfirm 挂起确认（confirmID + parts 片段落库 + SavePending 登记）。
+func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext,
+	args json.RawMessage, dec permgate.Decision) (confirmVerdict, string, permgate.Decision) {
+	confirmID := "cf_" + uuid.NewString()
+	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
+	// parts 里同时落一份 user_confirm 片段：刷新会话时历史回放才能重建确认卡片
+	//（只写 confirm_request 的话，控制台拿不到 message/options，卡片会消失）。
+	part := UserConfirmPart(confirmID, tc.Function.Name, args)
+	msgID := "msg_" + uuid.NewString()
+	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
+		MessageID:      msgID,
+		Role:           "assistant",
+		Content:        "等待用户确认执行 " + tc.Function.Name,
+		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
+		Parts:          mustJSON([]any{part}),
+	}})
+	// 挂起登记（ResolveConfirm 消费；TTL 600s）。
+	s.confirms.SavePending(&PendingConfirm{
+		ConfirmID: confirmID,
+		SessionID: sess.SessionID,
+		ToolName:  tc.Function.Name,
+		Arguments: args,
+		ProjectID: tctx.ProjectID,
+		MessageID: msgID,
+		CreatedAt: time.Now(),
+	})
+	return verdictAsk, confirmID, dec
+}
