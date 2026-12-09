@@ -228,9 +228,9 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 		c.SetBodyStream(reader, -1)
 		async.GoSafe(func() {
 			defer writer.Close()
-			// 首个 data prelude：session_id（对齐上游首个事件）。
+			// 首个 data prelude：session_id（对齐上游首个事件；事件名单源 chat.EventData）。
 			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
-			_, _ = fmt.Fprintf(writer, "event: data\ndata: %s\n\n", prelude)
+			_, _ = fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", chat.EventData, prelude)
 			// keepalive 注释帧（对齐上游 : keepalive）。
 			ka := time.Duration(d.KeepAliveSec) * time.Second
 			if ka <= 0 {

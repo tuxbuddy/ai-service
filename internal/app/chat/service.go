@@ -41,10 +41,12 @@ type PendingConfirm struct {
 	SessionID string          `json:"session_id"`
 	ToolName  string          `json:"tool_name"`
 	Arguments json.RawMessage `json:"arguments"`
+	// ProjectID 挂起时的项目上下文：批准执行时按原上下文出站（工具按项目取数）。
+	ProjectID string `json:"project_id,omitempty"`
 	// MessageID 挂起消息 ID：批准/拒绝后据此回写卡片状态，避免历史里仍可重复点击。
 	MessageID string    `json:"message_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time       `json:"expires_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // ConfirmResult /confirm 的处理结果。
@@ -212,7 +214,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	out := make(chan Event, 128)
 	started := time.Now()
 
-	sess, _, userInput, err := s.resolveSession(ctx, req, uctx)
+	sess, userInput, err := s.resolveSession(ctx, req, uctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -223,9 +225,8 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 			defer close(out)
 			out <- Event{Type: EventCancel, Data: map[string]any{
 				"reason": "session_deadline", "timed_out": true}}
-			emit(out, Event{Type: EventMetrics, Data: map[string]any{"duration_ms": int64(0)}})
-			emit(out, Event{Type: EventDone, Data: map[string]any{
-				"finish_reason": "timed_out", "session_id": sess.SessionID, "query_id": req.QueryID}})
+			emit(out, MetricsEvent(0, llm.Usage{}))
+			emit(out, TerminalEvent("timed_out", sess.SessionID, req.QueryID))
 		})
 		return out, sess.SessionID, nil
 	}
@@ -263,7 +264,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 }
 
 // resolveSession 解析或创建会话；返回本轮用户输入文本。
-func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *UserContext) (*session.Session, bool, string, error) {
+func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *UserContext) (*session.Session, string, error) {
 	userInput := ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "user" || req.Messages[i].Role == "" {
@@ -273,7 +274,7 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 	}
 	if req.SessionID == "" {
 		if userInput == "" {
-			return nil, false, "", fmt.Errorf("session_id or message is required")
+			return nil, "", fmt.Errorf("session_id or message is required")
 		}
 		sess := &session.Session{
 			SessionID:    "sess_" + uuid.NewString(),
@@ -284,13 +285,13 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			sess.EnabledMCPTools = req.EnabledMCPTools
 		}
 		if err := s.sessions.CreateSession(ctx, sess); err != nil {
-			return nil, false, "", err
+			return nil, "", err
 		}
-		return sess, true, userInput, nil
+		return sess, userInput, nil
 	}
 	sess, err := s.sessions.GetSession(ctx, req.SessionID)
 	if err != nil {
-		return nil, false, "", err
+		return nil, "", err
 	}
 	// 轮次开始前清掉可能残留的取消标记：空闲期收到的一次取消会把标记留在会话行上，
 	// 残留不清则本轮一开始就被判为已取消（会话永久不可用）。
@@ -299,7 +300,7 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 		_ = s.sessions.UpdateEnabledMCPTools(ctx, sess.SessionID, req.EnabledMCPTools)
 		sess.EnabledMCPTools = req.EnabledMCPTools
 	}
-	return sess, false, userInput, nil
+	return sess, userInput, nil
 }
 
 // extractText 提取消息文本（多模态 parts 退化为占位文本，对齐上游）。
@@ -318,11 +319,6 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	var steerSummaryLast string
 	stallShapeLast := ""
 	finish := func(reason, errMsg string, usage llm.Usage) {
-		metrics := map[string]any{
-			"duration_ms":   time.Since(started).Milliseconds(),
-			"prompt_tokens": usage.PromptTokens,
-			"total_tokens":  usage.TotalTokens,
-		}
 		if errMsg != "" {
 			emit(out, Event{Type: EventError, Data: map[string]any{"message": errMsg}})
 		}
@@ -339,9 +335,8 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		case "cancel":
 			emit(out, Event{Type: EventCancel, Data: map[string]any{"reason": "requested"}})
 		}
-		emit(out, Event{Type: EventMetrics, Data: metrics})
-		emit(out, Event{Type: EventDone, Data: map[string]any{
-			"finish_reason": reason, "session_id": sess.SessionID, "query_id": req.QueryID}})
+		emit(out, MetricsEvent(time.Since(started), usage))
+		emit(out, TerminalEvent(reason, sess.SessionID, req.QueryID))
 		_ = s.logs.SaveRequest(ctx, logstore.RequestLog{
 			SessionID: sess.SessionID, UserID: uctx.UserID,
 			RequestType: "chat_stream", Type: "response",
@@ -637,48 +632,19 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			emit(out, Event{Type: EventToolCall, Data: map[string]any{
 				"id": tc.ID, "name": tc.Function.Name, "arguments": json.RawMessage(tc.Function.Arguments),
 			}})
-			execStart := time.Now()
-			result, execErr := s.registry.Execute(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments), tctx)
+			result, execErr, failPolicy, modelHint, duration := s.executeTool(ctx, tc.Function.Name,
+				json.RawMessage(tc.Function.Arguments), tctx)
 			anyFailed = anyFailed || execErr != nil
-			// 失败分类（guardx/toolfail 判据单源）：类别→可重试/退避/需人工/
-			// 重发安全/模型指引全在 PolicyOf 策略表——不可分类即不可重试。
-			if execErr != nil {
-				result = "工具执行失败: " + execErr.Error()
-			}
-			var failPolicy *map[string]any
-			if execErr != nil {
-				cls := toolfail.Classify(execErr)
-				pol := toolfail.PolicyOf(cls)
-				failPolicy = &map[string]any{
-					"class":            string(cls),
-					"retryable":        pol.Retryable,
-					"backoff":          pol.Backoff,
-					"needs_operator":   pol.NeedsOperator,
-					"safe_to_resubmit": pol.SafeToResubmit,
-					"remediation":      pol.Remediation,
-				}
-			}
-			if len(result) > 16000 {
-				result = result[:16000] + "\n...[截断]"
-			}
 			toolResultData := map[string]any{
 				"id": tc.ID, "name": tc.Function.Name,
 				"content":     result,
 				"error":       execErr != nil,
-				"duration_ms": time.Since(execStart).Milliseconds(),
+				"duration_ms": duration.Milliseconds(),
 			}
 			if failPolicy != nil {
 				toolResultData["failure"] = *failPolicy
 			}
 			emit(out, Event{Type: EventToolResult, Data: toolResultData})
-			// 回灌模型的失败分类与处置指引（人读 Message 不进提示词——
-			// toolfail 纪律：模型要的是"下一步该干什么"）。
-			modelHint := ""
-			if failPolicy != nil {
-				modelHint = "\n[失败分类 " + (*failPolicy)["class"].(string) +
-					"；可重试: " + fmt.Sprint((*failPolicy)["retryable"]) +
-					"；指引: " + (*failPolicy)["remediation"].(string) + "]"
-			}
 			// 工具结果落库（result+modelHint：回放时模型同样看到失败分类）
 			// + 进入下一轮消息序列。
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
@@ -883,10 +849,43 @@ func (s *Service) checkConfirm(tc llm.ToolCall, sess *session.Session, tctx *too
 		SessionID: sess.SessionID,
 		ToolName:  tc.Function.Name,
 		Arguments: json.RawMessage(tc.Function.Arguments),
+		ProjectID: tctx.ProjectID,
 		MessageID: msgID,
 		CreatedAt: time.Now(),
 	})
 	return true, confirmID
+}
+
+// executeTool 执行单个工具调用并归一化结果——runLoop 主循环与 /confirm
+// 批准执行两条路径共用：失败经 toolfail 分类（类别/可重试/处置指引单源）、
+// 结果截断 16k、附时长。modelHint 是给模型回灌的失败指引片段。
+func (s *Service) executeTool(ctx context.Context, name string, args json.RawMessage,
+	tctx *tools.ToolContext,
+) (result string, execErr error, failPolicy *map[string]any, modelHint string, duration time.Duration) {
+	start := time.Now()
+	result, execErr = s.registry.Execute(ctx, name, args, tctx)
+	if execErr != nil {
+		result = "工具执行失败: " + execErr.Error()
+		cls := toolfail.Classify(execErr)
+		pol := toolfail.PolicyOf(cls)
+		failPolicy = &map[string]any{
+			"class":            string(cls),
+			"retryable":        pol.Retryable,
+			"backoff":          pol.Backoff,
+			"needs_operator":   pol.NeedsOperator,
+			"safe_to_resubmit": pol.SafeToResubmit,
+			"remediation":      pol.Remediation,
+		}
+	}
+	if len(result) > 16000 {
+		result = result[:16000] + "\n...[截断]"
+	}
+	if failPolicy != nil {
+		modelHint = "\n[失败分类 " + (*failPolicy)["class"].(string) +
+			"；可重试: " + fmt.Sprint((*failPolicy)["retryable"]) +
+			"；指引: " + (*failPolicy)["remediation"].(string) + "]"
+	}
+	return result, execErr, failPolicy, modelHint, time.Since(start)
 }
 
 // ResolveConfirm 处理 /confirm：批准 → 立即执行工具并把结果落库；拒绝 → 仅清理。
@@ -908,14 +907,15 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 		}})
 		return &ConfirmResult{SessionID: pending.SessionID, Approved: false}, nil
 	}
-	result, execErr := s.registry.Execute(ctx, pending.ToolName, pending.Arguments,
-		&tools.ToolContext{SessionID: pending.SessionID, UserID: uctx.UserID})
-	if execErr != nil {
-		result = "工具执行失败: " + execErr.Error()
-	}
+	// 批准执行与主循环同一执行面：鉴权透传（RawJWT 出站必需）+ 挂起时的
+	// 项目上下文 + 失败分类/截断/时长（此前缺 RawJWT——经确认批准的工具
+	// 会以空 JWT 出站被 401）。
+	result, _, _, modelHint, _ := s.executeTool(ctx, pending.ToolName, pending.Arguments,
+		&tools.ToolContext{SessionID: pending.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
+			MachineIP: uctx.MachineIP, ProjectID: pending.ProjectID})
 	_, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
 		MessageID: "msg_" + uuid.NewString(), Role: "tool",
-		Content: result,
+		Content: result + modelHint,
 		Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": true}),
 	}})
 	if err != nil {

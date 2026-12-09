@@ -3,6 +3,9 @@ package chat
 
 import (
 	"encoding/json"
+	"time"
+
+	"github.com/tuxbuddy/ai-service/internal/app/llm"
 )
 
 // SSE 事件类型（对齐上游 EventType）。
@@ -29,6 +32,22 @@ const (
 type Event struct {
 	Type string `json:"event"`
 	Data any    `json:"data,omitempty"`
+}
+
+// TerminalEvent 构造 done 终态事件——finish_reason/session_id/query_id
+// 三字段口径单源（此前 runLoop finish、过期锚点路径等处手写靠人工同步）。
+func TerminalEvent(reason, sessionID, queryID string) Event {
+	return Event{Type: EventDone, Data: map[string]any{
+		"finish_reason": reason, "session_id": sessionID, "query_id": queryID}}
+}
+
+// MetricsEvent 构造轮耗时/用量指标事件（零值 usage 即纯耗时形态）。
+func MetricsEvent(duration time.Duration, usage llm.Usage) Event {
+	return Event{Type: EventMetrics, Data: map[string]any{
+		"duration_ms":   duration.Milliseconds(),
+		"prompt_tokens": usage.PromptTokens,
+		"total_tokens":  usage.TotalTokens,
+	}}
 }
 
 // ClientMessage 客户端入参消息（多模态 parts 退化为文本，对齐上游行为）。
@@ -79,13 +98,11 @@ type UserContext struct {
 	MachineIP string
 }
 
-// emit 安全写事件通道；下游断开返回 false。
-func emit(out chan<- Event, ev Event) bool {
-	select {
-	case out <- ev:
-		return true
-	default:
-		// 慢消费者：事件通道满时丢弃保活类事件，其余阻塞发送。
-		return true
-	}
+// emit 写事件通道（背压安全：阻塞直到下游取走）。
+// runLoop 运行在独立 goroutine，SSE writer 持续排空通道；下游断开会取消
+// llmCtx，循环的取消检查点收敛退出——此处不需要也不应该静默丢事件
+// （此前 select+default 全类型即丢且恒返回 true：注释承诺保活豁免、实现
+// 全丢，大 tool_result / 密集 delta 下文本帧无声丢失）。
+func emit(out chan<- Event, ev Event) {
+	out <- ev
 }
