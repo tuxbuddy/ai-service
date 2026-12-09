@@ -11,7 +11,11 @@
 package chat
 
 import (
+	"context"
+	"strings"
+
 	"github.com/oagentkit/textx/budget"
+	"github.com/oagentkit/textx/conversation"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
@@ -133,4 +137,106 @@ func (s *Service) ContextReport(history []*session.Message, userInput string) Bu
 		cb.meter.Add(budget.SegmentConversation, estimateTokens(userInput))
 	}
 	return cb.report(cfgWindow(s))
+}
+
+// planHistoryWindow 会话段窗口规划：定位问答对，按「预算裁剪 / turn 窗口」
+// 两条路径给出保留集合与被裁要点摘要（会话摘要若有则并入摘要尾）。
+// 计量判据（cb/convBudget）由调用方算好传入——本函数只做判定与集合构造。
+func (s *Service) planHistoryWindow(history []*session.Message, keepTurns int,
+	cb *contextBudget, convBudget int,
+) (kept map[int]bool, evictedDigest string) {
+	// 第一遍：定位 user/assistant 问答对（assistant 空正文回合不成对）。
+	type pair struct{ user, assistant int }
+	var pairs []pair
+	assistantPending := -1
+	for i, m := range history {
+		switch m.Role {
+		case "user":
+			if assistantPending >= 0 { // 未配对的 user（上一轮 assistant 缺失）也成一对
+				pairs = append(pairs, pair{user: assistantPending, assistant: -1})
+			}
+			assistantPending = i
+		case "assistant":
+			if strings.TrimSpace(m.Content) == "" {
+				continue // 工具回合占位消息不参与配对
+			}
+			if assistantPending >= 0 {
+				pairs = append(pairs, pair{user: assistantPending, assistant: i})
+				assistantPending = -1
+			}
+		}
+	}
+	if assistantPending >= 0 {
+		pairs = append(pairs, pair{user: assistantPending, assistant: -1})
+	}
+
+	kept = map[int]bool{}
+	budgetTrim := cb.overBudget(convBudget) && len(history) > 6
+	useTurnWindow := keepTurns > 0 && len(pairs) > keepTurns
+	if budgetTrim {
+		// 预算裁剪：保留集合 = trimByBudget；被裁的最早一段压成要点。
+		kept = cb.trimByBudget(history)
+		evictedDigest = evictedDigestOf(history, kept)
+		return kept, evictedDigest
+	}
+	if !useTurnWindow {
+		for _, p := range pairs {
+			kept[p.user] = true
+			if p.assistant >= 0 {
+				kept[p.assistant] = true
+			}
+		}
+		return kept, ""
+	}
+	// BuildPlan 判据（textx/budget 单源）：三条 no-op 守卫
+	//（条目不足 < MinEffectiveItems / 截断过低 / 待摘要过少）任一命中
+	// ⇒ 整段 verbatim 保留、不产摘要（宁不动，不做假压实）。
+	plan, planErr := budget.BuildPlan(budget.PlanInput{
+		Items: len(pairs), KeepTail: keepTurns,
+	})
+	if planErr != nil || plan.Cutoff <= 0 {
+		for _, p := range pairs {
+			kept[p.user] = true
+			if p.assistant >= 0 {
+				kept[p.assistant] = true
+			}
+		}
+		return kept, ""
+	}
+	turns := make([]conversation.Turn, len(pairs))
+	for i, p := range pairs {
+		q, a := "", ""
+		if p.user >= 0 {
+			q = history[p.user].Content
+		}
+		if p.assistant >= 0 {
+			a = history[p.assistant].Content
+		}
+		turns[i] = conversation.Turn{Question: q, Answer: a}
+	}
+	_, evicted := conversation.Split(turns, keepTurns)
+	var b strings.Builder
+	for _, t := range evicted {
+		if t.Question != "" {
+			b.WriteString("问: " + firstLine(t.Question) + "\n")
+		}
+		if t.Answer != "" {
+			b.WriteString("答: " + firstLine(t.Answer) + "\n")
+		}
+	}
+	if s.sessions != nil {
+		if sess, err := s.sessions.GetSession(context.Background(), history[0].SessionID); err == nil && sess.Summary != "" {
+			b.WriteString("会话摘要: " + sess.Summary + "\n")
+		}
+	}
+	evictedDigest = strings.TrimSpace(b.String())
+	for i, p := range pairs {
+		if i >= plan.Cutoff {
+			kept[p.user] = true
+			if p.assistant >= 0 {
+				kept[p.assistant] = true
+			}
+		}
+	}
+	return kept, evictedDigest
 }

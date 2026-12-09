@@ -4,8 +4,6 @@ package chat
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +15,6 @@ import (
 
 	"github.com/oagentkit/guardx/fence"
 	"github.com/oagentkit/guardx/toolfail"
-	"github.com/oagentkit/textx/conversation"
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 
@@ -490,35 +487,9 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		finalContent.Reset()
 		reasoning.Reset()
 
-		// goagent-runtime chat.Model：Chat 单调用 + OnDelta 旁路增量；
+		// goagent-runtime chat.Model：Chat 单调用 + OnDelta 旁路增量（round.go）；
 		// ctx 死因（steer/deadline/取消）在 Chat 返回后统一路由。
-		resp, chatErr := model.Chat(ctx, rtchat.ChatRequest{
-			Messages: llm.ToRuntimeMessages(msgs),
-			Tools:    llm.ToRuntimeTools(toolDefs),
-			OnDelta: func(d rtchat.Delta) {
-				switch d.Kind {
-				case rtchat.DeltaKindText:
-					finalContent.WriteString(d.Text)
-					emit(out, Event{Type: EventText, Data: map[string]any{"delta": d.Text}})
-				case "reasoning":
-					reasoning.WriteString(d.Text)
-					emit(out, Event{Type: EventThinking, Data: map[string]any{"delta": d.Text}})
-				case rtchat.DeltaKindUsage:
-					if d.Usage != nil {
-						usage = llm.Usage{
-							PromptTokens:     int64(d.Usage.PromptTokens),
-							CompletionTokens: int64(d.Usage.CompletionTokens),
-							TotalTokens:      int64(d.Usage.TotalTokens),
-						}
-						emit(out, Event{Type: EventTokenUsage, Data: map[string]any{
-							"prompt_tokens":     usage.PromptTokens,
-							"completion_tokens": usage.CompletionTokens,
-							"total_tokens":      usage.TotalTokens,
-						}})
-					}
-				}
-			},
-		})
+		resp, chatErr := s.chatRound(ctx, out, model, msgs, toolDefs, &finalContent, &reasoning, &usage)
 		if chatErr != nil {
 			// 五路 cause 路由：ctx 死因优先于裸错误（kernel deadline 纪律）。
 			if steer.IsSteered(ctx) {
@@ -574,7 +545,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			return
 		}
 
-		// 工具回合：持久化 assistant 工具调用消息，然后逐个执行。
+		// 工具回合：持久化 assistant 工具调用消息，然后逐个执行（round.go）。
 		assistantMsg := &session.Message{
 			MessageID: "msg_" + uuid.NewString(),
 			Role:      "assistant",
@@ -590,81 +561,14 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			Role: "assistant", Content: finalContent.String(), ToolCalls: toolCalls,
 		})
 
-		roundOutcome := roundguard.Outcome{ToolCalls: len(toolCalls)}
-		meter.Round()
-		anyFailed := false
-		fpHash := sha1.New()
-		normHash := sha1.New()
-		for _, tc := range toolCalls {
-			meter.Tool(tc.Function.Name)
-			fpHash.Write([]byte(tc.Function.Name + "|" + tc.Function.Arguments + "|"))
-			normHash.Write([]byte(tc.Function.Name + "|"))
-			if ctx.Err() != nil {
-				finish("cancel", "", usage)
-				return
-			}
-			if cancelled() {
-				s.appendCancel(ctx, sess, &finalContent)
-				finish("cancel", "", usage)
-				return
-			}
-
-			tctx := &tools.ToolContext{SessionID: sess.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
-				MachineIP: uctx.MachineIP, ProjectID: req.ProjectID}
-
-			// 需要确认的工具：保存 pending + user_confirm 事件 + 挂起返回。
-			if needs, confirmID := s.checkConfirm(tc, sess, tctx); needs {
-				emit(out, Event{Type: EventUserConfirm, Data: map[string]any{
-					"confirm_id": confirmID,
-					"type":       "confirm_action",
-					"level":      "normal",
-					"tool":       tc.Function.Name,
-					"arguments":  json.RawMessage(tc.Function.Arguments),
-					// 控制台确认卡片直接渲染 message + options；缺这两项时前端只剩空卡片。
-					"title":   "需要确认后执行",
-					"message": ConfirmPrompt(tc.Function.Name, tc.Function.Arguments),
-					"options": ConfirmOptions(),
-				}})
-				finish("user_confirm", "", usage)
-				return
-			}
-
-			emit(out, Event{Type: EventToolCall, Data: map[string]any{
-				"id": tc.ID, "name": tc.Function.Name, "arguments": json.RawMessage(tc.Function.Arguments),
-			}})
-			result, execErr, failPolicy, modelHint, duration := s.executeTool(ctx, tc.Function.Name,
-				json.RawMessage(tc.Function.Arguments), tctx)
-			anyFailed = anyFailed || execErr != nil
-			toolResultData := map[string]any{
-				"id": tc.ID, "name": tc.Function.Name,
-				"content":     result,
-				"error":       execErr != nil,
-				"duration_ms": duration.Milliseconds(),
-			}
-			if failPolicy != nil {
-				toolResultData["failure"] = *failPolicy
-			}
-			emit(out, Event{Type: EventToolResult, Data: toolResultData})
-			// 工具结果落库（result+modelHint：回放时模型同样看到失败分类）
-			// + 进入下一轮消息序列。
-			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "tool",
-				Content: result + modelHint,
-				Extra:   mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name}),
-			}}); err != nil {
-				finish("error", fmt.Sprintf("persist tool result: %v", err), usage)
-				return
-			}
-			msgs = append(msgs, llm.Message{Role: "tool", Content: result + modelHint, ToolCallID: tc.ID, Name: tc.Function.Name})
+		outcome, roundObs := s.runToolRound(ctx, out, req, uctx, sess, &msgs, &finalContent,
+			finish, cancelled, usage, &meter, toolCalls)
+		if outcome == toolRoundStop {
+			return
 		}
 		// 本回合事实入观察（下一轮 Decide 的输入：结局 + 用量 + 历史）。
-		obs = append(obs, roundguard.Observation{
-			Fingerprint: hex.EncodeToString(fpHash.Sum(nil)),
-			Normalized:  hex.EncodeToString(normHash.Sum(nil)),
-			Tools:       len(toolCalls),
-			Failed:      anyFailed,
-		})
-		lastRound = &roundResult{outcome: roundOutcome}
+		obs = append(obs, roundObs)
+		lastRound = &roundResult{outcome: roundguard.Outcome{ToolCalls: len(toolCalls)}}
 	}
 }
 
@@ -997,99 +901,7 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 	}
 	convBudget := cb.maxConversationTokens(cfgWindow(s))
 
-	// 第一遍：定位 user/assistant 问答对（assistant 空正文回合不成对）。
-	type pair struct{ user, assistant int }
-	var pairs []pair
-	assistantPending := -1
-	for i, m := range history {
-		switch m.Role {
-		case "user":
-			if assistantPending >= 0 { // 未配对的 user（上一轮 assistant 缺失）也成一对
-				pairs = append(pairs, pair{user: assistantPending, assistant: -1})
-			}
-			assistantPending = i
-		case "assistant":
-			if strings.TrimSpace(m.Content) == "" {
-				continue // 工具回合占位消息不参与配对
-			}
-			if assistantPending >= 0 {
-				pairs = append(pairs, pair{user: assistantPending, assistant: i})
-				assistantPending = -1
-			}
-		}
-	}
-	if assistantPending >= 0 {
-		pairs = append(pairs, pair{user: assistantPending, assistant: -1})
-	}
-
-	kept := map[int]bool{}
-	var evictedDigest string
-	budgetTrim := cb.overBudget(convBudget) && len(history) > 6
-	useTurnWindow := keepTurns > 0 && len(pairs) > keepTurns
-	if budgetTrim {
-		// 预算裁剪：保留集合 = trimByBudget；被裁的最早一段压成要点。
-		kept = cb.trimByBudget(history)
-		evictedDigest = evictedDigestOf(history, kept)
-	} else if useTurnWindow {
-		// BuildPlan 判据（textx/budget 单源）：三条 no-op 守卫
-		//（条目不足 < MinEffectiveItems / 截断过低 / 待摘要过少）任一命中
-		// ⇒ 整段 verbatim 保留、不产摘要（宁不动，不做假压实）。
-		plan, planErr := budget.BuildPlan(budget.PlanInput{
-			Items: len(pairs), KeepTail: keepTurns,
-		})
-		useTurnWindow = planErr == nil && plan.Cutoff > 0
-		if !useTurnWindow {
-			for _, p := range pairs {
-				kept[p.user] = true
-				if p.assistant >= 0 {
-					kept[p.assistant] = true
-				}
-			}
-		} else {
-			turns := make([]conversation.Turn, len(pairs))
-			for i, p := range pairs {
-				q, a := "", ""
-				if p.user >= 0 {
-					q = history[p.user].Content
-				}
-				if p.assistant >= 0 {
-					a = history[p.assistant].Content
-				}
-				turns[i] = conversation.Turn{Question: q, Answer: a}
-			}
-			_, evicted := conversation.Split(turns, keepTurns)
-			var b strings.Builder
-			for _, t := range evicted {
-				if t.Question != "" {
-					b.WriteString("问: " + firstLine(t.Question) + "\n")
-				}
-				if t.Answer != "" {
-					b.WriteString("答: " + firstLine(t.Answer) + "\n")
-				}
-			}
-			if s.sessions != nil {
-				if sess, err := s.sessions.GetSession(context.Background(), history[0].SessionID); err == nil && sess.Summary != "" {
-					b.WriteString("会话摘要: " + sess.Summary + "\n")
-				}
-			}
-			evictedDigest = strings.TrimSpace(b.String())
-			for i, p := range pairs {
-				if i >= plan.Cutoff {
-					kept[p.user] = true
-					if p.assistant >= 0 {
-						kept[p.assistant] = true
-					}
-				}
-			}
-		}
-	} else if !budgetTrim {
-		for _, p := range pairs {
-			kept[p.user] = true
-			if p.assistant >= 0 {
-				kept[p.assistant] = true
-			}
-		}
-	}
+	kept, evictedDigest := s.planHistoryWindow(history, keepTurns, cb, convBudget)
 
 	if evictedDigest != "" {
 		// 系统带外注入走 injectband 统一通道：来源标记 + body 防伪转义
