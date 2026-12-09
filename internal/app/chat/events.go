@@ -20,6 +20,8 @@ const (
 	EventDone        = "done"
 	EventCancel      = "cancel"
 	EventStalled     = "stalled"
+	// EventTokenUsage token 用量增量（前端只做展示，不参与对话状态机）。
+	EventTokenUsage = "token_usage"
 	EventSteered     = "steered"
 )
 

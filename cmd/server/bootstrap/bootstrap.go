@@ -31,6 +31,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 	"github.com/tuxbuddy/ai-service/internal/pkg/redis"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
@@ -44,6 +45,18 @@ func Run() error {
 		return err
 	}
 	conf.GlobalConfig = cfg
+
+	// 出站放行名单：把配置里的集成端点（管控面 / 诊断端点 / 消息旁路 / LLM 网关）
+	// 登记进 netguard。不登记的话，K8s 服务 DNS 名（*.svc.cluster.local，命中
+	// guardx 默认拦截后缀 .local）会在拨号层被拒——集群内集成出站全部失败。
+	netguard.SetAllowHosts(netguard.AllowHostsFromURLs(
+		cfg.LLM.BaseURL,
+		cfg.Integration.ManagerBaseURL,
+		cfg.Integration.MsgETLBaseURL,
+		cfg.Integration.PermissionProviderURL,
+		cfg.Diag.DiagliteBaseURL,
+		cfg.Diag.DiagagentBaseURL,
+	))
 
 	logger := logx.NewSlogLogger(cfg.App.Name)
 	logx.SetDefault(logger)

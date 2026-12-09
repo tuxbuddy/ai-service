@@ -290,6 +290,9 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 	if err != nil {
 		return nil, false, "", err
 	}
+	// 轮次开始前清掉可能残留的取消标记：空闲期收到的一次取消会把标记留在会话行上，
+	// 残留不清则本轮一开始就被判为已取消（会话永久不可用）。
+	_ = s.sessions.ClearCancelRequested(ctx, req.SessionID)
 	if req.EnabledMCPTools != nil {
 		_ = s.sessions.UpdateEnabledMCPTools(ctx, sess.SessionID, req.EnabledMCPTools)
 		sess.EnabledMCPTools = req.EnabledMCPTools
@@ -510,7 +513,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 							CompletionTokens: int64(d.Usage.CompletionTokens),
 							TotalTokens:      int64(d.Usage.TotalTokens),
 						}
-						emit(out, Event{Type: "token_usage", Data: map[string]any{
+						emit(out, Event{Type: EventTokenUsage, Data: map[string]any{
 							"prompt_tokens":     usage.PromptTokens,
 							"completion_tokens": usage.CompletionTokens,
 							"total_tokens":      usage.TotalTokens,
@@ -1008,8 +1011,16 @@ func (s *Service) maybeSummarize(sessionID string) {
 }
 
 // Cancel 请求取消会话（POST /chat/cancel）。
-func (s *Service) Cancel(ctx context.Context, sessionID string) error {
-	return s.sessions.SetCancelRequested(ctx, sessionID, time.Now())
+//
+// 取消标记落在会话行上（持久字段），只有**在途轮**会消费并清除它；
+// 无在途轮时若仍写标记，该会话之后每一轮都会被判为已取消（会话被永久毒化）。
+// 故无在途轮时改为清掉可能残留的标记，与 Steer 的「无活跃轮 → NO_ACTIVE_TURN」同源。
+// 返回值表示本次是否真的发起了取消（无在途轮 = false）。
+func (s *Service) Cancel(ctx context.Context, sessionID string) (bool, error) {
+	if s.turns.ActiveOf(sessionID) == 0 {
+		return false, s.sessions.ClearCancelRequested(ctx, sessionID)
+	}
+	return true, s.sessions.SetCancelRequested(ctx, sessionID, time.Now())
 }
 
 // 工具调用摘要（消息持久化用）。

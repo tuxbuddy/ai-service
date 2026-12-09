@@ -198,9 +198,13 @@ func TestChatCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stream: %v", err)
 	}
-	// 请求取消。
-	if err := svc.Cancel(ctx, sessionID); err != nil {
+	// 请求取消（在途轮 → cancel_requested=true）。
+	requested, err := svc.Cancel(ctx, sessionID)
+	if err != nil {
 		t.Fatalf("cancel: %v", err)
+	}
+	if !requested {
+		t.Fatal("cancel on active turn should report requested=true")
 	}
 	var sawCancel bool
 	for ev := range out {
@@ -210,6 +214,69 @@ func TestChatCancel(t *testing.T) {
 	}
 	if !sawCancel {
 		t.Fatal("expected cancel event")
+	}
+}
+
+// TestChatCancelIdleKeepsSessionUsable 回归：空闲会话收到一次取消后，
+// 该会话之后的每一轮都应照常作答（此前取消标记残留在会话行上，
+// 开头判定即判为已取消 → 会话被永久毒化）。
+func TestChatCancelIdleKeepsSessionUsable(t *testing.T) {
+	svc, _ := newFixture(t, []string{
+		`data: {"choices":[{"delta":{"content":"第一轮"}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+		`data: {"choices":[{"delta":{"content":"第二轮"}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 第一轮：正常走完，会话随后处于空闲态。
+	out, sessionID, err := svc.Stream(ctx, &ChatRequest{
+		Messages: []ClientMessage{{Role: "user", Content: "q1"}},
+	}, &UserContext{UserID: "u1"})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	for ev := range out {
+		if ev.Type == EventCancel {
+			t.Fatal("first turn should not be cancelled")
+		}
+	}
+
+	// 空闲期取消：没有在途轮可中断，且不得留下取消标记。
+	requested, err := svc.Cancel(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if requested {
+		t.Fatal("cancel on idle session should report requested=false")
+	}
+
+	// 第二轮：同会话必须照常作答。
+	out2, _, err := svc.Stream(ctx, &ChatRequest{
+		SessionID: sessionID,
+		Messages:  []ClientMessage{{Role: "user", Content: "q2"}},
+	}, &UserContext{UserID: "u1"})
+	if err != nil {
+		t.Fatalf("second stream: %v", err)
+	}
+	var sawText, sawCancel bool
+	for ev := range out2 {
+		switch ev.Type {
+		case EventText:
+			sawText = true
+		case EventCancel:
+			sawCancel = true
+		}
+	}
+	if sawCancel {
+		t.Fatal("second turn must not be cancelled by an idle cancel")
+	}
+	if !sawText {
+		t.Fatal("second turn should produce text")
 	}
 }
 

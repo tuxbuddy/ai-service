@@ -147,6 +147,10 @@ func sessionDetail(d *AiDeps) app.HandlerFunc {
 func sessionSummary(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		sid := string(c.QueryArgs().Peek("session_id"))
+		if sid == "" {
+			respError(ctx, c, http.StatusBadRequest, "MISSING_SESSION_ID", "session_id is required")
+			return
+		}
 		sess, err := d.Sessions.GetSession(ctx, sid)
 		if err != nil {
 			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
@@ -258,11 +262,13 @@ func chatCancel(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
 			return
 		}
-		if err := d.Chat.Cancel(ctx, body.SessionID); err != nil {
+		requested, err := d.Chat.Cancel(ctx, body.SessionID)
+		if err != nil {
 			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
 			return
 		}
-		respOK(c, map[string]any{"cancel_requested": true})
+		// 无在途轮时 cancel_requested=false（此时没有可中断的轮次）。
+		respOK(c, map[string]any{"cancel_requested": requested})
 	}
 }
 
