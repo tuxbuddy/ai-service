@@ -299,10 +299,12 @@ func TestConfirmFlow(t *testing.T) {
 	}
 	var confirmID string
 	var finish string
+	var confirmData map[string]any
 	for ev := range out {
 		switch ev.Type {
 		case EventUserConfirm:
-			confirmID = ev.Data.(map[string]any)["confirm_id"].(string)
+			confirmData = ev.Data.(map[string]any)
+			confirmID = confirmData["confirm_id"].(string)
 		case EventDone:
 			finish = ev.Data.(map[string]any)["finish_reason"].(string)
 		}
@@ -310,6 +312,26 @@ func TestConfirmFlow(t *testing.T) {
 	if confirmID == "" || finish != "user_confirm" {
 		t.Fatalf("confirm flow: id=%q finish=%q", confirmID, finish)
 	}
+	// 事件必须自带卡片文案与可点选项，否则前端只能渲染空卡片。
+	if msg, _ := confirmData["message"].(string); !strings.Contains(msg, "dangerous") {
+		t.Fatalf("confirm message missing tool name: %q", confirmData["message"])
+	}
+	opts, ok := confirmData["options"].([]map[string]string)
+	if !ok || len(opts) != 2 || opts[0]["value"] != "allow" || opts[1]["value"] != "deny" {
+		t.Fatalf("confirm options invalid: %#v", confirmData["options"])
+	}
+
+	// 挂起消息必须落一份 user_confirm 片段，刷新会话才能重建成卡片。
+	var pending *session.Message
+	for _, m := range listMessages(t, svc, sessionID) {
+		if len(m.ConfirmRequest) > 0 {
+			pending = m
+		}
+	}
+	if pending == nil {
+		t.Fatal("confirm message not persisted")
+	}
+	assertUserConfirmPart(t, pending.Parts, confirmID)
 
 	// 过期 ID → ErrConfirmExpired。
 	if _, err := svc.ResolveConfirm(ctx, "cf_missing", true, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
@@ -326,6 +348,146 @@ func TestConfirmFlow(t *testing.T) {
 	if last.Role != "tool" || !strings.Contains(last.Content, "executed") {
 		t.Fatalf("tool result not persisted: %+v", last)
 	}
+	// 批准后卡片状态要回写：历史里按钮置灰，重复点击不会再落到 410。
+	assertConfirmResolved(t, listMessages(t, svc, sessionID), confirmID, true)
+}
+
+// 历史兜底：只有 confirm_request、没有 parts 的旧消息，回填后要能重建卡片且幂等。
+func TestBackfillUserConfirmParts(t *testing.T) {
+	msgs := []*session.Message{{
+		Role:           "assistant",
+		Content:        "等待用户确认执行 dangerous",
+		ConfirmRequest: json.RawMessage(`{"confirm_id":"cf_legacy","tool":"dangerous"}`),
+	}}
+	BackfillUserConfirmParts(msgs)
+	assertUserConfirmPart(t, msgs[0].Parts, "cf_legacy")
+
+	// 幂等：再跑一次不应重复追加。
+	var before []map[string]any
+	if err := json.Unmarshal(msgs[0].Parts, &before); err != nil {
+		t.Fatalf("parts: %v", err)
+	}
+	BackfillUserConfirmParts(msgs)
+	var after []map[string]any
+	if err := json.Unmarshal(msgs[0].Parts, &after); err != nil {
+		t.Fatalf("parts after: %v", err)
+	}
+	if len(before) != len(after) {
+		t.Fatalf("backfill must be idempotent: %d -> %d", len(before), len(after))
+	}
+}
+
+// assertConfirmResolved 断言确认片段已被标记为已处理及批准/拒绝方向。
+func assertConfirmResolved(t *testing.T, msgs []*session.Message, confirmID string, wantApproved bool) {
+	t.Helper()
+	for _, m := range msgs {
+		if len(m.ConfirmRequest) == 0 {
+			continue
+		}
+		var parts []map[string]any
+		if err := json.Unmarshal(m.Parts, &parts); err != nil {
+			t.Fatalf("parts json: %v", err)
+		}
+		for _, p := range parts {
+			if p["type"] != "user_confirm" || p["confirm_id"] != confirmID {
+				continue
+			}
+			if p["status"] != "resolved" {
+				t.Fatalf("confirm part not resolved: %#v", p)
+			}
+			if approved, ok := p["approved"].(bool); !ok || approved != wantApproved {
+				t.Fatalf("confirm approved = %#v, want %v", p["approved"], wantApproved)
+			}
+			return
+		}
+	}
+	t.Fatalf("confirm part not found for %s", confirmID)
+}
+
+// listMessages 读会话消息（测试辅助）。
+func listMessages(t *testing.T, svc *Service, sessionID string) []*session.Message {
+	t.Helper()
+	msgs, err := svc.sessions.ListMessages(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	return msgs
+}
+
+// assertUserConfirmPart 断言 parts 里有可渲染的确认卡片片段。
+func assertUserConfirmPart(t *testing.T, raw json.RawMessage, wantID string) {
+	t.Helper()
+	var parts []map[string]any
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		t.Fatalf("parts json: %v", err)
+	}
+	for _, p := range parts {
+		if p["type"] != "user_confirm" || p["confirm_id"] != wantID {
+			continue
+		}
+		if msg, _ := p["message"].(string); !strings.Contains(msg, "是否允许") {
+			t.Fatalf("confirm part message missing: %#v", p["message"])
+		}
+		opts, ok := p["options"].([]any)
+		if !ok || len(opts) != 2 {
+			t.Fatalf("confirm part options invalid: %#v", p["options"])
+		}
+		return
+	}
+	t.Fatalf("user_confirm part not found for %s: %s", wantID, string(raw))
+}
+
+// 拒绝确认：不执行工具、不落工具消息，待确认项被消费。
+func TestConfirmRejectSkipsExecution(t *testing.T) {
+	svc, _ := newFixture(t, []string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"dangerous","arguments":"{}"}}]}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	})
+	svc.registry.Register(&confirmTool{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, sessionID, err := svc.Stream(ctx, &ChatRequest{
+		Messages: []ClientMessage{{Role: "user", Content: "run"}},
+	}, &UserContext{UserID: "u1"})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	var confirmID string
+	for ev := range out {
+		if ev.Type == EventUserConfirm {
+			confirmID = ev.Data.(map[string]any)["confirm_id"].(string)
+		}
+	}
+	if confirmID == "" {
+		t.Fatal("confirm id missing")
+	}
+
+	res, err := svc.ResolveConfirm(ctx, confirmID, false, &UserContext{UserID: "u1"})
+	if err != nil || res.Approved {
+		t.Fatalf("reject resolve: %+v %v", res, err)
+	}
+	msgs, _ := svc.sessions.ListMessages(ctx, sessionID)
+	// 拒绝不执行工具：只落一条「用户拒绝」的结果消息，供历史收敛卡片状态。
+	var rejectMsg *session.Message
+	for _, m := range msgs {
+		if m.Role == "tool" {
+			rejectMsg = m
+		}
+	}
+	if rejectMsg == nil || !strings.Contains(rejectMsg.Content, "拒绝") {
+		t.Fatalf("reject outcome not persisted: %+v", rejectMsg)
+	}
+	if strings.Contains(rejectMsg.Content, "executed") {
+		t.Fatalf("tool must not run on reject: %+v", rejectMsg)
+	}
+	// 拒绝后待确认项已消费，再批准必须过期。
+	if _, err := svc.ResolveConfirm(ctx, confirmID, true, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
+		t.Fatalf("pending should be consumed after reject, got %v", err)
+	}
+	// 拒绝同样要回写卡片状态（approved=false），否则刷新后按钮仍可点。
+	assertConfirmResolved(t, listMessages(t, svc, sessionID), confirmID, false)
 }
 
 // confirmTool 需要确认的测试工具。

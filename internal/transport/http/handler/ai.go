@@ -140,6 +140,11 @@ func sessionDetail(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusInternalServerError, "MESSAGES_FAILED", err.Error())
 			return
 		}
+		// 待确认的会话消息补回 user_confirm 片段：历史回放要能重建设确认卡片，
+		// 否则刷新后只剩「等待用户确认执行 X」一行文本、按钮消失。
+		chat.BackfillUserConfirmParts(msgs)
+		// 待确认项已过期（TTL 10 分钟）时同样要落到片段上，否则卡片看起来还能点。
+		chat.MarkExpiredConfirmParts(msgs, d.Chat.PendingExists)
 		respOK(c, map[string]any{"session": sess, "messages": msgs})
 	}
 }

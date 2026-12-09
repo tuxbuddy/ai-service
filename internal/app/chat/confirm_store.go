@@ -14,6 +14,8 @@ import (
 type ConfirmBackend interface {
 	SavePending(p *PendingConfirm)
 	Take(confirmID string) *PendingConfirm
+	// Peek 只读探测待确认项是否还在有效期内（不消费），供历史回放判断卡片是否已过期。
+	Peek(confirmID string) bool
 }
 
 // memoryConfirmStore 内存实现（单实例部署默认）。
@@ -50,6 +52,17 @@ func (s *memoryConfirmStore) Take(confirmID string) *PendingConfirm {
 	return p
 }
 
+// Peek 只读判断，不消费待确认项。
+func (s *memoryConfirmStore) Peek(confirmID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pending[confirmID]
+	if !ok {
+		return false
+	}
+	return p.ExpiresAt.IsZero() || time.Now().Before(p.ExpiresAt)
+}
+
 // redisConfirmStore Redis 实现。
 type redisConfirmStore struct {
 	rdb redis.UniversalClient
@@ -78,6 +91,12 @@ func (s *redisConfirmStore) SavePending(p *PendingConfirm) {
 		return
 	}
 	_ = s.rdb.Set(context.Background(), confirmKey(p.ConfirmID), raw, s.ttl).Err()
+}
+
+// Peek 只读判断（EXISTS）；过期/不存在返回 false。
+func (s *redisConfirmStore) Peek(confirmID string) bool {
+	n, err := s.rdb.Exists(context.Background(), confirmKey(confirmID)).Result()
+	return err == nil && n > 0
 }
 
 // Take 原子取出（GETDEL）；过期/不存在返回 nil。

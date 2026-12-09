@@ -84,5 +84,8 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	if tools.RegisterMsgETLTools(reg, &cfg.Integration) {
 		logger.Info("msg_etl tools registered", "msg_etl", cfg.Integration.MsgETLBaseURL)
 	}
+	if tools.RegisterConfirmProbe(reg) {
+		logger.Info("confirm probe tool registered", "env", tools.ConfirmProbeEnv)
+	}
 	return reg, always, mcpEnabled
 }

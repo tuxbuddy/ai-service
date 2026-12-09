@@ -41,7 +41,9 @@ type PendingConfirm struct {
 	SessionID string          `json:"session_id"`
 	ToolName  string          `json:"tool_name"`
 	Arguments json.RawMessage `json:"arguments"`
-	CreatedAt time.Time       `json:"created_at"`
+	// MessageID 挂起消息 ID：批准/拒绝后据此回写卡片状态，避免历史里仍可重复点击。
+	MessageID string    `json:"message_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time       `json:"expires_at"`
 }
 
@@ -623,6 +625,10 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 					"level":      "normal",
 					"tool":       tc.Function.Name,
 					"arguments":  json.RawMessage(tc.Function.Arguments),
+					// 控制台确认卡片直接渲染 message + options；缺这两项时前端只剩空卡片。
+					"title":   "需要确认后执行",
+					"message": ConfirmPrompt(tc.Function.Name, tc.Function.Arguments),
+					"options": ConfirmOptions(),
 				}})
 				finish("user_confirm", "", usage)
 				return
@@ -731,6 +737,121 @@ func (s *Service) forceFinalPrompt() string {
 	return "预算已用尽：请基于已收集的证据直接给出最终回答，不要再请求工具。"
 }
 
+// ConfirmPrompt 生成确认卡片文案：工具名 + 参数摘要（超长截断）。
+// SSE 事件与会话历史共用，避免两处文案漂移。
+func ConfirmPrompt(name, args string) string {
+	args = strings.TrimSpace(args)
+	if args == "" || args == "{}" || args == "null" {
+		return "即将执行 " + name + "，是否允许？"
+	}
+	const maxArgs = 200
+	if len(args) > maxArgs {
+		args = args[:maxArgs] + "…"
+	}
+	return "即将执行 " + name + "，参数：" + args + "。是否允许？"
+}
+
+// ConfirmOptions 是确认卡片的固定选项；与控制台 SseEventCard 的 value 约定一致。
+func ConfirmOptions() []map[string]string {
+	return []map[string]string{
+		{"label": "允许执行", "value": "allow"},
+		{"label": "取消", "value": "deny"},
+	}
+}
+
+// UserConfirmPart 组装可持久化的 user_confirm 片段（type 用 parts 协议名，
+// 与控制台 convertAssistantPartsToContent 的 type 分支对齐）。
+func UserConfirmPart(confirmID, tool string, arguments json.RawMessage) map[string]any {
+	return map[string]any{
+		"type":       "user_confirm",
+		"confirm_id": confirmID,
+		"tool":       tool,
+		"arguments":  arguments,
+		"title":      "需要确认后执行",
+		"message":    ConfirmPrompt(tool, string(arguments)),
+		"options":    ConfirmOptions(),
+	}
+}
+
+// BackfillUserConfirmParts 为历史消息补 user_confirm 片段。
+// 早期确认请求只写了 confirm_request 列、没写 parts，刷新会话后卡片就消失了；
+// 这里从 confirm_request 兜底重建，保证已持久化的确认请求仍能展示并提交。
+func BackfillUserConfirmParts(msgs []*session.Message) {
+	for _, m := range msgs {
+		if len(m.ConfirmRequest) == 0 {
+			continue
+		}
+		var req struct {
+			ConfirmID string `json:"confirm_id"`
+			Tool      string `json:"tool"`
+		}
+		if err := json.Unmarshal(m.ConfirmRequest, &req); err != nil || req.ConfirmID == "" {
+			continue
+		}
+		parts := make([]map[string]any, 0, 2)
+		if len(m.Parts) > 0 {
+			_ = json.Unmarshal(m.Parts, &parts)
+		}
+		if hasUserConfirmPart(parts, req.ConfirmID) {
+			continue
+		}
+		parts = append(parts, UserConfirmPart(req.ConfirmID, req.Tool, nil))
+		m.Parts = mustJSON(parts)
+	}
+}
+
+// PendingExists 判断确认请求是否仍可提交（只读，不消费）。
+func (s *Service) PendingExists(confirmID string) bool {
+	if confirmID == "" {
+		return false
+	}
+	return s.confirms.Peek(confirmID)
+}
+
+// MarkExpiredConfirmParts 给历史回放里「未处理且 pending 已不在」的确认片段打 expired：
+// 卡片会显示「确认已过期」并锁住按钮，避免点击后只拿到 410。
+func MarkExpiredConfirmParts(msgs []*session.Message, hasPending func(string) bool) {
+	if hasPending == nil {
+		return
+	}
+	for _, m := range msgs {
+		if len(m.Parts) == 0 {
+			continue
+		}
+		var parts []map[string]any
+		if err := json.Unmarshal(m.Parts, &parts); err != nil {
+			continue
+		}
+		changed := false
+		for _, part := range parts {
+			if part["type"] != "user_confirm" || part["status"] == "resolved" {
+				continue
+			}
+			id, _ := part["confirm_id"].(string)
+			if id == "" || hasPending(id) {
+				continue
+			}
+			if part["expired"] != true {
+				part["expired"] = true
+				changed = true
+			}
+		}
+		if changed {
+			m.Parts = mustJSON(parts)
+		}
+	}
+}
+
+// hasUserConfirmPart 判断片段里是否已有同一 confirm_id 的确认卡片。
+func hasUserConfirmPart(parts []map[string]any, confirmID string) bool {
+	for _, p := range parts {
+		if p["type"] == "user_confirm" && p["confirm_id"] == confirmID {
+			return true
+		}
+	}
+	return false
+}
+
 // checkConfirm 判断工具是否需要用户确认；需要时登记 pending 并返回确认 ID。
 // 当前策略：默认无需确认；实现 NeedsConfirm 接口的工具按声明处理。
 func (s *Service) checkConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext) (bool, string) {
@@ -745,20 +866,26 @@ func (s *Service) checkConfirm(tc llm.ToolCall, sess *session.Session, tctx *too
 		return false, ""
 	}
 	confirmID := "cf_" + uuid.NewString()
+	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
+	// parts 里同时落一份 user_confirm 片段：刷新会话时历史回放才能重建确认卡片
+	// （只写 confirm_request 列的话，控制台拿不到 message/options，卡片会消失）。
+	part := UserConfirmPart(confirmID, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
+	msgID := "msg_" + uuid.NewString()
+	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
+		MessageID:      msgID,
+		Role:           "assistant",
+		Content:        "等待用户确认执行 " + tc.Function.Name,
+		Parts:          mustJSON([]map[string]any{part}),
+		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
+	}})
 	s.confirms.SavePending(&PendingConfirm{
 		ConfirmID: confirmID,
 		SessionID: sess.SessionID,
 		ToolName:  tc.Function.Name,
 		Arguments: json.RawMessage(tc.Function.Arguments),
+		MessageID: msgID,
 		CreatedAt: time.Now(),
 	})
-	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
-	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
-		MessageID:      "msg_" + uuid.NewString(),
-		Role:           "assistant",
-		Content:        "等待用户确认执行 " + tc.Function.Name,
-		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
-	}})
 	return true, confirmID
 }
 
@@ -770,6 +897,15 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 		return nil, ErrConfirmExpired
 	}
 	if !approved {
+		// 拒绝也要回写卡片状态：否则刷新后按钮仍在，再点只会拿到 410。
+		s.markConfirmResolved(ctx, pending, false, "")
+		// 记录「拒绝」这条工具结果：历史里的工具卡据此收敛，不会永远停在「执行中」；
+		// 回放时模型也能看到这次调用是被用户拒绝的，而不是没有结果。
+		_, _ = s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
+			MessageID: "msg_" + uuid.NewString(), Role: "tool",
+			Content: "用户拒绝了执行，工具未调用",
+			Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": false}),
+		}})
 		return &ConfirmResult{SessionID: pending.SessionID, Approved: false}, nil
 	}
 	result, execErr := s.registry.Execute(ctx, pending.ToolName, pending.Arguments,
@@ -785,7 +921,41 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 	if err != nil {
 		return nil, err
 	}
+	s.markConfirmResolved(ctx, pending, true, result)
 	return &ConfirmResult{SessionID: pending.SessionID, Approved: true}, nil
+}
+
+// markConfirmResolved 把挂起消息里的 user_confirm 片段标记为已处理：
+// 历史回放时卡片显示「已选择」且按钮置灰，避免重复点击落到 410。
+func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfirm, approved bool, result string) {
+	if pending == nil || pending.MessageID == "" {
+		return
+	}
+	msg, err := s.sessions.GetMessage(ctx, pending.SessionID, pending.MessageID)
+	if err != nil || msg == nil {
+		return
+	}
+	var parts []map[string]any
+	if len(msg.Parts) > 0 {
+		if err := json.Unmarshal(msg.Parts, &parts); err != nil {
+			return
+		}
+	}
+	changed := false
+	for _, part := range parts {
+		if part["type"] == "user_confirm" && part["confirm_id"] == pending.ConfirmID {
+			part["status"] = "resolved"
+			part["approved"] = approved
+			if approved && result != "" {
+				part["result"] = result
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	_ = s.sessions.UpdateMessageParts(ctx, pending.SessionID, pending.MessageID, mustJSON(parts))
 }
 
 // ErrConfirmExpired 确认已过期/不存在（HTTP 410）。

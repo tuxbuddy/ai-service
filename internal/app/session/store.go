@@ -213,6 +213,24 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]*Message,
 	return out, nil
 }
 
+// GetMessage 按 message_id 取单条消息（确认结果回写时定位）。
+func (s *Store) GetMessage(ctx context.Context, sessionID, messageID string) (*Message, error) {
+	var row model.V2SessionMessage
+	if err := s.db.WithContext(ctx).
+		Where("session_id = ? AND message_id = ?", sessionID, messageID).
+		First(&row).Error; err != nil {
+		return nil, err
+	}
+	return msgFromModel(&row), nil
+}
+
+// UpdateMessageParts 覆盖消息的 parts（确认批准/拒绝后回写卡片状态）。
+func (s *Store) UpdateMessageParts(ctx context.Context, sessionID, messageID string, parts json.RawMessage) error {
+	return s.db.WithContext(ctx).Model(&model.V2SessionMessage{}).
+		Where("session_id = ? AND message_id = ?", sessionID, messageID).
+		Update("parts", string(parts)).Error
+}
+
 // AppendMessages 事务内按会话分配单调 seq 并落库；返回带 ID/Seq 的消息。
 // MySQL 下 MAX(seq) 行级 FOR UPDATE 串行化并发写入；SQLite 依赖单写者。
 func (s *Store) AppendMessages(ctx context.Context, sessionID string, msgs []*Message) ([]*Message, error) {
