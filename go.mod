@@ -8,12 +8,12 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/oagentkit/agent v0.17.1
-	github.com/oagentkit/guardx v0.30.1
+	github.com/oagentkit/guardx v0.31.0
 	github.com/oagentkit/promptx v0.11.1
 	github.com/oagentkit/textx v0.14.1
 	github.com/oagentkit/toolname v0.2.1
 	github.com/oekit/bootstrap v0.9.1
-	github.com/oekit/concurrency v0.44.1
+	github.com/oekit/concurrency v0.45.0
 	github.com/oekit/core v0.23.0
 	github.com/oekit/gormx v0.17.0
 	github.com/oekit/hertz v0.19.2
@@ -21,16 +21,16 @@ require (
 	github.com/oekit/logx v0.15.0
 	github.com/oekit/metrics v0.4.3
 	github.com/oekit/middleware v0.30.0
-	github.com/oekit/pkg v0.74.1
+	github.com/oekit/pkg v0.76.0
 	github.com/oekit/redisx v0.20.0
 	github.com/oekit/tracing v0.5.1
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/yi-nology/goagent-kernel v0.90.0
-	github.com/yi-nology/goagent-runtime v0.15.0
+	github.com/yi-nology/goagent-kernel v0.93.1
+	github.com/yi-nology/goagent-runtime v0.17.0
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
-	modernc.org/sqlite v1.61.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -107,7 +107,7 @@ require (
 	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
-	modernc.org/libc v1.79.0 // indirect
+	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
