@@ -46,6 +46,24 @@ func TestTurnRegistryDrain(t *testing.T) {
 	r.remove("s2")
 }
 
+// TestRemoveTurnKeepsConcurrentTurn：同会话并发两轮时，先完成的一轮注销
+// 不得把后一轮的在途登记摘掉（否则 steer / cancel 对在途轮失灵）。
+func TestRemoveTurnKeepsConcurrentTurn(t *testing.T) {
+	r := newTurnRegistry()
+	first := &activeTurn{cancel: func() {}}
+	second := &activeTurn{cancel: func() {}}
+	r.add("s1", first)
+	r.add("s1", second)
+	r.removeTurn("s1", first)
+	if r.ActiveOf("s1") != 1 {
+		t.Fatalf("second turn must stay registered, got %d", r.ActiveOf("s1"))
+	}
+	r.removeTurn("s1", second)
+	if r.ActiveOf("s1") != 0 {
+		t.Fatalf("turn must be unregistered after its own removal, got %d", r.ActiveOf("s1"))
+	}
+}
+
 // TestSessionDeadlineAnchors：首轮认领写锚点、续跑沿用余量、过期 deny-by-default。
 func TestSessionDeadlineAnchors(t *testing.T) {
 	a := newDeadlineAnchors()

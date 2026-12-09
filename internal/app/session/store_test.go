@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,8 +15,8 @@ import (
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	dsn := "file:" + filepath.Join(t.TempDir(), "test.db") +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	// 用生产 DSN 组装口径（db.SQLiteDSN），避免测试与生产的 sqlite 参数漂移。
+	dsn := db.SQLiteDSN(filepath.Join(t.TempDir(), "test.db"))
 	g, err := sqlitedrv.Open(dsn)
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -137,3 +139,52 @@ func TestSessionLifecycle(t *testing.T) {
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }
+
+// TestConcurrentAppendMessages：同会话并发追加消息必须全部成功且 seq 唯一。
+// WAL 下"先读 MAX(seq) 再写"的事务在 deferred 模式下升级写锁会返回
+// SQLITE_BUSY_SNAPSHOT（busy_timeout 对它无效），必须由 immediate 事务兜住。
+func TestConcurrentAppendMessages(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	if err := store.CreateSession(ctx, &Session{SessionID: "sess-c", UserID: "u"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	const workers, rounds = 8, 5
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*rounds)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for r := 0; r < rounds; r++ {
+				_, err := store.AppendMessages(ctx, "sess-c", []*Message{{
+					Role: "user", Content: fmt.Sprintf("w%d-r%d", w, r),
+					MessageID: fmt.Sprintf("m-%d-%d", w, r),
+				}})
+				if err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent append failed: %v", err)
+	}
+	msgs, err := store.ListMessages(ctx, "sess-c")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(msgs) != workers*rounds {
+		t.Fatalf("message count mismatch: %d", len(msgs))
+	}
+	seen := make(map[int]bool, len(msgs))
+	for _, m := range msgs {
+		if seen[m.Seq] {
+			t.Fatalf("duplicated seq %d", m.Seq)
+		}
+		seen[m.Seq] = true
+	}
+}

@@ -22,7 +22,7 @@ const (
 	EventStalled     = "stalled"
 	// EventTokenUsage token 用量增量（前端只做展示，不参与对话状态机）。
 	EventTokenUsage = "token_usage"
-	EventSteered     = "steered"
+	EventSteered    = "steered"
 )
 
 // Event 单个 SSE 事件的 data 载荷。

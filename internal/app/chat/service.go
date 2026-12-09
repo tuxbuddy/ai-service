@@ -246,7 +246,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	async.GoSafe(func() {
 		// 活跃轮注销挂在 runLoop 结束（不能挂 Stream——Stream 启动完
 		// goroutine 即返回，挂这儿注册表瞬间就空了，steer 永远 404）。
-		defer s.turns.remove(sess.SessionID)
+		defer s.turns.removeTurn(sess.SessionID, turn)
 		defer llmCancel()
 		defer close(ch)
 		s.runLoop(llmCtx, out, req, uctx, sess, userInput, started, turn)

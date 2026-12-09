@@ -68,6 +68,17 @@ func (r *turnRegistry) remove(sessionID string) {
 	delete(r.turns, sessionID)
 }
 
+// removeTurn 仅在该会话当前登记的仍是这一轮时才注销。同会话并发两轮时，
+// 先完成的一轮若按 sessionID 无条件删除，会把后一轮的在途登记一并摘掉，
+// 导致 steer / cancel 对在途轮失灵。
+func (r *turnRegistry) removeTurn(sessionID string, t *activeTurn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.turns[sessionID]; ok && cur == t {
+		delete(r.turns, sessionID)
+	}
+}
+
 func (r *turnRegistry) get(sessionID string) (*activeTurn, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
