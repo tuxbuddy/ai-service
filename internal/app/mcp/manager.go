@@ -3,11 +3,12 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/fanout"
 )
 
 // Manager manages multiple MCP server connections
@@ -196,62 +197,14 @@ func (m *Manager) ListServers() []string {
 
 // GetAllTools returns all tools from all connected servers
 func (m *Manager) GetAllTools(ctx context.Context) (map[string][]Tool, error) {
-	m.mu.RLock()
-	clients := make(map[string]*Client, len(m.clients))
-	for name, client := range m.clients {
-		// Skip disconnected clients
-		if client.IsDisconnected() {
-			continue
-		}
-		clients[name] = client
-	}
-	m.mu.RUnlock()
-
-	result := make(map[string][]Tool)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var errs []error
-
-	for name, client := range clients {
-		wg.Add(1)
-		serverName, c := name, client
-		async.GoSafe(func() {
-			defer wg.Done()
-
-			toolsResult, err := c.ListTools(ctx)
+	return fanoutList(ctx, m.connectedClients(), "tools",
+		func(ctx context.Context, c *Client) ([]Tool, error) {
+			list, err := c.ListTools(ctx)
 			if err != nil {
-				mu.Lock()
-				// Simplify error message
-				if ctx.Err() == context.DeadlineExceeded {
-					errs = append(errs, fmt.Errorf("%s: timeout", serverName))
-				} else {
-					errs = append(errs, fmt.Errorf("%s: %v", serverName, err))
-				}
-				mu.Unlock()
-				return
+				return nil, err
 			}
-
-			mu.Lock()
-			result[serverName] = toolsResult.Tools
-			mu.Unlock()
+			return list.Tools, nil
 		})
-	}
-
-	wg.Wait()
-
-	if len(errs) > 0 {
-		// Simplify error messages
-		var simplifiedErrs []string
-		for _, e := range errs {
-			simplifiedErrs = append(simplifiedErrs, e.Error())
-		}
-		if len(simplifiedErrs) == 1 {
-			return result, fmt.Errorf("%s", simplifiedErrs[0])
-		}
-		return result, fmt.Errorf("%d servers failed", len(simplifiedErrs))
-	}
-
-	return result, nil
 }
 
 // CallTool calls a tool on a specific server
@@ -266,49 +219,14 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 
 // GetAllResources returns all resources from all connected servers
 func (m *Manager) GetAllResources(ctx context.Context) (map[string][]Resource, error) {
-	m.mu.RLock()
-	clients := make(map[string]*Client, len(m.clients))
-	for name, client := range m.clients {
-		// Skip disconnected clients
-		if client.IsDisconnected() {
-			continue
-		}
-		clients[name] = client
-	}
-	m.mu.RUnlock()
-
-	result := make(map[string][]Resource)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var errs []error
-
-	for name, client := range clients {
-		wg.Add(1)
-		serverName, c := name, client
-		async.GoSafe(func() {
-			defer wg.Done()
-
-			resourcesResult, err := c.ListResources(ctx)
+	return fanoutList(ctx, m.connectedClients(), "resources",
+		func(ctx context.Context, c *Client) ([]Resource, error) {
+			list, err := c.ListResources(ctx)
 			if err != nil {
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("failed to list resources from %s: %w", serverName, err))
-				mu.Unlock()
-				return
+				return nil, err
 			}
-
-			mu.Lock()
-			result[serverName] = resourcesResult.Resources
-			mu.Unlock()
+			return list.Resources, nil
 		})
-	}
-
-	wg.Wait()
-
-	if len(errs) > 0 {
-		return result, fmt.Errorf("errors listing resources: %v", errs)
-	}
-
-	return result, nil
 }
 
 // ReadResource reads a resource from a specific server
@@ -323,49 +241,60 @@ func (m *Manager) ReadResource(ctx context.Context, serverName, uri string) (*Re
 
 // GetAllPrompts returns all prompts from all connected servers
 func (m *Manager) GetAllPrompts(ctx context.Context) (map[string][]Prompt, error) {
+	return fanoutList(ctx, m.connectedClients(), "prompts",
+		func(ctx context.Context, c *Client) ([]Prompt, error) {
+			list, err := c.ListPrompts(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return list.Prompts, nil
+		})
+}
+
+// connectedClients 快照当前已连接的客户端（并发安全；断连服务端不参与扇出）。
+func (m *Manager) connectedClients() map[string]*Client {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	clients := make(map[string]*Client, len(m.clients))
 	for name, client := range m.clients {
-		// Skip disconnected clients
-		if client.IsDisconnected() {
-			continue
+		if !client.IsDisconnected() {
+			clients[name] = client
 		}
-		clients[name] = client
 	}
-	m.mu.RUnlock()
+	return clients
+}
 
-	result := make(map[string][]Prompt)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var errs []error
+// fanoutList 限并发扇出对每个已连服务端调 fetch，聚合 server→清单。
+// 部分失败不丢弃整体：返回已成功结果 + 汇总错误（含各服务端原因）；
+// fetch 的 panic 由 fanout 收编为逐项错误，不再可能打崩进程。
+func fanoutList[T any](ctx context.Context, clients map[string]*Client, kind string,
+	fetch func(context.Context, *Client) ([]T, error),
+) (map[string][]T, error) {
+	names := make([]string, 0, len(clients))
+	for name := range clients {
+		names = append(names, name)
+	}
+	sort.Strings(names) // 结果与错误顺序确定
 
-	for name, client := range clients {
-		wg.Add(1)
-		serverName, c := name, client
-		async.GoSafe(func() {
-			defer wg.Done()
-
-			promptsResult, err := c.ListPrompts(ctx)
+	results, mapErr := fanout.Map(ctx, names, len(names),
+		func(ctx context.Context, name string) ([]T, error) {
+			list, err := fetch(ctx, clients[name])
 			if err != nil {
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("failed to list prompts from %s: %w", serverName, err))
-				mu.Unlock()
-				return
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
-
-			mu.Lock()
-			result[serverName] = promptsResult.Prompts
-			mu.Unlock()
+			return list, nil
 		})
+
+	out := make(map[string][]T, len(names))
+	for i, name := range names {
+		if results[i] != nil {
+			out[name] = results[i]
+		}
 	}
-
-	wg.Wait()
-
-	if len(errs) > 0 {
-		return result, fmt.Errorf("errors listing prompts: %v", errs)
+	if mapErr != nil {
+		return out, fmt.Errorf("listing %s: %w", kind, mapErr)
 	}
-
-	return result, nil
+	return out, nil
 }
 
 // GetPrompt gets a prompt from a specific server

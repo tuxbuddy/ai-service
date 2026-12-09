@@ -164,112 +164,36 @@ func numField(m map[string]any, keys ...string) uint64 {
 
 // ---------- 工具 ----------
 
-// OCMListInstanceIPsTool 实例 IP 列表。
-type OCMListInstanceIPsTool struct{ Client *ManagerClient }
-
-func (t *OCMListInstanceIPsTool) Name() string { return "ocm_list_instance_ips" }
-func (t *OCMListInstanceIPsTool) Description() string {
-	return "查询管控面上某实例的全部 IP（内网/外网/额外映射）。"
+// agentPathTool 表驱动的实例查询工具：按 agent_id/ip 解析实例后 GET
+// 一个固定子路径。ips/describe/packages/inventory 四个工具除名称、描述、
+// 路径后缀外完全同构——新增同类工具只需往 registerManagerTools 的表里加一行。
+type agentPathTool struct {
+	client *ManagerClient
+	name   string
+	desc   string
+	suffix string // 追加在 /api/v1/agents/{id} 之后的子路径（空 = 详情本身）
 }
-func (t *OCMListInstanceIPsTool) Parameters() json.RawMessage {
+
+func (t *agentPathTool) Name() string        { return t.name }
+func (t *agentPathTool) Description() string { return t.desc }
+func (t *agentPathTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
 	})
 }
 
-func (t *OCMListInstanceIPsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+func (t *agentPathTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
 	var in struct {
 		AgentID string `json:"agent_id"`
 		IP      string `json:"ip"`
 	}
 	_ = json.Unmarshal(args, &in)
-	id, err := t.Client.resolveAgentID(ctx, tctx, in.AgentID, in.IP)
+	id, err := t.client.resolveAgentID(ctx, tctx, in.AgentID, in.IP)
 	if err != nil {
 		return nil, err
 	}
-	return t.Client.get(ctx, "/api/v1/agents/"+id+"/ips", tctx)
-}
-
-// OCMDescribeInstanceTool 实例详情。
-type OCMDescribeInstanceTool struct{ Client *ManagerClient }
-
-func (t *OCMDescribeInstanceTool) Name() string { return "ocm_describe_instance" }
-func (t *OCMDescribeInstanceTool) Description() string {
-	return "查询实例详情（主机名/系统/内核/资产信息）。"
-}
-func (t *OCMDescribeInstanceTool) Parameters() json.RawMessage {
-	return SchemaObject(nil, map[string]any{
-		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
-		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
-	})
-}
-
-func (t *OCMDescribeInstanceTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
-	var in struct {
-		AgentID string `json:"agent_id"`
-		IP      string `json:"ip"`
-	}
-	_ = json.Unmarshal(args, &in)
-	id, err := t.Client.resolveAgentID(ctx, tctx, in.AgentID, in.IP)
-	if err != nil {
-		return nil, err
-	}
-	return t.Client.get(ctx, "/api/v1/agents/"+id, tctx)
-}
-
-// OCMListInstancePackagesTool 软件清单。
-type OCMListInstancePackagesTool struct{ Client *ManagerClient }
-
-func (t *OCMListInstancePackagesTool) Name() string { return "ocm_list_instance_packages" }
-func (t *OCMListInstancePackagesTool) Description() string {
-	return "查询实例的软件包清单（来自 agent 上报的 inventory）。"
-}
-func (t *OCMListInstancePackagesTool) Parameters() json.RawMessage {
-	return SchemaObject(nil, map[string]any{
-		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
-		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
-	})
-}
-
-func (t *OCMListInstancePackagesTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
-	var in struct {
-		AgentID string `json:"agent_id"`
-		IP      string `json:"ip"`
-	}
-	_ = json.Unmarshal(args, &in)
-	id, err := t.Client.resolveAgentID(ctx, tctx, in.AgentID, in.IP)
-	if err != nil {
-		return nil, err
-	}
-	return t.Client.get(ctx, "/api/v1/agents/"+id+"/packages", tctx)
-}
-
-// OCMListInstanceSystemArgsTool 内核参数清单。
-type OCMListInstanceSystemArgsTool struct{ Client *ManagerClient }
-
-func (t *OCMListInstanceSystemArgsTool) Name() string { return "ocm_list_instance_system_args" }
-func (t *OCMListInstanceSystemArgsTool) Description() string {
-	return "查询实例的系统参数（sysctl/system args，来自 inventory）。"
-}
-func (t *OCMListInstanceSystemArgsTool) Parameters() json.RawMessage {
-	return SchemaObject(nil, map[string]any{
-		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
-		"ip":       map[string]any{"type": "string", "description": "或按 IP 解析实例"},
-	})
-}
-
-func (t *OCMListInstanceSystemArgsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
-	var in struct {
-		AgentID string `json:"agent_id"`
-		IP      string `json:"ip"`
-	}
-	_ = json.Unmarshal(args, &in)
-	id, err := t.Client.resolveAgentID(ctx, tctx, in.AgentID, in.IP)
-	if err != nil {
-		return nil, err
-	}
-	return t.Client.get(ctx, "/api/v1/agents/"+id+"/inventory", tctx)
+	return t.client.get(ctx, "/api/v1/agents/"+id+t.suffix, tctx)
 }
 
 // OCMListInstancePatchesTool 补丁清单（管控面暂未提供 REST 时返回说明）。
@@ -414,10 +338,16 @@ func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	if client == nil {
 		return false
 	}
-	r.Register(&OCMListInstanceIPsTool{Client: client})
-	r.Register(&OCMDescribeInstanceTool{Client: client})
-	r.Register(&OCMListInstancePackagesTool{Client: client})
-	r.Register(&OCMListInstanceSystemArgsTool{Client: client})
+	for _, spec := range []agentPathTool{
+		{name: "ocm_list_instance_ips", desc: "查询管控面上某实例的全部 IP（内网/外网/额外映射）。", suffix: "/ips"},
+		{name: "ocm_describe_instance", desc: "查询实例详情（主机名/系统/内核/资产信息）。", suffix: ""},
+		{name: "ocm_list_instance_packages", desc: "查询实例的软件包清单（来自 agent 上报的 inventory）。", suffix: "/packages"},
+		{name: "ocm_list_instance_system_args", desc: "查询实例的系统参数（sysctl/system args，来自 inventory）。", suffix: "/inventory"},
+	} {
+		spec := spec
+		spec.client = client
+		r.Register(&spec)
+	}
 	r.Register(&OCMListInstancePatchesTool{Client: client})
 	r.Register(&OCMListMetricsMetaTool{Client: client})
 	r.Register(&OCMListProjectsTool{Client: client})
