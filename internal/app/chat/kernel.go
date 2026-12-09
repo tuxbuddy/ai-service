@@ -70,12 +70,14 @@ func (r *turnRegistry) remove(sessionID string) {
 
 // removeTurn 仅在该会话当前登记的仍是这一轮时才注销。同会话并发两轮时，
 // 先完成的一轮若按 sessionID 无条件删除，会把后一轮的在途登记一并摘掉，
-// 导致 steer / cancel 对在途轮失灵。
+// 导致 steer / cancel 对在途轮失灵。轮终止即清该会话的 steer 残留——
+// 没有在途轮就没有「下一轮消费」，留着只会跨轮泄漏。
 func (r *turnRegistry) removeTurn(sessionID string, t *activeTurn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.turns[sessionID]; ok && cur == t {
 		delete(r.turns, sessionID)
+		delete(r.steers, sessionID)
 	}
 }
 
@@ -139,6 +141,14 @@ func (r *turnRegistry) takeSteerInput(sessionID string) (string, bool) {
 	return input, ok
 }
 
+// setSteer 入队接管新输入（与 takeSteerInput/removeTurn 同锁互斥——
+// Steer 来自 HTTP handler goroutine，与 runLoop 的消费方并发）。
+func (r *turnRegistry) setSteer(sessionID, input string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.steers[sessionID] = input
+}
+
 // Turns 注册表自身即 drain.Turns。
 func (r *turnRegistry) Turns() drain.Turns { return r }
 
@@ -181,7 +191,7 @@ func (s *Service) Steer(ctx context.Context, sessionID, input string) (bool, err
 	if !ok {
 		return false, nil
 	}
-	s.turns.steers[sessionID] = input
+	s.turns.setSteer(sessionID, input)
 	if t.steerFn != nil {
 		t.steerFn()
 	}

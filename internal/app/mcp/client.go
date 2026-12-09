@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // Client represents an MCP protocol client
@@ -58,7 +60,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	// Start receiving messages in background
-	go c.receiveLoop()
+	async.GoSafe(c.receiveLoop)
 
 	return nil
 }
@@ -281,7 +283,9 @@ func (c *Client) handleMessage(message []byte) {
 		c.notificationMu.RUnlock()
 
 		if ok {
-			go handler(notif.Params)
+			async.GoSafe(func() {
+				handler(notif.Params)
+			})
 		}
 		return
 	}

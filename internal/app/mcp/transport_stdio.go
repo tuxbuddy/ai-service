@@ -138,10 +138,10 @@ func (t *StdioTransport) Connect(ctx context.Context) error {
 	t.connected = true
 
 	// Start goroutine to log stderr
-	go t.logStderr()
+	async.GoSafe(t.logStderr)
 
 	// Monitor process exit in background
-	go t.monitorProcess()
+	async.GoSafe(t.monitorProcess)
 
 	return nil
 }

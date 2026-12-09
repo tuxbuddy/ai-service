@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oekit/concurrency/async"
 )
 
 // SessionStatus 综合诊断会话状态。
@@ -60,7 +62,7 @@ func NewSessionStore() *SessionStore {
 		cleanupStop: make(chan struct{}),
 	}
 	// 启动后台清理 goroutine，定期淘汰过期会话，防止 sessions map 无限增长（见 issue IK18NV）。
-	go st.cleanupLoop()
+	async.GoSafe(st.cleanupLoop)
 	return st
 }
 
