@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/pkg/sqlitedsn"
 
 	_ "modernc.org/sqlite"
 )
@@ -23,11 +24,13 @@ type TaskStore struct {
 func (s *TaskStore) DB() *sql.DB { return s.db }
 
 func Open(path string) (*TaskStore, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	// DSN 与池上限走单源（WAL + busy_timeout + immediate 事务锁 + 池 8）——
+	// 此前缺 immediate 且池 1 全串行化，并发写下仍可能复现 BUSY/SNAPSHOT。
+	db, err := sql.Open("sqlite", sqlitedsn.DSN(path))
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(sqlitedsn.MaxOpenConns)
 	s := &TaskStore{db: db}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()

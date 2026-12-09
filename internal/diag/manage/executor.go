@@ -200,31 +200,15 @@ func (e *Executor) ensureArtifact(ctx context.Context) (*ArtifactRef, error) {
 	return e.artifact, nil
 }
 
-// waitTerminal 轮询 get 直至任务终态或 ctx 超时。
+// waitTerminal 轮询 get 直至任务终态或 ctx 超时（轮询体单源 executor.PollUntil）。
 func (e *Executor) waitTerminal(ctx context.Context, taskID uint64) (*TaskView, error) {
-	// 首次稍候再查，给任务扇出留时间（与轮询间隔一致，便于测试时整体加速）。
-	timer := time.NewTimer(e.pollInterval)
-	defer timer.Stop()
-	var last *TaskView
-	for {
-		select {
-		case <-ctx.Done():
-			if last == nil {
-				last = &TaskView{ID: taskID}
-			}
-			return last, ctx.Err()
-		case <-timer.C:
-		}
-		agg, err := e.client.GetTask(ctx, taskID)
-		if err != nil {
-			return last, err
-		}
-		last = agg
-		if isTerminalTaskStatus(agg.Status) {
-			return agg, nil
-		}
-		timer.Reset(e.pollInterval)
+	agg, err := executor.PollUntil(ctx, e.pollInterval,
+		func(ctx context.Context) (*TaskView, error) { return e.client.GetTask(ctx, taskID) },
+		func(v *TaskView) bool { return isTerminalTaskStatus(v.Status) })
+	if agg == nil {
+		agg = &TaskView{ID: taskID}
 	}
+	return agg, err
 }
 
 // tryPartial 在 ctx 已超时时用短超时尝试拉取逐机结果，失败返回 nil。

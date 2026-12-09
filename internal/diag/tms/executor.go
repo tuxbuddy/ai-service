@@ -210,28 +210,11 @@ func (e *Executor) preconfiguredMD5() string {
 	return e.cfgArtifactMD5
 }
 
-// waitTerminal 轮询 query 直至终态或 ctx 超时。
+// waitTerminal 轮询 query 直至终态或 ctx 超时（轮询体单源 executor.PollUntil）。
 func (e *Executor) waitTerminal(ctx context.Context, taskID uint64) (taskAggregate, error) {
-	// 首次稍候再查，给 dispatch 留时间（与轮询间隔一致，便于测试时整体加速）。
-	timer := time.NewTimer(e.pollInterval)
-	defer timer.Stop()
-	var last taskAggregate
-	for {
-		select {
-		case <-ctx.Done():
-			return last, ctx.Err()
-		case <-timer.C:
-		}
-		agg, err := e.client.Query(ctx, taskID)
-		if err != nil {
-			return last, err
-		}
-		last = agg
-		if isTerminalDeployStatus(agg.DeployStatus) {
-			return agg, nil
-		}
-		timer.Reset(e.pollInterval)
-	}
+	return executor.PollUntil(ctx, e.pollInterval,
+		func(ctx context.Context) (taskAggregate, error) { return e.client.Query(ctx, taskID) },
+		func(agg taskAggregate) bool { return isTerminalDeployStatus(agg.DeployStatus) })
 }
 
 // tryPartialDetail 在 ctx 已超时时用短超时尝试拉取逐机明细，失败返回 nil。

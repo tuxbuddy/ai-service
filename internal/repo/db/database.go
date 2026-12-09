@@ -12,39 +12,22 @@ import (
 	"github.com/oekit/gormx/sqlitedrv"
 	"github.com/oekit/logx"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/pkg/sqlitedsn"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 var DB *gorm.DB
 
-// sqliteMaxOpenConns 是 sqlite 连接池上限。WAL 模式下读写可并发（写仍单写者，
-// 由 busy_timeout 排队），池给到 8 足够单机服务使用；此前固定 1 会把
-// 所有请求串行化，是默认部署下的最大延迟放大器。
-const sqliteMaxOpenConns = 8
+// sqliteMaxOpenConns 是 sqlite 连接池上限（口径单源 internal/pkg/sqlitedsn，
+// 与 diag 子服务的 TaskStore 同参——SQLITE_BUSY 修复曾只落主库造成漂移）。
+const sqliteMaxOpenConns = sqlitedsn.MaxOpenConns
 
-// sqliteDSN 为裸路径 DSN 补上 file: 前缀与性能/稳健性 pragma：
-//   - journal_mode(WAL)：默认 rollback journal 下读写互斥，WAL 允许读写并发；
-//   - busy_timeout(5000)：默认遇到锁立即报 SQLITE_BUSY，外部工具会随机失败；
-//   - synchronous(NORMAL)：WAL 下的推荐档位，兼顾持久性与写入吞吐；
-//   - _txlock=immediate：事务开启即取写锁。
-//
-// _txlock=immediate 是并发写的关键：事务若"先 SELECT 后 INSERT"，deferred 事务
-// 会先拿读快照再升级写锁，别处一旦已提交，升级即返回 SQLITE_BUSY_SNAPSHOT——
-// busy_timeout 对该错误无效（不能靠等待解决），表现为瞬时 "database is locked"，
-// 同会话并发两轮必然有一轮失败。改用 immediate 后写锁在事务开头排队获取，
-// 并发写互相等待而不是打死。
-//
-// 已含 query 参数或 file: 前缀的 DSN 视为调用方显式配置，原样透传。
+// sqliteDSN 委托单源组装（WAL + busy_timeout + synchronous(NORMAL) +
+// _txlock=immediate；immediate 是并发写的关键——deferred 事务升级写锁会
+// 撞 SQLITE_BUSY_SNAPSHOT，busy_timeout 救不了）。
 func sqliteDSN(path string) string {
-	if path == "" || strings.HasPrefix(path, "file:") || strings.Contains(path, "?") {
-		return path
-	}
-	return "file:" + path +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)" +
-		"&_txlock=immediate"
+	return sqlitedsn.DSN(path)
 }
 
 // SQLiteDSN 暴露生产 sqlite DSN 的组装口径，供跨包回归测试复用，

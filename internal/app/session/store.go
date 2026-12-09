@@ -48,13 +48,6 @@ type Message struct {
 	Seq            int             `json:"seq"`
 }
 
-// InvolvedAgent 领域视图。
-type InvolvedAgent struct {
-	Name            string `json:"name"`
-	Endpoint        string `json:"endpoint,omitempty"`
-	AgentExternalID string `json:"agent_external_id,omitempty"`
-}
-
 // Store 会话仓储。
 type Store struct {
 	db *gorm.DB

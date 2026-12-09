@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
 	"strings"
 	"time"
+
+	"github.com/oekit/concurrency/retry"
 )
 
 // RunSession 多轮：LLM 产出 JSON（tool_calls / final_report），执行工具后把结果写回对话，直到 final_report 非空或达 max_rounds。
@@ -31,32 +32,29 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 		{Role: "user", Content: fmt.Sprintf("目标机 IP: %s\n用户问题:\n%s", strings.TrimSpace(ip), strings.TrimSpace(userQuestion))},
 	}
 
-	// llmCall 对 LLM Completions 做指数退避重试；全部失败时返回降级文案。
+	// llmCall 对 LLM Completions 做指数退避重试（concurrency/retry 单源：
+	// 退避曲线/ctx 取消/次数上限都在包内）；每档失败保留用户可见 trace。
 	llmCall := func(msgs []ChatMessage) (string, error) {
-		var lastErr error
-		for attempt := 0; attempt <= cfg.LLM.RetryTimes; attempt++ {
+		content, err := retry.DoValue(ctx, retry.Config{
+			Attempts:    cfg.LLM.RetryTimes + 1,
+			Delay:       retryDelay,
+			Exponential: true,
+		}, func(attempt int) (string, error) {
 			content, callErr := llm.Completions(ctx, msgs)
-			if callErr == nil {
-				return content, nil
+			if callErr != nil {
+				log.Printf("WARN: llm call failed (attempt %d/%d): %v",
+					attempt+1, cfg.LLM.RetryTimes+1, callErr)
+				if onTrace != nil {
+					onTrace(fmt.Sprintf("⚠ LLM 调用失败（第 %d/%d 次），将重试: %v\n",
+						attempt+1, cfg.LLM.RetryTimes+1, callErr))
+				}
 			}
-			lastErr = callErr
-			if attempt >= cfg.LLM.RetryTimes {
-				break
-			}
-			backoff := time.Duration(math.Pow(2, float64(attempt))) * retryDelay
-			log.Printf("WARN: llm call failed (attempt %d/%d), retrying in %v: %v",
-				attempt+1, cfg.LLM.RetryTimes+1, backoff, callErr)
-			if onTrace != nil {
-				onTrace(fmt.Sprintf("⚠ LLM 调用失败，%v 后重试（第 %d/%d 次）: %v\n",
-					backoff, attempt+1, cfg.LLM.RetryTimes+1, callErr))
-			}
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(backoff):
-			}
+			return content, callErr
+		})
+		if err != nil {
+			log.Printf("WARN: llm call failed after %d attempts: %v", cfg.LLM.RetryTimes+1, err)
 		}
-		return "", lastErr
+		return content, err
 	}
 
 	for round := 1; round <= cfg.Agent.MaxRounds; round++ {

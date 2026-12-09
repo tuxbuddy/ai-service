@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +12,18 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 )
+
+// isTerminalTaskStatus diaglite 任务终态判定（与 manage 执行器同词表）。
+func isTerminalTaskStatus(s string) bool {
+	switch s {
+	case "success", "failed", "timeout", "dispatch_error":
+		return true
+	}
+	return false
+}
 
 // TaskView 对齐 diaglite GET /v1/tasks/{id} 返回的 JSON（字段子集即可）。
 type TaskView struct {
@@ -151,38 +163,31 @@ func (c *DiagliteClient) GetTask(ctx context.Context, id string) (*TaskView, err
 // finalQueryTimeout 是 WaitTask 超时后补查最终状态的短超时。
 const finalQueryTimeout = 3 * time.Second
 
-// WaitTask 轮询直到终态或 ctx / 超时。
+// WaitTask 轮询直到终态或 ctx / 超时（轮询体单源 executor.PollUntil）。
+// 超时判定沿用自有墙钟 deadline：timeout=0 时即便调用方 ctx 已取消，
+// 超时补查分支仍要发出（不因 ctx 形态漏掉 last_status）。
 func (c *DiagliteClient) WaitTask(ctx context.Context, id string, poll time.Duration, timeout time.Duration) (*TaskView, error) {
 	deadline := time.Now().Add(timeout)
-	for {
-		if time.Now().After(deadline) {
-			// 超时后仅用短超时补查一次最终状态，避免脱离调用方超时语义而长时间阻塞。
-			lastCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalQueryTimeout)
-			t, _ := c.GetTask(lastCtx, id)
-			cancel()
-			if t != nil {
-				return t, fmt.Errorf("等待任务超时: id=%s last_status=%s", id, t.Status)
-			}
-			return nil, fmt.Errorf("等待任务超时: id=%s", id)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	t, err := executor.PollUntil(ctx, poll,
+		func(ctx context.Context) (*TaskView, error) { return c.GetTask(ctx, id) },
+		func(v *TaskView) bool { return isTerminalTaskStatus(v.Status) })
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
+		time.Now().After(deadline) {
+		// 超时后仅用短超时补查一次最终状态，避免脱离调用方超时语义而长时间阻塞。
+		lastCtx, lastCancel := context.WithTimeout(context.WithoutCancel(ctx), finalQueryTimeout)
+		fresh, _ := c.GetTask(lastCtx, id)
+		lastCancel()
+		if fresh != nil {
+			return fresh, fmt.Errorf("等待任务超时: id=%s last_status=%s", id, fresh.Status)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-		t, err := c.GetTask(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		switch t.Status {
-		case "success", "failed", "timeout", "dispatch_error":
-			return t, nil
-		case "pending", "running":
-			time.Sleep(poll)
-		default:
-			time.Sleep(poll)
-		}
+		return nil, fmt.Errorf("等待任务超时: id=%s", id)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 // RAGSearch 调用 diaglite /v1/rag/search。

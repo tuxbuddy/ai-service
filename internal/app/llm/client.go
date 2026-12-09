@@ -146,9 +146,6 @@ func NewClient(baseURL, apiKey, model string, opts ...Option) *Client {
 	return c
 }
 
-// Model 返回模型名。
-func (c *Client) Model() string { return c.model }
-
 // chatPayload 组装 /chat/completions body。
 func (c *Client) chatPayload(req *ChatRequest, stream bool) ([]byte, error) {
 	body := map[string]any{
