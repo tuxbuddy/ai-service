@@ -8,6 +8,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 
+	"github.com/oagentkit/guardx/invoke"
 	"github.com/oekit/logx"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
@@ -88,4 +89,31 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 		logger.Info("confirm probe tool registered", "env", tools.ConfirmProbeEnv)
 	}
 	return reg, always, mcpEnabled
+}
+
+// toolRecordPayload invoke.Record → agent_logs payload（结构化留痕）。
+func toolRecordPayload(rec invoke.Record) map[string]any {
+	stages := make([]map[string]any, 0, len(rec.Stages))
+	for _, st := range rec.Stages {
+		stages = append(stages, map[string]any{
+			"stage": st.Stage, "allow": st.Allow,
+			"reason": st.Reason, "duration_ms": st.Duration.Milliseconds(),
+		})
+	}
+	return map[string]any{
+		"tool":        rec.Call.Name,
+		"server":      rec.Call.Server,
+		"caller":      rec.Call.Caller,
+		"allowed":     rec.Allowed,
+		"stages":      stages,
+		"err":         errString(rec.Err),
+		"duration_ms": rec.Duration.Milliseconds(),
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

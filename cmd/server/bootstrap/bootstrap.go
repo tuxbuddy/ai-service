@@ -17,7 +17,9 @@ import (
 	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/hertz-contrib/cors"
+	"github.com/oagentkit/guardx/invoke"
 	oekibootstrap "github.com/oekit/bootstrap"
+	"github.com/oekit/concurrency/async"
 	oekithz "github.com/oekit/hertz"
 	"github.com/oekit/hertz/health"
 	"github.com/oekit/hertz/hertzotel"
@@ -143,11 +145,28 @@ func Run() error {
 		}
 
 		// --- 领域服务 ---
+		auditLog := logstore.NewStore()
 		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
+		// invoke 链统一调用留痕：每次工具调用（放行/拒绝/报错/panic）恰好
+		// 一条 Record → agent_logs（审计对称——能力更强的路径审计不打折）。
+		registry.SetRecorder(func(rec invoke.Record) {
+			async.GoSafe(func() {
+				bg := context.Background()
+				_ = auditLog.SaveRequest(bg, logstore.RequestLog{
+					SessionID:   rec.Call.Caller,
+					RequestType: "tool_invoke",
+					Type:        "record",
+					RequestTime: time.Now().UnixMilli(),
+					StartedAt:   time.Now().Add(-rec.Duration).UnixMilli(),
+					EndedAt:     time.Now().UnixMilli(),
+					Payload:     toolRecordPayload(rec),
+				})
+			})
+		})
 		// always-skills 作为 dynamic 段传给 chat（sysprompt 分块：stable=配置
 		// 身份段持续命中前缀缓存；dynamic=技能热更不击穿缓存）。
 		chatSvc, chatErr := chat.NewService(
-			session.NewStore(), logstore.NewStore(), registry, cfg, alwaysPrompt,
+			session.NewStore(), auditLog, registry, cfg, alwaysPrompt,
 		)
 		if chatErr != nil {
 			// LLM 未配置（如纯会话管理用途）：服务仍可起，对话接口返回明确错误。
