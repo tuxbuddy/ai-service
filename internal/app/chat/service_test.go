@@ -157,6 +157,14 @@ func TestChatStreamWithToolCall(t *testing.T) {
 	if toolResult["content"] == nil || !strings.Contains(toolResult["content"].(string), "hi") {
 		t.Fatalf("tool result: %+v", toolResult)
 	}
+	// 控制台契约定点：没有这三个字段，前端工具卡就退回"红叉 false"。
+	if toolResult["tool_call_id"] != "call_1" || toolResult["success"] != true || toolResult["result"] == nil {
+		t.Fatalf("tool result contract (tool_call_id/success/result): %+v", toolResult)
+	}
+	// 标题来自首问，与会话摘要解耦（摘要异步生成、可能为空）。
+	if sess, err := svc.sessions.GetSession(ctx, sessionID); err != nil || sess.Title != "测试输入" {
+		t.Fatalf("session title: %+v err=%v", sess, err)
+	}
 	if done["finish_reason"] != "stop" {
 		t.Fatalf("done: %+v", done)
 	}
@@ -334,12 +342,12 @@ func TestConfirmFlow(t *testing.T) {
 	assertUserConfirmPart(t, pending.Parts, confirmID)
 
 	// 过期 ID → ErrConfirmExpired。
-	if _, err := svc.ResolveConfirm(ctx, "cf_missing", true, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
+	if _, err := svc.ResolveConfirm(ctx, "cf_missing", ConfirmDecision{Approved: true}, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
 		t.Fatalf("missing confirm should be expired, got %v", err)
 	}
 
 	// 批准 → 工具执行并落库。
-	res, err := svc.ResolveConfirm(ctx, confirmID, true, &UserContext{UserID: "u1"})
+	res, err := svc.ResolveConfirm(ctx, confirmID, ConfirmDecision{Approved: true}, &UserContext{UserID: "u1"})
 	if err != nil || !res.Approved {
 		t.Fatalf("resolve: %+v %v", res, err)
 	}
@@ -464,7 +472,7 @@ func TestConfirmRejectSkipsExecution(t *testing.T) {
 		t.Fatal("confirm id missing")
 	}
 
-	res, err := svc.ResolveConfirm(ctx, confirmID, false, &UserContext{UserID: "u1"})
+	res, err := svc.ResolveConfirm(ctx, confirmID, ConfirmDecision{Approved: false}, &UserContext{UserID: "u1"})
 	if err != nil || res.Approved {
 		t.Fatalf("reject resolve: %+v %v", res, err)
 	}
@@ -483,7 +491,7 @@ func TestConfirmRejectSkipsExecution(t *testing.T) {
 		t.Fatalf("tool must not run on reject: %+v", rejectMsg)
 	}
 	// 拒绝后待确认项已消费，再批准必须过期。
-	if _, err := svc.ResolveConfirm(ctx, confirmID, true, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
+	if _, err := svc.ResolveConfirm(ctx, confirmID, ConfirmDecision{Approved: true}, &UserContext{UserID: "u1"}); err != ErrConfirmExpired {
 		t.Fatalf("pending should be consumed after reject, got %v", err)
 	}
 	// 拒绝同样要回写卡片状态（approved=false），否则刷新后按钮仍可点。
@@ -537,6 +545,168 @@ func TestBuildMessagesSkipsEmptyAssistant(t *testing.T) {
 		}
 		if msgs[i].Content != w.content {
 			t.Fatalf("message %d = {%s %q}, want {%s %q}", i, msgs[i].Role, msgs[i].Content, w.role, w.content)
+		}
+	}
+}
+
+// 原版 ocai-service 的确认契约：selected_values + input_text + cancelled。
+// 新控制台仍可只发 approved，两条路径必须落到同一决策上。
+func TestConfirmDecisionNormalize(t *testing.T) {
+	cases := []struct {
+		name string
+		in   ConfirmDecision
+		want bool
+	}{
+		{"仅 approved", ConfirmDecision{Approved: true}, true},
+		{"多选 allow", ConfirmDecision{Selected: []string{"allow"}}, true},
+		{"多选 deny", ConfirmDecision{Selected: []string{"deny"}}, false},
+		{"取消压过 allow", ConfirmDecision{Selected: []string{"allow"}, Cancelled: true}, false},
+		{"未给任何字段", ConfirmDecision{}, false},
+	}
+	for _, c := range cases {
+		d := c.in
+		d.Normalize()
+		if d.Approved != c.want {
+			t.Fatalf("%s: approved=%v want %v", c.name, d.Approved, c.want)
+		}
+	}
+}
+
+func TestResolveConfirmLegacyContract(t *testing.T) {
+	svc, _ := newFixture(t, []string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"dangerous","arguments":"{}"}}]}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	})
+	svc.registry.Register(&confirmTool{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, sessionID, err := svc.Stream(ctx, &ChatRequest{
+		Messages: []ClientMessage{{Role: "user", Content: "run"}},
+	}, &UserContext{UserID: "u1"})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	var confirmID string
+	for ev := range out {
+		if ev.Type == EventUserConfirm {
+			confirmID = ev.Data.(map[string]any)["confirm_id"].(string)
+		}
+	}
+	if confirmID == "" {
+		t.Fatal("confirm id missing")
+	}
+
+	// 不给 approved，只给原版三件套：selected_values + input_text。
+	res, err := svc.ResolveConfirm(ctx, confirmID, ConfirmDecision{
+		Selected: []string{"allow"},
+		Input:    "只在这台机器上执行",
+	}, &UserContext{UserID: "u1"})
+	if err != nil || !res.Approved {
+		t.Fatalf("legacy resolve: %+v %v", res, err)
+	}
+	if len(res.Selected) != 1 || res.Selected[0] != "allow" || res.Input == "" {
+		t.Fatalf("legacy fields lost in result: %+v", res)
+	}
+
+	// 卡片片段要留痕：input_text / selected_values 可在历史里回放。
+	var part map[string]any
+	for _, m := range listMessages(t, svc, sessionID) {
+		var parts []map[string]any
+		if len(m.Parts) > 0 && json.Unmarshal(m.Parts, &parts) == nil {
+			for _, p := range parts {
+				if p["type"] == "user_confirm" && p["confirm_id"] == confirmID {
+					part = p
+				}
+			}
+		}
+	}
+	if part == nil || part["input_text"] != "只在这台机器上执行" {
+		t.Fatalf("confirm part missing legacy fields: %+v", part)
+	}
+	if vals, ok := part["selected_values"].([]any); !ok || len(vals) != 1 || vals[0] != "allow" {
+		t.Fatalf("selected_values not persisted: %+v", part["selected_values"])
+	}
+}
+
+// 系统提示必须显式要求中文推理（否则会出现"答案中文、思考英文"）。
+func TestSystemPromptRequiresChineseReasoning(t *testing.T) {
+	svc, _ := newFixture(t, nil)
+	joined := ""
+	for _, m := range svc.sysBlocks {
+		joined += m.Content
+	}
+	if !strings.Contains(joined, "简体中文") {
+		t.Fatalf("system prompt missing language section: %q", joined)
+	}
+}
+
+func TestPublicErrorMessage(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"llm upstream http://x: Post \"http://x\": dial tcp 127.0.0.1:18998: connect: connection refused", "上游连接失败"},
+		{"401 Unauthorized: invalid api key", "鉴权失败"},
+		{"context deadline exceeded", "响应超时"},
+		{"429 rate limit", "过于频繁"},
+		{"maximum context length exceeded", "上下文超出"},
+		{"unexpected eof", "连接中断"},
+		{"something weird happened", "模型调用失败"},
+	}
+	for _, c := range cases {
+		got := publicErrorMessage(c.in)
+		if !strings.Contains(got, c.want) {
+			t.Fatalf("publicErrorMessage(%q) = %q, want contains %q", c.in, got, c.want)
+		}
+		if strings.Contains(got, "http") {
+			t.Fatalf("public message leaked url: %q", got)
+		}
+	}
+}
+
+func TestResolveSessionAdoptsExternalID(t *testing.T) {
+	svc, _ := newFixture(t, []string{
+		`data: {"choices":[{"delta":{"content":"ok"}}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, sid, err := svc.Stream(ctx, &ChatRequest{
+		SessionID: "12", Messages: []ClientMessage{{Role: "user", Content: "分析这个仓库"}},
+	}, &UserContext{UserID: "u1"})
+	if err != nil || sid != "12" {
+		t.Fatalf("adopt stream: sid=%q err=%v", sid, err)
+	}
+	for range out {
+	}
+	sess, err := svc.sessions.GetSession(ctx, "12")
+	if err != nil || sess.UserID != "u1" {
+		t.Fatalf("adopted session: %+v err=%v", sess, err)
+	}
+}
+
+func TestResolveSessionRejectsForeignUser(t *testing.T) {
+	svc, _ := newFixture(t, nil)
+	ctx := context.Background()
+	if err := svc.sessions.CreateSession(ctx, &session.Session{SessionID: "sess_other", UserID: "u2"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	_, _, err := svc.Stream(ctx, &ChatRequest{
+		SessionID: "sess_other", Messages: []ClientMessage{{Role: "user", Content: "hi"}},
+	}, &UserContext{UserID: "u1"})
+	if err == nil || !strings.Contains(err.Error(), "does not belong") {
+		t.Fatalf("foreign session must be rejected, got %v", err)
+	}
+}
+
+func TestAdoptableSessionID(t *testing.T) {
+	for _, ok := range []string{"12", "sess_abc-1", "A_b"} {
+		if !adoptableSessionID(ok) {
+			t.Fatalf("should adopt %q", ok)
+		}
+	}
+	for _, bad := range []string{"", "a/b", "会话", strings.Repeat("x", 65)} {
+		if adoptableSessionID(bad) {
+			t.Fatalf("should reject %q", bad)
 		}
 	}
 }

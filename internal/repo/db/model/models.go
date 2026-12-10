@@ -10,6 +10,8 @@ type V2Session struct {
 	UserID       string `gorm:"column:user_id;size:128;index:idx_v2s_user_status,priority:1"`
 	UserFullName string `gorm:"column:user_full_name;size:255"`
 	Summary      string `gorm:"column:summary;type:text"`
+	// Title 列表用短标题（首问生成，≤24 字）；Summary 只服务上下文压缩，两者不可混用。
+	Title string `gorm:"column:title;size:128"`
 	// Status 会话状态：0=active 1=closed（对齐上游 INT 语义）。
 	Status int `gorm:"column:status;default:0;index:idx_v2s_user_status,priority:2"`
 	// EnabledMCPTools 启用的 MCP 工具名列表（JSON 数组字符串）。
@@ -52,6 +54,22 @@ type V2SessionMessage struct {
 }
 
 func (V2SessionMessage) TableName() string { return "v2_session_messages" }
+
+// V2AIAttachment 聊天附件（v2_ai_attachments）：元数据与解析文本落库，
+// 原始文件落磁盘（路径在 DataDir），按用户隔离。
+type V2AIAttachment struct {
+	ID        string    `gorm:"column:id;primaryKey;size:64"`
+	UserID    string    `gorm:"column:user_id;size:128;index"`
+	Name      string    `gorm:"column:name;size:255"`
+	MIME      string    `gorm:"column:mime;size:128"`
+	Kind      string    `gorm:"column:kind;size:32"`
+	Path      string    `gorm:"column:path;size:512"`
+	Size      int64     `gorm:"column:size"`
+	Text      string    `gorm:"column:text;type:longtext"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"`
+}
+
+func (V2AIAttachment) TableName() string { return "v2_ai_attachments" }
 
 // ChatSession 旧版 v1 会话表（chat_sessions），保留最小兼容面。
 type ChatSession struct {

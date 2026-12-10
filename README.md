@@ -13,14 +13,17 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
 | 域 | 说明 |
 |---|---|
-| 会话 / 消息 | v2_sessions / v2_session_messages（seq 单调、取消标记、关键词检索），SQLite / MySQL / PostgreSQL |
+| 会话 / 消息 | v2_sessions / v2_session_messages（seq 单调、取消标记、关键词检索），SQLite / MySQL / PostgreSQL；`title` 为首问生成的短标题（列表展示），`summary` 只服务上下文压缩 |
 | 聊天 | `POST /api/v2/ai/chat` SSE 流式（thinking/text/tool_call/tool_result/user_confirm/cancel/metrics/done，data prelude 开场） |
 | LLM | OpenAI 兼容 `/chat/completions`（流式增量 + tool_calls 合并），temperature/max_tokens 可配 |
 | 工具编排 | ReAct 循环（max_tool_hops 上限、观察截断 16k）、工具确认流（user_confirm + POST /confirm，TTL 600s） |
 | 内置工具 | `update_memory` / `list_memories`（机器记忆）、`use_skill`（技能） |
 | diag 工具 | `diagnose_machine` / `get_diagnosis_session` / `list_recent_diagnosis_sessions` / `list_diagnosis_presets` / `search_diagnosis_kb`（需 DIAGAGENT_BASE_URL） |
 | manager 工具 | `ocm_list_instance_ips` / `ocm_describe_instance` / `ocm_list_instance_packages` / `ocm_list_instance_system_args` / `ocm_list_instance_patches` / `ocm_list_metrics_meta`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
-| MCP | Claude Desktop 兼容 `mcp.json`（stdio 传输），工具以 `{server}_{tool}` 注册 |
+| MCP | Claude Desktop 兼容 `mcp.json`（stdio 传输），工具以 `{server}_{tool}` 注册；`GET /tools` 输出工具目录（kind/read_only/needs_confirm） |
+| 知识库检索 | 语料目录 → 分块 → BM25（中文二元词）；`enable_retrieval` 命中时回传 `retrieval`/`citation` 事件并把检索结果注入本轮输入（不落用户消息） |
+| 附件 | `POST /api/v2/ai/attachments`（multipart，≤10MB）：文本类解析原文、图片/二进制只标记；`attachment_ids` 随对话提交，正文只进本轮 LLM 输入 |
+| 会话治理 | `POST /sessions/rename`（≤64 字）；侧栏置顶/导出 Markdown 由控制台本地实现 |
 | 技能 | `~/.ai_agent/skills/` 等目录发现（SKILL.md / frontmatter 单文件）；`type: always` 注入系统提示 |
 | 诊断网关 | `cmd/diaglite`（任务网关/内置 RAG/ansible\|manage\|tms 后端，:8787）+ `cmd/diagagent`（多轮 LLM 诊断，:8788） |
 | 鉴权 | JWT HS256/RS256（旧系统控制面 claims 兼容 login_name/full_name/user_type/id），路径白名单 |
@@ -46,6 +49,8 @@ make run              # 本地运行（默认 sqlite：data/ai-service.db，端�
 | `DIAGAGENT_BASE_URL` / `DIAGLITE_BASE_URL` | 诊断集成（启用 diag 工具组） | 空=关闭 |
 | `MANAGER_BASE_URL` / `MANAGER_TOKEN` | 管控面集成（启用 ocm_* 工具） | 空=关闭 |
 | `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
+| `AGENT_CORPUS_DIR` | 本地知识库语料目录（.md/.txt/.yaml） | `corpus`（不存在则关闭检索） |
+| `AGENT_ATTACHMENT_DIR` | 聊天附件落盘目录 | `data/attachments` |
 | `REDIS_ADDR` + `ENABLE_REDIS=true` | 可选 Redis | 关闭 |
 
 ## 布局

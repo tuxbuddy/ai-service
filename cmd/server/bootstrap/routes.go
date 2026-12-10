@@ -10,11 +10,13 @@ import (
 
 	"github.com/oagentkit/guardx/invoke"
 	"github.com/oekit/logx"
+	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
 	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/skills"
 
@@ -25,7 +27,25 @@ import (
 
 // registerRoutes 挂载业务路由。领域切片在各自落地时追加。
 func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mcpEnabled bool) {
+	// 知识库索引与附件仓储：构建失败只降级对应能力，不拖垮 AI 服务。
+	ragIdx, err := rag.NewIndex(cfg.Agent.CorpusDir)
+	if err != nil {
+		logx.Default().Warn("rag index build failed", logx.ErrKey, err)
+		ragIdx = nil
+	}
+	attStore, aerr := attachment.NewStore(cfg.Agent.AttachmentDir)
+	if aerr != nil {
+		logx.Default().Warn("attachment store init failed", logx.ErrKey, aerr)
+		attStore = nil
+	}
+	if chatSvc != nil {
+		chatSvc.SetRAG(ragIdx)
+		chatSvc.SetAttachments(attStore)
+	}
+
 	deps := &httphandler.AiDeps{
+		RAG:                ragIdx,
+		Attachments:        attStore,
 		Sessions:           session.NewStore(),
 		Prefs:              pref.NewStore(),
 		Logs:               logstore.NewStore(),

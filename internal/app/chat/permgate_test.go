@@ -131,7 +131,7 @@ func TestPermgateProjectAskBeatsSessionKey(t *testing.T) {
 	if verdict != verdictAsk || confirmID == "" {
 		t.Fatalf("project ask rule should ask, got %v id=%q", verdict, confirmID)
 	}
-	if _, err := svc.ResolveConfirm(context.Background(), confirmID, true, &UserContext{UserID: "u1"}); err != nil {
+	if _, err := svc.ResolveConfirm(context.Background(), confirmID, ConfirmDecision{Approved: true}, &UserContext{UserID: "u1"}); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 	verdict2, _, _ := svc.checkConfirm(context.Background(), tc, sess, &tools.ToolContext{})
@@ -158,7 +158,7 @@ func TestPermgateAlwaysAskSessionKey(t *testing.T) {
 	if verdict != verdictAsk || confirmID == "" {
 		t.Fatalf("AlwaysAsk tool should ask, got %v id=%q", verdict, confirmID)
 	}
-	if _, err := svc.ResolveConfirm(context.Background(), confirmID, true, &UserContext{UserID: "u1"}); err != nil {
+	if _, err := svc.ResolveConfirm(context.Background(), confirmID, ConfirmDecision{Approved: true}, &UserContext{UserID: "u1"}); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 	verdict2, _, _ := svc.checkConfirm(context.Background(), tc, sess, &tools.ToolContext{})

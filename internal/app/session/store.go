@@ -25,6 +25,7 @@ type Session struct {
 	SessionID       string    `json:"session_id"`
 	UserID          string    `json:"user_id"`
 	UserFullName    string    `json:"user_full_name"`
+	Title           string    `json:"title"`
 	Summary         string    `json:"summary"`
 	Status          int       `json:"status"`
 	EnabledMCPTools []string  `json:"enabled_mcp_tools,omitempty"`
@@ -64,6 +65,7 @@ func toModel(s *Session) *model.V2Session {
 		SessionID:       s.SessionID,
 		UserID:          s.UserID,
 		UserFullName:    s.UserFullName,
+		Title:           s.Title,
 		Summary:         s.Summary,
 		Status:          s.Status,
 		EnabledMCPTools: string(raw),
@@ -77,6 +79,7 @@ func fromModel(m *model.V2Session) *Session {
 		SessionID:       m.SessionID,
 		UserID:          m.UserID,
 		UserFullName:    m.UserFullName,
+		Title:           m.Title,
 		Summary:         m.Summary,
 		Status:          m.Status,
 		EnabledMCPTools: tools,
@@ -154,15 +157,17 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit, offset i
 	for i := range rows {
 		out = append(out, fromModel(&rows[i]))
 	}
+	// 老会话没有 title：列表是它们唯一的曝光入口，这里按首问回填一次。
+	s.backfillTitles(ctx, out)
 	return out, nil
 }
 
-// SearchSessions 关键词检索：summary 或消息 content 命中（LIKE，跨方言通用）。
+// SearchSessions 关键词检索：title / summary / 消息 content 命中（LIKE，跨方言通用）。
 func (s *Store) SearchSessions(ctx context.Context, keyword string, limit int) ([]*Session, error) {
 	like := "%" + keyword + "%"
 	var rows []model.V2Session
 	err := s.db.WithContext(ctx).
-		Where("summary LIKE ? OR session_id IN (?)", like,
+		Where("title LIKE ? OR summary LIKE ? OR session_id IN (?)", like, like,
 			s.db.Model(&model.V2SessionMessage{}).
 				Select("session_id").Where("content LIKE ?", like)).
 		Order("updated_at DESC").Limit(limit).
@@ -174,6 +179,7 @@ func (s *Store) SearchSessions(ctx context.Context, keyword string, limit int) (
 	for i := range rows {
 		out = append(out, fromModel(&rows[i]))
 	}
+	s.backfillTitles(ctx, out)
 	return out, nil
 }
 
@@ -262,6 +268,66 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, msgs []*Me
 		return nil, err
 	}
 	return out, nil
+}
+
+// UpdateTitle 写入会话短标题（只写非空值；重命名入口也走这里）。
+func (s *Store) UpdateTitle(ctx context.Context, sessionID, title string) error {
+	if title == "" {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&model.V2Session{}).
+		Where("session_id = ?", sessionID).
+		Updates(map[string]any{"title": title, "updated_at": time.Now()}).Error
+}
+
+// backfillTitles 给缺标题的会话按"最早一条 user 消息"回填标题。
+// 一次按 IN 查询取全部首问（session_id, seq 升序），只有真正缺标题时才发这条 SQL。
+func (s *Store) backfillTitles(ctx context.Context, list []*Session) {
+	ids := make([]string, 0, len(list))
+	for _, it := range list {
+		if it != nil && it.Title == "" {
+			ids = append(ids, it.SessionID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var rows []model.V2SessionMessage
+	if err := s.db.WithContext(ctx).
+		Where("session_id IN ? AND role = ?", ids, "user").
+		Order("session_id ASC, seq ASC").
+		Find(&rows).Error; err != nil {
+		return
+	}
+	titles := make(map[string]string, len(ids))
+	for i := range rows {
+		if _, ok := titles[rows[i].Session]; ok {
+			continue
+		}
+		if t := TitleFromUserText(rows[i].Content); t != "" {
+			titles[rows[i].Session] = t
+		}
+	}
+	if len(titles) == 0 {
+		return
+	}
+	for _, id := range ids {
+		t, ok := titles[id]
+		if !ok {
+			continue
+		}
+		// 并发下可能已被别的请求写入：只在仍为空时落库，避免覆盖。
+		if err := s.db.WithContext(ctx).Model(&model.V2Session{}).
+			Where("session_id = ? AND (title IS NULL OR title = '')", id).
+			Update("title", t).Error; err != nil {
+			continue
+		}
+		for _, it := range list {
+			if it != nil && it.SessionID == id && it.Title == "" {
+				it.Title = t
+			}
+		}
+	}
 }
 
 // UpdateSummary 更新会话摘要。

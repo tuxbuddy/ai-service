@@ -109,6 +109,9 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 				"title":   "需要确认后执行",
 				"message": ConfirmPrompt(tc.Function.Name, tc.Function.Arguments),
 				"options": ConfirmOptions(),
+				// 影响范围：确认卡在"允许执行"前必须显示落到哪台机器/哪个项目。
+				"scope":        confirmScope(tc, tctx),
+				"multi_select": false,
 				// 许可判定留痕（RuleID 结构化审计：哪条规则/哪一段问的）。
 				"rule_id": dec.RuleID,
 				"reason":  dec.Reason,
@@ -123,11 +126,8 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 				denyMsg += "（" + dec.RuleID + "）"
 			}
 			denyMsg += ": " + dec.Reason + "]"
-			emit(out, Event{Type: EventToolResult, Data: map[string]any{
-				"id": tc.ID, "name": tc.Function.Name,
-				"content": denyMsg, "denied": true,
-				"rule_id": dec.RuleID, "reason": dec.Reason,
-			}})
+			emit(out, Event{Type: EventToolResult, Data: DeniedToolResultData(
+				tc.ID, tc.Function.Name, denyMsg, dec.RuleID, dec.Reason)})
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 				MessageID: "msg_" + uuid.NewString(), Role: "tool",
 				Content: denyMsg,
@@ -146,12 +146,7 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 		result, execErr, failPolicy, modelHint, duration := s.executeTool(ctx, tc.Function.Name,
 			json.RawMessage(tc.Function.Arguments), tctx)
 		anyFailed = anyFailed || execErr != nil
-		toolResultData := map[string]any{
-			"id": tc.ID, "name": tc.Function.Name,
-			"content":     result,
-			"error":       execErr != nil,
-			"duration_ms": duration.Milliseconds(),
-		}
+		toolResultData := ToolResultData(tc.ID, tc.Function.Name, result, execErr, duration.Milliseconds())
 		if failPolicy != nil {
 			toolResultData["failure"] = *failPolicy
 		}

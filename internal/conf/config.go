@@ -205,6 +205,10 @@ type AgentBehaviorConfig struct {
 	SessionDeadlineSec int
 	// DrainBudgetSec 停机排水预算（goagent-kernel/drain；默认 10s）。
 	DrainBudgetSec int
+	// CorpusDir 本地知识库语料目录（.md/.txt/.yaml）；缺省 corpus，不存在则关闭检索。
+	CorpusDir string
+	// AttachmentDir 聊天附件落盘目录；缺省 data/attachments。
+	AttachmentDir string
 }
 
 type TracingConfig struct {
@@ -356,6 +360,8 @@ func Load() (*Config, error) {
 			ContextBudgetTokens:  config.GetIntWithDefault("CONTEXT_BUDGET_TOKENS", 0),
 			SessionDeadlineSec:   config.GetIntWithDefault("SESSION_DEADLINE_SEC", 1800),
 			DrainBudgetSec:       config.GetIntWithDefault("DRAIN_BUDGET_SEC", 10),
+			CorpusDir:            config.GetStringWithDefault("AGENT_CORPUS_DIR", "corpus"),
+			AttachmentDir:        config.GetStringWithDefault("AGENT_ATTACHMENT_DIR", "data/attachments"),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{

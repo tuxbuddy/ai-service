@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,8 +19,10 @@ import (
 	"github.com/oagentkit/guardx/toolfail"
 	"github.com/oagentkit/textx/compact"
 	"github.com/oekit/logx"
+	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
+	"github.com/tuxbuddy/ai-service/internal/app/rag"
 
 	"github.com/oagentkit/guardx/injectband"
 	"github.com/oagentkit/promptx/sysprompt"
@@ -51,8 +54,10 @@ type PendingConfirm struct {
 
 // ConfirmResult /confirm 的处理结果。
 type ConfirmResult struct {
-	SessionID string `json:"session_id"`
-	Approved  bool   `json:"approved"`
+	SessionID string   `json:"session_id"`
+	Approved  bool     `json:"approved"`
+	Selected  []string `json:"selected_values,omitempty"`
+	Input     string   `json:"input_text,omitempty"`
 }
 
 // Service 对话服务。
@@ -79,6 +84,10 @@ type Service struct {
 	anchors  *deadlineAnchors
 	deadline time.Duration     // 会话墙钟；0 = 无时限
 	budget   roundguard.Budget // 回合/工具额度（roundguard 判据）
+	// rag 本地知识库索引（nil/空语料 = 关闭检索）。
+	rag *rag.Index
+	// attachments 聊天附件仓储（nil = 附件能力关闭）。
+	attachments *attachment.Store
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -98,6 +107,10 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 	if p := strings.TrimSpace(cfg.LLM.SystemPrompt); p != "" {
 		b.Add(sysprompt.IdentitySection(p))
 	}
+	// 语言段放 stable：内容恒定，前缀缓存不被打断；模型默认会用英文推理，
+	// 这里显式要求中文，避免"答案中文、思考英文"的割裂。
+	b.Add(sysprompt.NewSection("language", sysprompt.TargetSystem, sysprompt.Stable,
+		"思考过程与最终回答一律使用简体中文；命令、路径、代码、专有名词保持原文。"))
 	if p := strings.TrimSpace(alwaysSkills); p != "" {
 		b.Add(sysprompt.NewSection("skills", sysprompt.TargetSystem, sysprompt.Dynamic, p))
 	}
@@ -130,6 +143,112 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		},
 	}
 	return svc, nil
+}
+
+// SetRAG 注入本地知识库索引（bootstrap 启动时构建；nil = 关闭检索）。
+func (s *Service) SetRAG(idx *rag.Index) { s.rag = idx }
+
+// SetAttachments 注入附件仓储（nil = 附件能力关闭）。
+func (s *Service) SetAttachments(st *attachment.Store) { s.attachments = st }
+
+// ToolInfo 工具目录条目：控制台的"工具"面板据此渲染开关与只读标记。
+type ToolInfo struct {
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Kind         string `json:"kind"` // builtin | mcp
+	Server       string `json:"server,omitempty"`
+	ReadOnly     bool   `json:"read_only"`
+	NeedsConfirm bool   `json:"needs_confirm"`
+}
+
+// ToolCatalog 列出当前注册的全部工具（内置 + MCP）。
+func (s *Service) ToolCatalog() []ToolInfo {
+	if s.registry == nil {
+		return []ToolInfo{}
+	}
+	names := s.registry.Names()
+	out := make([]ToolInfo, 0, len(names))
+	for _, name := range names {
+		t, ok := s.registry.Get(name)
+		if !ok {
+			continue
+		}
+		info := ToolInfo{Name: name, Description: t.Description(), Kind: "builtin"}
+		if m, ok := t.(interface{ MCPServer() string }); ok {
+			info.Kind = "mcp"
+			info.Server = m.MCPServer()
+		}
+		if ro, ok := t.(interface{ ReadOnly() bool }); ok {
+			info.ReadOnly = ro.ReadOnly()
+		}
+		if nc, ok := t.(interface{ NeedsConfirm(json.RawMessage) bool }); ok {
+			info.NeedsConfirm = nc.NeedsConfirm(nil)
+		}
+		out = append(out, info)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// attachmentBlock 把附件正文包成防注入文档区；只进本轮 LLM 输入，不落用户消息。
+func (s *Service) attachmentBlock(ctx context.Context, ids []string, userID string) string {
+	if s.attachments == nil || len(ids) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	total := 0
+	for _, id := range ids {
+		f, err := s.attachments.Get(ctx, id, userID)
+		if err != nil || f == nil {
+			continue
+		}
+		body := f.Text
+		switch f.Kind {
+		case "image":
+			body = "（图片附件，服务端未做视觉解析）"
+		case "binary":
+			body = "（二进制附件，未解析文本）"
+		}
+		if len(body) > 32<<10 {
+			body = body[:32<<10] + "\n…（已截断）"
+		}
+		if total+len(body) > 96<<10 {
+			break
+		}
+		total += len(body)
+		band, _ := fence.Data("附件: "+f.Name, body)
+		b.WriteString("\n" + band)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "[用户附件]" + b.String()
+}
+
+// retrieve 检索本地知识库；命中同时返回给 SSE（retrieval/citation）注入本轮输入。
+func (s *Service) retrieve(enabled bool, query string) ([]rag.Chunk, string) {
+	if !enabled || s.rag == nil || !s.rag.Enabled() {
+		return nil, ""
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, ""
+	}
+	hits := s.rag.Search(q, 3)
+	if len(hits) == 0 {
+		return nil, ""
+	}
+	var b strings.Builder
+	for _, h := range hits {
+		b.WriteString("\n- 来源《" + h.Title + "》（" + h.Doc + "）：\n" + h.Text + "\n")
+	}
+	band, _ := fence.Data("知识库检索结果", b.String())
+	return hits, "\n\n" + band + "\n回答若引用上述资料，请标注来源文件名。"
 }
 
 // SetConfirmBackend 替换确认存储（bootstrap 在 Redis 初始化后调用，
@@ -294,6 +413,8 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			SessionID:    "sess_" + uuid.NewString(),
 			UserID:       uctx.UserID,
 			UserFullName: uctx.FullName,
+			// 标题在建会话时就定下来（首问），侧栏不再拿 9 段压缩摘要当标题。
+			Title: session.TitleFromUserText(userInput),
 		}
 		if req.EnabledMCPTools != nil {
 			sess.EnabledMCPTools = req.EnabledMCPTools
@@ -305,7 +426,26 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 	}
 	sess, err := s.sessions.GetSession(ctx, req.SessionID)
 	if err != nil {
-		return nil, "", err
+		// 仓库分析由控制面（manage-service）预建会话，其 id 是管理端数字 id，
+		// v2 库里没有：这里采用该 id 落一个空会话，保证分析面板与"完整页面"
+		// 始终使用同一个会话标识；只在 id 形态合法且有首条输入时采用。
+		if !errors.Is(err, session.ErrSessionNotFound) || !adoptableSessionID(req.SessionID) || userInput == "" {
+			return nil, "", err
+		}
+		sess = &session.Session{
+			SessionID:    req.SessionID,
+			UserID:       uctx.UserID,
+			UserFullName: uctx.FullName,
+			Title:        session.TitleFromUserText(userInput),
+		}
+		if err := s.sessions.CreateSession(ctx, sess); err != nil {
+			return nil, "", err
+		}
+		return sess, userInput, nil
+	}
+	// 归属校验：会话按用户隔离，不能凭 id 进入他人会话。
+	if sess.UserID != "" && uctx.UserID != "" && sess.UserID != uctx.UserID {
+		return nil, "", fmt.Errorf("session does not belong to current user")
 	}
 	// 轮次开始前清掉可能残留的取消标记：空闲期收到的一次取消会把标记留在会话行上，
 	// 残留不清则本轮一开始就被判为已取消（会话永久不可用）。
@@ -313,6 +453,14 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 	if req.EnabledMCPTools != nil {
 		_ = s.sessions.UpdateEnabledMCPTools(ctx, sess.SessionID, req.EnabledMCPTools)
 		sess.EnabledMCPTools = req.EnabledMCPTools
+	}
+	// 存量会话没有标题：在它被再次使用时就地补上（列表回填是另一条兜底路径）。
+	if sess.Title == "" && userInput != "" {
+		if title := session.TitleFromUserText(userInput); title != "" {
+			if err := s.sessions.UpdateTitle(ctx, sess.SessionID, title); err == nil {
+				sess.Title = title
+			}
+		}
 	}
 	return sess, userInput, nil
 }
@@ -334,7 +482,8 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	stallShapeLast := ""
 	finish := func(reason, errMsg string, usage llm.Usage) {
 		if errMsg != "" {
-			emit(out, Event{Type: EventError, Data: map[string]any{"message": errMsg}})
+			// 原文只进审计日志；SSE 给用户可行动的话术，避免把上游 URL/Go 错误抛到界面上。
+			emit(out, Event{Type: EventError, Data: map[string]any{"message": publicErrorMessage(errMsg)}})
 		}
 		switch reason {
 		case "steered":
@@ -391,13 +540,25 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		userInput += ctxBlock
 	}
 
+	// 附件正文与知识库命中只进本轮 LLM 输入，不写用户消息：
+	// 历史回放应看到用户原话，而不是几十 KB 的日志正文。
+	llmInput := userInput
+	if block := s.attachmentBlock(ctx, req.AttachmentIDs, uctx.UserID); block != "" {
+		llmInput += "\n\n" + block
+	}
+	ragHits, ragBlock := s.retrieve(req.EnableRetrieval, userInput)
+	if ragBlock != "" {
+		llmInput += "\n\n" + ragBlock
+	}
+
 	// queue 投递语义：上一 turn 结束后入队的输入作为本轮输入（steering）。
 	if queued, ok := s.dequeueQueued(sess.SessionID); ok && queued != "" {
 		userInput = queued + "\n" + userInput
+		llmInput = queued + "\n" + llmInput
 	}
 
-	// 组装 LLM 消息序列。
-	msgs := s.buildMessages(history, userInput, uctx)
+	// 组装 LLM 消息序列（附件/检索注入已在 llmInput 内）。
+	msgs := s.buildMessages(history, llmInput, uctx)
 	if userInput != "" {
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "user", Content: userInput,
@@ -411,6 +572,20 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		"session_id":     sess.SessionID,
 		"context_budget": s.ContextReport(history, userInput),
 	}})
+
+	// 检索过程与来源：前端据此渲染"检索到 N 条 / 引用来源"，用户能看到答案的依据。
+	// 没有命中就不发检索事件：否则每个无关问题都会多一张空的"知识库检索"卡。
+	if req.EnableRetrieval && s.rag != nil && s.rag.Enabled() && len(ragHits) > 0 {
+		emit(out, Event{Type: EventRetrieval, Data: map[string]any{
+			// source=kb：控制台据此显示"知识库检索"，而不是网页搜索。
+			"status": "found", "source": "kb", "query": clipText(userInput, 80), "count": len(ragHits),
+		}})
+		for _, h := range ragHits {
+			emit(out, Event{Type: EventCitation, Data: map[string]any{
+				"title": h.Title, "doc": h.Doc, "content": h.Text, "score": h.Score, "source": "kb",
+			}})
+		}
+	}
 
 	model, err := s.llmClient(req)
 	if err != nil {
@@ -679,8 +854,8 @@ func ConfirmOptions() []map[string]string {
 
 // UserConfirmPart 组装可持久化的 user_confirm 片段（type 用 parts 协议名，
 // 与控制台 convertAssistantPartsToContent 的 type 分支对齐）。
-func UserConfirmPart(confirmID, tool string, arguments json.RawMessage) map[string]any {
-	return map[string]any{
+func UserConfirmPart(confirmID, tool string, arguments json.RawMessage, scope ...string) map[string]any {
+	part := map[string]any{
 		"type":       "user_confirm",
 		"confirm_id": confirmID,
 		"tool":       tool,
@@ -688,7 +863,32 @@ func UserConfirmPart(confirmID, tool string, arguments json.RawMessage) map[stri
 		"title":      "需要确认后执行",
 		"message":    ConfirmPrompt(tool, string(arguments)),
 		"options":    ConfirmOptions(),
+		// 多选与自由输入契约位：当前工具确认是二元，显式声明 false，
+		// 未来出现多选确认（选机器/选范围）时前端无需再猜。
+		"multi_select": false,
 	}
+	if len(scope) > 0 && strings.TrimSpace(scope[0]) != "" {
+		part["scope"] = strings.TrimSpace(scope[0])
+	}
+	return part
+}
+
+// confirmScope 确认卡片上的"影响范围"：优先目标 IP/主机名，其次项目，最后用户可见范围。
+// 用户在点"允许执行"前必须先看到这次操作会落到哪里。
+func confirmScope(tc llm.ToolCall, tctx *tools.ToolContext) string {
+	var args map[string]any
+	if tc.Function.Arguments != "" {
+		_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+	}
+	for _, key := range []string{"ip", "instance_ip", "host", "hostname", "path", "repository_id"} {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if tctx != nil && strings.TrimSpace(tctx.ProjectID) != "" {
+		return "项目 " + strings.TrimSpace(tctx.ProjectID)
+	}
+	return "当前用户可见范围"
 }
 
 // BackfillUserConfirmParts 为历史消息补 user_confirm 片段。
@@ -802,9 +1002,47 @@ func (s *Service) executeTool(ctx context.Context, name string, args json.RawMes
 	return result, execErr, failPolicy, modelHint, time.Since(start)
 }
 
+// ConfirmDecision /confirm 的用户决定。
+//
+// 同时兼容两套契约：
+//   - 控制台现行：approved（true 立即执行 / false 只清理）；
+//   - 原版 ocai-service：selected_values + input_text + cancelled（多选与自由输入）。
+//
+// 两者同时出现时以 selected_values/cancelled 为准——它们语义更具体。
+type ConfirmDecision struct {
+	Approved  bool
+	Selected  []string
+	Input     string
+	Cancelled bool
+}
+
+// Normalize 由 selected_values/cancelled 反推 Approved；
+// 没有 selected_values 时沿用调用方给的 Approved。
+func (d *ConfirmDecision) Normalize() {
+	if d.Cancelled {
+		d.Approved = false
+		return
+	}
+	if len(d.Selected) == 0 {
+		return
+	}
+	allow := false
+	for _, raw := range d.Selected {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "allow", "approve", "ok", "yes", "confirm":
+			allow = true
+		case "deny", "cancel", "reject", "no":
+			allow = false
+		}
+	}
+	d.Approved = allow
+}
+
 // ResolveConfirm 处理 /confirm：批准 → 立即执行工具并把结果落库；拒绝 → 仅清理。
 // 返回续跑所需信息。
-func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved bool, uctx *UserContext) (*ConfirmResult, error) {
+func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision ConfirmDecision, uctx *UserContext) (*ConfirmResult, error) {
+	decision.Normalize()
+	approved := decision.Approved
 	pending := s.confirms.Take(confirmID)
 	if pending == nil {
 		return nil, ErrConfirmExpired
@@ -816,7 +1054,7 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 	}
 	if !approved {
 		// 拒绝也要回写卡片状态：否则刷新后按钮仍在，再点只会拿到 410。
-		s.markConfirmResolved(ctx, pending, false, "")
+		s.markConfirmResolved(ctx, pending, decision, "")
 		// 记录「拒绝」这条工具结果：历史里的工具卡据此收敛，不会永远停在「执行中」；
 		// 回放时模型也能看到这次调用是被用户拒绝的，而不是没有结果。
 		_, _ = s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
@@ -840,13 +1078,14 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, approved
 	if err != nil {
 		return nil, err
 	}
-	s.markConfirmResolved(ctx, pending, true, result)
-	return &ConfirmResult{SessionID: pending.SessionID, Approved: true}, nil
+	s.markConfirmResolved(ctx, pending, decision, result)
+	return &ConfirmResult{SessionID: pending.SessionID, Approved: true,
+		Selected: decision.Selected, Input: decision.Input}, nil
 }
 
 // markConfirmResolved 把挂起消息里的 user_confirm 片段标记为已处理：
 // 历史回放时卡片显示「已选择」且按钮置灰，避免重复点击落到 410。
-func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfirm, approved bool, result string) {
+func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfirm, decision ConfirmDecision, result string) {
 	if pending == nil || pending.MessageID == "" {
 		return
 	}
@@ -864,8 +1103,15 @@ func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfi
 	for _, part := range parts {
 		if part["type"] == "user_confirm" && part["confirm_id"] == pending.ConfirmID {
 			part["status"] = "resolved"
-			part["approved"] = approved
-			if approved && result != "" {
+			part["approved"] = decision.Approved
+			part["cancelled"] = decision.Cancelled
+			if len(decision.Selected) > 0 {
+				part["selected_values"] = decision.Selected
+			}
+			if decision.Input != "" {
+				part["input_text"] = decision.Input
+			}
+			if decision.Approved && result != "" {
 				part["result"] = result
 			}
 			changed = true
@@ -967,6 +1213,56 @@ func steerSteps(turn *activeTurn) []steer.DoneStep {
 		return nil
 	}
 	return turn.Steps()
+}
+
+// adoptableSessionID 控制面传入的会话 id 是否可被 v2 采用：只接受短标识，
+// 避免把任意外部字符串当主键写入。
+func adoptableSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// publicErrorMessage 把内部错误翻译成用户可行动的话术。
+// 规则只做"能识别就归类，识别不了就兜底"，原始错误由审计日志保留。
+func publicErrorMessage(raw string) string {
+	low := strings.ToLower(raw)
+	switch {
+	case strings.Contains(low, "connection refused"), strings.Contains(low, "no such host"),
+		strings.Contains(low, "dial tcp"), strings.Contains(low, "network is unreachable"):
+		return "AI 模型服务暂时不可用（上游连接失败），请稍后重试；持续失败请联系管理员检查 LLM 配置。"
+	case strings.Contains(low, "401"), strings.Contains(low, "unauthorized"),
+		strings.Contains(low, "invalid api key"), strings.Contains(low, "authentication"):
+		return "AI 模型鉴权失败：请检查服务端 LLM API Key 配置。"
+	case strings.Contains(low, "timeout"), strings.Contains(low, "deadline exceeded"):
+		return "AI 模型响应超时，请重试或把问题拆小。"
+	case strings.Contains(low, "429"), strings.Contains(low, "rate limit"):
+		return "模型调用过于频繁，请稍后重试。"
+	case strings.Contains(low, "context length"), strings.Contains(low, "too many tokens"),
+		strings.Contains(low, "maximum context"):
+		return "对话上下文超出模型限制，请新建会话后重试。"
+	case strings.Contains(low, "eof"):
+		return "AI 模型连接中断，请重试。"
+	}
+	return "模型调用失败，请稍后重试；持续失败请联系管理员查看服务端日志。"
+}
+
+// clipText 截断到 n 个字符（检索事件里的 query 只做展示）。
+func clipText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 func firstLine(s string) string {

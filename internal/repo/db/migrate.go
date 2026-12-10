@@ -11,5 +11,6 @@ func AutoMigrate() error {
 		&model.UserPreference{},
 		&model.AgentLog{},
 		&model.AgentMemory{},
+		&model.V2AIAttachment{},
 	)
 }

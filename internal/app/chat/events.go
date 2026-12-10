@@ -26,6 +26,9 @@ const (
 	// EventTokenUsage token 用量增量（前端只做展示，不参与对话状态机）。
 	EventTokenUsage = "token_usage"
 	EventSteered    = "steered"
+	// EventRetrieval 知识库检索过程（status=found + count）；EventCitation 单条命中来源。
+	EventRetrieval = "retrieval"
+	EventCitation  = "citation"
 )
 
 // Event 单个 SSE 事件的 data 载荷。
@@ -48,6 +51,50 @@ func MetricsEvent(duration time.Duration, usage llm.Usage) Event {
 		"prompt_tokens": usage.PromptTokens,
 		"total_tokens":  usage.TotalTokens,
 	}}
+}
+
+// ToolResultData 构造 tool_result 事件载荷。
+//
+// 字段新旧并存是有意为之：
+//   - tool_call_id / result / success 是控制台现行契约（合并工具卡、判成败）；
+//   - id / content / error(bool) 保留给历史版本与消息回放路径。
+//
+// 2026-12 前只有后一组字段，前端按前一组取值拿到全 undefined，
+// 结果每张工具卡都渲染成红叉 "false"——两套名字必须同时输出。
+func ToolResultData(callID, name, result string, execErr error, durationMs int64) map[string]any {
+	data := map[string]any{
+		"tool_call_id": callID,
+		"id":           callID,
+		"name":         name,
+		"success":      execErr == nil,
+		"result":       result,
+		"content":      result,
+		"error":        execErr != nil,
+		"duration_ms":  durationMs,
+	}
+	if execErr != nil {
+		// error 保持布尔（老前端按 bool 判），可读原因单独放 error_message。
+		data["error_message"] = execErr.Error()
+	}
+	return data
+}
+
+// DeniedToolResultData 策略拒绝的工具结果：没有执行，也不算执行失败，
+// 但必须让卡片显示"被拒绝"而不是"执行中"。
+func DeniedToolResultData(callID, name, message, ruleID, reason string) map[string]any {
+	return map[string]any{
+		"tool_call_id":  callID,
+		"id":            callID,
+		"name":          name,
+		"success":       false,
+		"denied":        true,
+		"result":        message,
+		"content":       message,
+		"error":         true,
+		"error_message": "工具调用被许可策略拒绝",
+		"rule_id":       ruleID,
+		"reason":        reason,
+	}
 }
 
 // ClientMessage 客户端入参消息（多模态 parts 退化为文本，对齐上游行为）。
@@ -79,8 +126,10 @@ type ChatRequest struct {
 	// PageName / PageData 页面技能上下文（前端当前页注入）。
 	PageName string          `json:"page_name,omitempty"`
 	PageData json.RawMessage `json:"page_data,omitempty"`
-	// EnableRetrieval 预留（服务端无 RAG，恒忽略）。
+	// EnableRetrieval 是否检索本地知识库（命中会以 retrieval/citation 事件回传并注入本轮输入）。
 	EnableRetrieval bool `json:"enable_retrieval,omitempty"`
+	// AttachmentIDs 本轮引用的附件 ID（/attachments 上传后返回）；正文只进 LLM 输入。
+	AttachmentIDs []string `json:"attachment_ids,omitempty"`
 }
 
 // StreamEnabled 流式开关：字段缺失（nil）默认 true，对齐上游。

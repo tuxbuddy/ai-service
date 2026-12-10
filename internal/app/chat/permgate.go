@@ -134,7 +134,7 @@ func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools
 	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
 	// parts 里同时落一份 user_confirm 片段：刷新会话时历史回放才能重建确认卡片
 	//（只写 confirm_request 的话，控制台拿不到 message/options，卡片会消失）。
-	part := UserConfirmPart(confirmID, tc.Function.Name, args)
+	part := UserConfirmPart(confirmID, tc.Function.Name, args, confirmScope(tc, tctx))
 	msgID := "msg_" + uuid.NewString()
 	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
 		MessageID:      msgID,

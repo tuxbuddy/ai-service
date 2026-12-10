@@ -1,0 +1,207 @@
+// Package attachment 聊天附件：原始文件落磁盘、元数据与解析文本落库。
+//
+// 只做"能读的东西直接读"：文本类文件（日志/配置/脚本/文档）提取原文，
+// 图片与二进制只保存并在前端标注不可解析——不引入 OCR/视觉依赖，
+// 避免为了一个上传按钮把服务端拖进不可测的黑盒。
+package attachment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
+	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
+)
+
+// 上限：单文件 10MB、单附件可注入模型的文本 256KB。
+const (
+	MaxFileBytes = 10 << 20
+	MaxTextBytes = 256 << 10
+)
+
+// 文本类扩展名：日志与配置优先，其余按 text/* 判定。
+var textExts = map[string]bool{
+	".log": true, ".txt": true, ".md": true, ".yaml": true, ".yml": true,
+	".json": true, ".toml": true, ".ini": true, ".conf": true, ".cfg": true,
+	".sh": true, ".bash": true, ".py": true, ".go": true, ".java": true,
+	".js": true, ".ts": true, ".sql": true, ".csv": true, ".properties": true,
+	".xml": true, ".html": true, ".service": true, ".env": true,
+}
+
+// File 附件领域视图。
+type File struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	Name      string    `json:"name"`
+	MIME      string    `json:"mime"`
+	Kind      string    `json:"kind"`
+	Path      string    `json:"-"`
+	Size      int64     `json:"size"`
+	Text      string    `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Store 附件仓储。
+type Store struct {
+	db  *gorm.DB
+	dir string
+}
+
+// NewStore 构造仓储并确保目录存在。
+func NewStore(dir string) (*Store, error) {
+	if strings.TrimSpace(dir) == "" {
+		dir = filepath.Join(os.TempDir(), "tuxbuddy-ai-attachments")
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("create attachment dir: %w", err)
+	}
+	return &Store{db: db.GetDB(), dir: dir}, nil
+}
+
+// Dir 附件根目录（健康检查/审计用）。
+func (s *Store) Dir() string { return s.dir }
+
+// Save 校验、解析、落盘并落库。
+func (s *Store) Save(ctx context.Context, userID, name, mime string, data []byte) (*File, error) {
+	if len(data) == 0 {
+		return nil, errors.New("empty file")
+	}
+	if len(data) > MaxFileBytes {
+		return nil, fmt.Errorf("file too large: %d bytes (max %d)", len(data), MaxFileBytes)
+	}
+	name = sanitizeName(name)
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	kind, text := ExtractText(name, mime, data)
+	f := &File{
+		ID: "att_" + uuid.NewString(), UserID: userID, Name: name, MIME: mime,
+		Kind: kind, Size: int64(len(data)), Text: text,
+	}
+	f.Path = filepath.Join(s.dir, f.ID+filepath.Ext(name))
+	if err := os.WriteFile(f.Path, data, 0o640); err != nil {
+		return nil, fmt.Errorf("write attachment: %w", err)
+	}
+	row := &model.V2AIAttachment{
+		ID: f.ID, UserID: f.UserID, Name: f.Name, MIME: f.MIME, Kind: f.Kind,
+		Path: f.Path, Size: f.Size, Text: f.Text,
+	}
+	if err := s.db.WithContext(ctx).Create(row).Error; err != nil {
+		_ = os.Remove(f.Path)
+		return nil, err
+	}
+	f.CreatedAt = row.CreatedAt
+	return f, nil
+}
+
+// Get 按用户取附件（越权视为不存在）。
+func (s *Store) Get(ctx context.Context, id, userID string) (*File, error) {
+	var row model.V2AIAttachment
+	q := s.db.WithContext(ctx).Where("id = ?", id)
+	if userID != "" {
+		q = q.Where("user_id = ?", userID)
+	}
+	if err := q.First(&row).Error; err != nil {
+		return nil, err
+	}
+	return &File{ID: row.ID, UserID: row.UserID, Name: row.Name, MIME: row.MIME,
+		Kind: row.Kind, Path: row.Path, Size: row.Size, Text: row.Text,
+		CreatedAt: row.CreatedAt}, nil
+}
+
+// List 用户最近的附件。
+func (s *Store) List(ctx context.Context, userID string, limit int) ([]*File, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	q := s.db.WithContext(ctx).Model(&model.V2AIAttachment{}).Order("created_at DESC").Limit(limit)
+	if userID != "" {
+		q = q.Where("user_id = ?", userID)
+	}
+	var rows []model.V2AIAttachment
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*File, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, &File{ID: row.ID, UserID: row.UserID, Name: row.Name, MIME: row.MIME,
+			Kind: row.Kind, Path: row.Path, Size: row.Size, CreatedAt: row.CreatedAt})
+	}
+	return out, nil
+}
+
+// Delete 删除元数据与磁盘文件（不存在不报错）。
+func (s *Store) Delete(ctx context.Context, id, userID string) error {
+	f, err := s.Get(ctx, id, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if err := s.db.WithContext(ctx).Where("id = ?", id).Delete(&model.V2AIAttachment{}).Error; err != nil {
+		return err
+	}
+	_ = os.Remove(f.Path)
+	return nil
+}
+
+// ExtractText 判定类别并提取文本：图片/二进制只标记不解析。
+func ExtractText(name, mime string, data []byte) (kind, text string) {
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(strings.ToLower(mime), "image/") {
+		return "image", ""
+	}
+	if !looksText(lower, mime, data) {
+		return "binary", ""
+	}
+	if len(data) > MaxTextBytes {
+		data = data[:MaxTextBytes]
+	}
+	if !utf8.Valid(data) {
+		return "binary", ""
+	}
+	return "text", string(data)
+}
+
+func looksText(name, mime string, data []byte) bool {
+	if strings.HasPrefix(strings.ToLower(mime), "text/") {
+		return true
+	}
+	base := filepath.Base(name)
+	if base == "Dockerfile" || base == "Makefile" || strings.HasPrefix(base, ".env") {
+		return true
+	}
+	if textExts[filepath.Ext(name)] {
+		return true
+	}
+	// 无扩展名/未知 MIME：前 4KB 无 NUL 且 UTF-8 可解码即按文本处理。
+	probe := data
+	if len(probe) > 4096 {
+		probe = probe[:4096]
+	}
+	if strings.IndexByte(string(probe), 0) >= 0 {
+		return false
+	}
+	return utf8.Valid(probe)
+}
+
+func sanitizeName(name string) string {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		return "attachment.txt"
+	}
+	if r := []rune(name); len(r) > 120 {
+		name = string(r[:120])
+	}
+	return name
+}

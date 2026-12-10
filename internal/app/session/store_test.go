@@ -188,3 +188,54 @@ func TestConcurrentAppendMessages(t *testing.T) {
 		seen[m.Seq] = true
 	}
 }
+
+// 列表是存量会话唯一的曝光入口：没有 title 时必须按首问回填一次，
+// 且不能覆盖已有标题（重命名后再次列表不能被冲掉）。
+func TestListSessionsBackfillsTitle(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	if err := store.CreateSession(ctx, &Session{SessionID: "sess-old", UserID: "alice"}); err != nil {
+		t.Fatalf("create old: %v", err)
+	}
+	if _, err := store.AppendMessages(ctx, "sess-old", []*Message{
+		{Role: "user", Content: "43集群里登记了哪些主机？"},
+		{Role: "assistant", Content: "3 台"},
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if err := store.CreateSession(ctx, &Session{SessionID: "sess-named", UserID: "alice", Title: "手工标题"}); err != nil {
+		t.Fatalf("create named: %v", err)
+	}
+	if _, err := store.AppendMessages(ctx, "sess-named", []*Message{
+		{Role: "user", Content: "另一个问题"},
+	}); err != nil {
+		t.Fatalf("append named: %v", err)
+	}
+
+	list, err := store.ListSessions(ctx, "alice", 10, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	titles := map[string]string{}
+	for _, it := range list {
+		titles[it.SessionID] = it.Title
+	}
+	if titles["sess-old"] != "43集群里登记了哪些主机？" {
+		t.Fatalf("backfill title: %+v", titles)
+	}
+	if titles["sess-named"] != "手工标题" {
+		t.Fatalf("existing title overwritten: %+v", titles)
+	}
+
+	// 回填要落库：直接取会话也应有标题。
+	got, err := store.GetSession(ctx, "sess-old")
+	if err != nil || got.Title != "43集群里登记了哪些主机？" {
+		t.Fatalf("title not persisted: %+v err=%v", got, err)
+	}
+
+	// 关键词检索也能命中标题。
+	if hits, err := store.SearchSessions(ctx, "登记了哪些", 10); err != nil || len(hits) == 0 {
+		t.Fatalf("search by title: %d err=%v", len(hits), err)
+	}
+}

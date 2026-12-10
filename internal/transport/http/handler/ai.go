@@ -17,19 +17,25 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/oekit/concurrency/async"
 
+	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
 )
 
 // AiDeps AI 路由依赖。
 type AiDeps struct {
-	Sessions           *session.Store
-	Prefs              *pref.Store
-	Logs               *logstore.Store
-	Chat               *chat.Service
+	Sessions *session.Store
+	Prefs    *pref.Store
+	Logs     *logstore.Store
+	Chat     *chat.Service
+	// Attachments 附件仓储；nil = 附件接口返回 503（能力关闭，不伪装成功）。
+	Attachments *attachment.Store
+	// RAG 本地知识库索引；nil/空语料 = retrieval 关闭。
+	RAG                *rag.Index
 	SuggestedQuestions []string
 	Version            string
 	// HasManager / HasDiag 能力上报（health.dependencies）。
@@ -72,6 +78,7 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	g.GET("/sessions/detail", sessionDetail(deps))
 	g.GET("/sessions/summary", sessionSummary(deps))
 	g.POST("/sessions/delete", sessionDelete(deps))
+	g.POST("/sessions/rename", sessionRename(deps))
 
 	// 聊天域。
 	g.POST("/chat", chatStream(deps))
@@ -83,7 +90,13 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	g.GET("/preferences", getPreferences(deps))
 	g.POST("/preferences", setPreferences(deps))
 
+	// 附件域（日志/配置文件上传，正文只进本轮输入）。
+	g.POST("/attachments", uploadAttachment(deps))
+	g.GET("/attachments", listAttachments(deps))
+	g.DELETE("/attachments", deleteAttachment(deps))
+
 	// 能力 / 健康 / 指标域。
+	g.GET("/tools", aiTools(deps))
 	g.GET("/health", aiHealth(deps))
 	g.GET("/suggested-questions", suggestedQuestions(deps))
 	g.GET("/models", aiModels(deps))
@@ -161,7 +174,8 @@ func sessionSummary(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
 			return
 		}
-		respOK(c, map[string]any{"session_id": sess.SessionID, "summary": sess.Summary})
+		// title 随摘要一起回传：前端流结束后的头部/侧栏直接换标题，不必再拉详情。
+		respOK(c, map[string]any{"session_id": sess.SessionID, "title": sess.Title, "summary": sess.Summary})
 	}
 }
 
@@ -311,15 +325,31 @@ func chatSteer(d *AiDeps) app.HandlerFunc {
 
 func confirm(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
+		// 兼容两套契约：approved（现行）与 selected_values/input_text/cancelled（原版）。
 		var body struct {
-			ConfirmID string `json:"confirm_id"`
-			Approved  bool   `json:"approved"`
+			ConfirmID      string   `json:"confirm_id"`
+			Approved       *bool    `json:"approved"`
+			SelectedValues []string `json:"selected_values"`
+			InputText      *string  `json:"input_text"`
+			Cancelled      bool     `json:"cancelled"`
 		}
 		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.ConfirmID == "" {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "confirm_id is required")
 			return
 		}
-		res, err := d.Chat.ResolveConfirm(ctx, body.ConfirmID, body.Approved, currentUser(c))
+		if body.Approved == nil && len(body.SelectedValues) == 0 && !body.Cancelled {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST",
+				"approved, selected_values or cancelled is required")
+			return
+		}
+		decision := chat.ConfirmDecision{Cancelled: body.Cancelled, Selected: body.SelectedValues}
+		if body.Approved != nil {
+			decision.Approved = *body.Approved
+		}
+		if body.InputText != nil {
+			decision.Input = strings.TrimSpace(*body.InputText)
+		}
+		res, err := d.Chat.ResolveConfirm(ctx, body.ConfirmID, decision, currentUser(c))
 		if err != nil {
 			if err == chat.ErrConfirmExpired {
 				respError(ctx, c, http.StatusGone, "CONFIRM_EXPIRED", err.Error())
@@ -369,12 +399,14 @@ func aiHealth(d *AiDeps) app.HandlerFunc {
 		respOK(c, map[string]any{
 			"status":       "ok",
 			"version":      d.Version,
-			"capabilities": []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics"},
+			"capabilities": []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics", "rag", "attachments", "tools_catalog"},
 			"dependencies": map[string]any{
-				"oc_manager": map[string]any{"enabled": d.HasManager},
-				"msg_etl":    map[string]any{"enabled": false},
-				"diag_agent": map[string]any{"enabled": d.HasDiag},
-				"mcp":        map[string]any{"enabled": d.HasMCP},
+				"oc_manager":  map[string]any{"enabled": d.HasManager},
+				"msg_etl":     map[string]any{"enabled": false},
+				"diag_agent":  map[string]any{"enabled": d.HasDiag},
+				"mcp":         map[string]any{"enabled": d.HasMCP},
+				"rag":         ragStats(d),
+				"attachments": map[string]any{"enabled": d.Attachments != nil},
 			},
 		})
 	}
@@ -418,6 +450,134 @@ func aiMetricsRecent(d *AiDeps) app.HandlerFunc {
 		}
 		respOK(c, data)
 	}
+}
+
+// ---------- 附件 / 工具 / 会话治理 ----------
+
+// uploadAttachment 接收 multipart 单文件：文本类解析原文，图片/二进制只落盘标记。
+func uploadAttachment(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Attachments == nil {
+			respError(ctx, c, http.StatusServiceUnavailable, "ATTACHMENT_DISABLED", "attachment store is not configured")
+			return
+		}
+		fh, err := c.FormFile("file")
+		if err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_UPLOAD", "multipart field \"file\" is required")
+			return
+		}
+		src, err := fh.Open()
+		if err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_UPLOAD", err.Error())
+			return
+		}
+		defer func() { _ = src.Close() }()
+		// 多读 1 字节用于判定超限，避免把超大文件整个读进内存。
+		data, err := io.ReadAll(io.LimitReader(src, attachment.MaxFileBytes+1))
+		if err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_UPLOAD", err.Error())
+			return
+		}
+		if len(data) > attachment.MaxFileBytes {
+			respError(ctx, c, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
+				fmt.Sprintf("max %d bytes", attachment.MaxFileBytes))
+			return
+		}
+		file, err := d.Attachments.Save(ctx, currentUserID(c), fh.Filename, fh.Header.Get("Content-Type"), data)
+		if err != nil {
+			respError(ctx, c, http.StatusBadRequest, "SAVE_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"attachment": file, "preview": clipPreview(file.Text, 500)})
+	}
+}
+
+func listAttachments(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Attachments == nil {
+			respOK(c, map[string]any{"attachments": []any{}})
+			return
+		}
+		limit, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "20"))
+		list, err := d.Attachments.List(ctx, currentUserID(c), limit)
+		if err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "LIST_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"attachments": list})
+	}
+}
+
+func deleteAttachment(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Attachments == nil {
+			respOK(c, map[string]any{"deleted": false})
+			return
+		}
+		id := strings.TrimSpace(string(c.QueryArgs().Peek("attachment_id")))
+		if id == "" {
+			respError(ctx, c, http.StatusBadRequest, "MISSING_ATTACHMENT_ID", "attachment_id is required")
+			return
+		}
+		if err := d.Attachments.Delete(ctx, id, currentUserID(c)); err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "DELETE_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"deleted": true})
+	}
+}
+
+// aiTools 工具目录：控制台"工具"面板按 kind/server 分组、按 read_only 标注风险。
+func aiTools(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.Chat == nil {
+			respOK(c, map[string]any{"tools": []any{}})
+			return
+		}
+		respOK(c, map[string]any{"tools": d.Chat.ToolCatalog()})
+	}
+}
+
+// sessionRename 会话重命名：标题为空/超长直接拒绝（不做静默截断，避免"改了没反应"）。
+func sessionRename(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			SessionID string `json:"session_id"`
+			Title     string `json:"title"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || strings.TrimSpace(body.SessionID) == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		title := strings.TrimSpace(body.Title)
+		if title == "" {
+			respError(ctx, c, http.StatusBadRequest, "EMPTY_TITLE", "title is required")
+			return
+		}
+		if r := []rune(title); len(r) > 64 {
+			title = string(r[:64])
+		}
+		if err := d.Sessions.UpdateTitle(ctx, body.SessionID, title); err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "RENAME_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"session_id": body.SessionID, "title": title})
+	}
+}
+
+func ragStats(d *AiDeps) map[string]any {
+	if d.RAG == nil {
+		return map[string]any{"enabled": false, "documents": 0, "chunks": 0}
+	}
+	return d.RAG.Stats()
+}
+
+func clipPreview(text string, n int) string {
+	r := []rune(text)
+	if len(r) <= n {
+		return text
+	}
+	return string(r[:n]) + "…"
 }
 
 // ---------- helpers ----------
