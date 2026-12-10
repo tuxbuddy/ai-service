@@ -12,9 +12,12 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/oagentkit/textx/budget"
+	"github.com/oagentkit/textx/compact"
 	"github.com/oagentkit/textx/conversation"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
@@ -239,4 +242,97 @@ func (s *Service) planHistoryWindow(history []*session.Message, keepTurns int,
 		}
 	}
 	return kept, evictedDigest
+}
+
+// microcompactToolResults textx/compact.MaybeMicrocompact：会话接近预算时把
+// 旧工具结果替换为占位符（保留最近 KeepRecent 组 + 出错结果——出错是排障
+// 证据不清），不动模型、零摘要成本先省上下文。返回 history 下标 → 占位文本。
+// 阈值 = 会话预算的 80%（先于 auto 裁剪触发才有意义）。
+func (s *Service) microcompactToolResults(history []*session.Message, kept map[int]bool,
+	convBudget, keepTurns int) map[int]string {
+	if convBudget <= 0 {
+		return nil // 未启用预算模式：不按 token 触发
+	}
+	// 组完整性（compact 分组语义）：assistant 带 ToolCalls 的回合 + 后续
+	// tool 结果构成一组——两样都转，否则 no_candidates（组从不开始）。
+	// 回放仍走现有 kept/skip 逻辑，这里只做判定输入。
+	msgHist := map[int]int{} // compact 消息下标 → history 下标
+	var msgs []compact.Message
+	for i, m := range history {
+		switch m.Role {
+		case "assistant":
+			if strings.TrimSpace(m.Content) != "" || len(m.Parts) == 0 {
+				continue
+			}
+			// 工具回合占位（空正文 + parts 存 toolCallSummaries）。
+			var calls []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+				Args string `json:"arguments"`
+			}
+			if err := json.Unmarshal(m.Parts, &calls); err != nil || len(calls) == 0 {
+				continue
+			}
+			tcs := make([]compact.ToolCall, 0, len(calls))
+			for _, c := range calls {
+				tcs = append(tcs, compact.ToolCall{ID: c.ID, Name: c.Name, ArgsJSON: c.Args})
+			}
+			msgHist[len(msgs)] = i
+			msgs = append(msgs, compact.Message{Role: compact.RoleAssistant, ToolCalls: tcs})
+		case "tool":
+			if !kept[i] || strings.TrimSpace(m.Content) == "" {
+				continue
+			}
+			id := extraField(m.Extra, "tool_call_id")
+			name := extraField(m.Extra, "name")
+			if id == "" || name == "" {
+				continue // 分组键缺失的消息不参与（与 compact 判定一致）
+			}
+			msgHist[len(msgs)] = i
+			msgs = append(msgs, compact.Message{
+				Role:       compact.RoleTool,
+				Text:       m.Content,
+				ToolCallID: id,
+				ToolName:   name,
+				IsError:    isToolFailure(m.Content),
+			})
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	cfg := compact.MicroConfig{
+		ThresholdTokens: convBudget * 4 / 5,
+		KeepRecent:      keepTurns,
+	}
+	res := compact.MaybeMicrocompact(msgs, cfg, time.Time{}, time.Now())
+	if res.TokensSaved == 0 {
+		return nil
+	}
+	cleared := map[int]string{}
+	for j, cm := range res.Messages {
+		if hIdx, ok := msgHist[j]; ok && strings.HasPrefix(cm.Text, compact.ClearedPlaceholder) {
+			cleared[hIdx] = cm.Text
+		}
+	}
+	return cleared
+}
+
+// extraField 从消息 Extra JSON 取字符串字段。
+func extraField(extra json.RawMessage, key string) string {
+	if len(extra) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(extra, &m); err != nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}
+
+// isToolFailure 工具结果是否为失败/拒绝（microcompact 默认保留——排障证据）。
+func isToolFailure(content string) bool {
+	return strings.Contains(content, "工具执行失败") ||
+		strings.Contains(content, "被许可策略拒绝")
 }
