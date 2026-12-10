@@ -1,11 +1,13 @@
 // Package attachment 聊天附件：原始文件落磁盘、元数据与解析文本落库。
 //
-// 只做"能读的东西直接读"：文本类文件（日志/配置/脚本/文档）提取原文，
-// 图片与二进制只保存并在前端标注不可解析——不引入 OCR/视觉依赖，
-// 避免为了一个上传按钮把服务端拖进不可测的黑盒。
+// 解析策略：能在服务端可靠读出文字的格式就直接读——纯文本/日志/配置、
+// Office Open XML（docx/xlsx/pptx，本质是 zip + xml）、ZIP 归档（列清单）、
+// PDF（尽力解压内容流并尝试 ToUnicode 映射）。
+// 图片不做 OCR：只保存并在前端标注"仅引用文件名"，避免把服务端拖进不可测的黑盒。
 package attachment
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,7 +36,7 @@ var textExts = map[string]bool{
 	".json": true, ".toml": true, ".ini": true, ".conf": true, ".cfg": true,
 	".sh": true, ".bash": true, ".py": true, ".go": true, ".java": true,
 	".js": true, ".ts": true, ".sql": true, ".csv": true, ".properties": true,
-	".xml": true, ".html": true, ".service": true, ".env": true,
+	".xml": true, ".html": true, ".service": true, ".env": true, ".rst": true,
 }
 
 // File 附件领域视图。
@@ -62,7 +64,7 @@ func NewStore(dir string) (*Store, error) {
 		dir = filepath.Join(os.TempDir(), "tuxbuddy-ai-attachments")
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("create attachment dir: %w", err)
+		return nil, errors.New("create attachment dir: " + err.Error())
 	}
 	return &Store{db: db.GetDB(), dir: dir}, nil
 }
@@ -89,7 +91,7 @@ func (s *Store) Save(ctx context.Context, userID, name, mime string, data []byte
 	}
 	f.Path = filepath.Join(s.dir, f.ID+filepath.Ext(name))
 	if err := os.WriteFile(f.Path, data, 0o640); err != nil {
-		return nil, fmt.Errorf("write attachment: %w", err)
+		return nil, errors.New("write attachment: " + err.Error())
 	}
 	row := &model.V2AIAttachment{
 		ID: f.ID, UserID: f.UserID, Name: f.Name, MIME: f.MIME, Kind: f.Kind,
@@ -155,11 +157,27 @@ func (s *Store) Delete(ctx context.Context, id, userID string) error {
 	return nil
 }
 
-// ExtractText 判定类别并提取文本：图片/二进制只标记不解析。
+// ExtractText 判定类别并提取文本。
+//
+// kind 取值：text / image / pdf / docx / xlsx / pptx / archive / binary。
+// 解析失败的富文本格式仍返回自身 kind（text 为空），由前端提示"未能提取正文"，
+// 而不是谎称已解析。
 func ExtractText(name, mime string, data []byte) (kind, text string) {
 	lower := strings.ToLower(name)
 	if strings.HasPrefix(strings.ToLower(mime), "image/") {
 		return "image", ""
+	}
+	switch strings.ToLower(filepath.Ext(lower)) {
+	case ".docx":
+		return "docx", clipText(docxText(data))
+	case ".xlsx":
+		return "xlsx", clipText(xlsxText(data))
+	case ".pptx":
+		return "pptx", clipText(pptxText(data))
+	case ".pdf":
+		return "pdf", clipText(pdfText(data))
+	case ".zip":
+		return "archive", clipText(zipListing(data))
 	}
 	if !looksText(lower, mime, data) {
 		return "binary", ""
@@ -189,7 +207,7 @@ func looksText(name, mime string, data []byte) bool {
 	if len(probe) > 4096 {
 		probe = probe[:4096]
 	}
-	if strings.IndexByte(string(probe), 0) >= 0 {
+	if bytes.IndexByte(probe, 0) >= 0 {
 		return false
 	}
 	return utf8.Valid(probe)

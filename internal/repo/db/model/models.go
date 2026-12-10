@@ -16,6 +16,9 @@ type V2Session struct {
 	Status int `gorm:"column:status;default:0;index:idx_v2s_user_status,priority:2"`
 	// EnabledMCPTools 启用的 MCP 工具名列表（JSON 数组字符串）。
 	EnabledMCPTools string `gorm:"column:enabled_mcp_tools;type:text"`
+	// Pinned 置顶：列表排序优先于 updated_at，跨设备一致。
+	Pinned   bool       `gorm:"column:pinned;default:false"`
+	PinnedAt *time.Time `gorm:"column:pinned_at"`
 	// CancelRequestedAt 请求取消时间；非空 = 会话流需尽快终止。
 	CancelRequestedAt *time.Time `gorm:"column:cancel_requested_at"`
 	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime"`

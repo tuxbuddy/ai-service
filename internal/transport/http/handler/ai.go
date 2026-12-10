@@ -79,6 +79,7 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	g.GET("/sessions/summary", sessionSummary(deps))
 	g.POST("/sessions/delete", sessionDelete(deps))
 	g.POST("/sessions/rename", sessionRename(deps))
+	g.POST("/sessions/pin", sessionPin(deps))
 
 	// 聊天域。
 	g.POST("/chat", chatStream(deps))
@@ -97,6 +98,8 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 
 	// 能力 / 健康 / 指标域。
 	g.GET("/tools", aiTools(deps))
+	g.GET("/rag/documents", ragDocuments(deps))
+	g.GET("/rag/chunk", ragChunk(deps))
 	g.GET("/health", aiHealth(deps))
 	g.GET("/suggested-questions", suggestedQuestions(deps))
 	g.GET("/models", aiModels(deps))
@@ -562,6 +565,68 @@ func sessionRename(d *AiDeps) app.HandlerFunc {
 			return
 		}
 		respOK(c, map[string]any{"session_id": body.SessionID, "title": title})
+	}
+}
+
+// sessionPin 置顶/取消置顶：跨设备一致（前端本地置顶只作降级）。
+// 归属校验与对话一致——不能凭 session_id 操作他人会话。
+func sessionPin(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			SessionID string `json:"session_id"`
+			Pinned    bool   `json:"pinned"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || strings.TrimSpace(body.SessionID) == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		sess, err := d.Sessions.GetSession(ctx, body.SessionID)
+		if err != nil {
+			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+			return
+		}
+		if uid := currentUserID(c); sess.UserID != "" && uid != "" && sess.UserID != uid {
+			respError(ctx, c, http.StatusForbidden, "FORBIDDEN", "session belongs to another user")
+			return
+		}
+		if err := d.Sessions.SetPinned(ctx, body.SessionID, body.Pinned); err != nil {
+			respError(ctx, c, http.StatusInternalServerError, "PIN_FAILED", err.Error())
+			return
+		}
+		respOK(c, map[string]any{"session_id": body.SessionID, "pinned": body.Pinned})
+	}
+}
+
+// ragDocuments 语料清单：知识库面板与"引用来自哪篇"的解释入口。
+func ragDocuments(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if d.RAG == nil {
+			respOK(c, map[string]any{"documents": []any{}, "stats": ragStats(d)})
+			return
+		}
+		respOK(c, map[string]any{"documents": d.RAG.Documents(), "stats": ragStats(d)})
+	}
+}
+
+// ragChunk 取某文档某块全文，用于引用溯源；找不到就 404，不返回近似内容。
+func ragChunk(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		doc := strings.TrimSpace(string(c.QueryArgs().Peek("doc")))
+		if doc == "" {
+			respError(ctx, c, http.StatusBadRequest, "MISSING_DOC", "doc is required")
+			return
+		}
+		index, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("index")), "0"))
+		if d.RAG == nil {
+			respError(ctx, c, http.StatusServiceUnavailable, "RAG_DISABLED", "knowledge base is not configured")
+			return
+		}
+		chunk, ok := d.RAG.ChunkAt(doc, index)
+		if !ok {
+			respError(ctx, c, http.StatusNotFound, "CHUNK_NOT_FOUND", "chunk not found")
+			return
+		}
+		respOK(c, map[string]any{"chunk": chunk})
 	}
 }
 

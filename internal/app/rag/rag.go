@@ -19,10 +19,20 @@ import (
 
 // Chunk 一条可检索片段。
 type Chunk struct {
-	Doc   string  `json:"doc"`
+	Doc string `json:"doc"`
+	// Index 块在该文档内的序号（从 0 起）：前端据此回到原文核对。
+	Index int     `json:"index"`
 	Title string  `json:"title"`
 	Text  string  `json:"text"`
 	Score float64 `json:"score"`
+}
+
+// Document 语料文档概要（知识库面板/引用溯源用）。
+type Document struct {
+	Doc    string `json:"doc"`
+	Title  string `json:"title"`
+	Chunks int    `json:"chunks"`
+	Chars  int    `json:"chars"`
 }
 
 // 分块参数：900 字上限、120 字重叠——运维文档常见"参数表 + 步骤"混排，
@@ -35,6 +45,7 @@ const (
 
 type indexedChunk struct {
 	doc   string
+	index int
 	title string
 	text  string
 	tf    map[string]int
@@ -64,8 +75,20 @@ func NewIndex(dir string) (*Index, error) {
 	}
 	var docs []string
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return nil // 单个坏文件/坏目录不中断整库构建
+		}
+		// ConfigMap 挂载用 ..data/..2026_xx 做原子切换：跳过以 . 开头的临时目录与
+		// 符号链接，否则同一篇语料会被索引两次（线上实测 6 篇变 12 篇），
+		// 引用里还会带上 "..2026_12_10_.../" 这种噪音路径。
+		if strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
 		}
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".md", ".txt", ".rst", ".yaml", ".yml":
@@ -107,13 +130,18 @@ func BuildFromDocs(docs map[string]string) *Index {
 
 func (idx *Index) addDocument(doc, body string) {
 	title := documentTitle(doc, body)
-	for _, text := range splitChunks(body) {
+	for i, text := range splitChunks(body) {
 		tf := map[string]int{}
 		for _, tok := range tokenize(text) {
 			tf[tok]++
 		}
+		// 标题/文档名加权：运维文档里"备份""端口"常常只出现在标题，
+		// 正文未必重复，不加权就会漏召回。权重只影响打分，不进 len 归一化。
+		for _, tok := range tokenize(title + " " + doc) {
+			tf[tok] += 2
+		}
 		idx.chunks = append(idx.chunks, indexedChunk{
-			doc: doc, title: title, text: text, tf: tf, len: tokenCount(tf),
+			doc: doc, index: i, title: title, text: text, tf: tf, len: tokenCount(tf),
 		})
 	}
 }
@@ -165,6 +193,7 @@ func (idx *Index) Search(query string, k int) []Chunk {
 	if len(tokens) == 0 {
 		return nil
 	}
+	weighted := expandQuery(tokens)
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
@@ -173,25 +202,126 @@ func (idx *Index) Search(query string, k int) []Chunk {
 	hits := make([]Chunk, 0, k)
 	for _, c := range idx.chunks {
 		score := 0.0
-		for _, tok := range tokens {
-			f := float64(c.tf[tok])
+		for _, wt := range weighted {
+			f := float64(c.tf[wt.tok])
 			if f == 0 {
 				continue
 			}
-			idf := math.Log(1 + (n-float64(idx.df[tok])+0.5)/(float64(idx.df[tok])+0.5))
+			idf := math.Log(1 + (n-float64(idx.df[wt.tok])+0.5)/(float64(idx.df[wt.tok])+0.5))
 			denom := f + k1*(1-b+b*float64(c.len)/math.Max(idx.avgLen, 1))
-			score += idf * f * (k1 + 1) / denom
+			score += wt.w * idf * f * (k1 + 1) / denom
 		}
 		if score <= 0 {
 			continue
 		}
-		hits = append(hits, Chunk{Doc: c.doc, Title: c.title, Text: snippet(c.text, tokens, 320), Score: score})
+		hits = append(hits, Chunk{
+			Doc: c.doc, Index: c.index, Title: c.title,
+			Text: snippet(c.text, tokens, 320), Score: score,
+		})
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 	if len(hits) > k {
 		hits = hits[:k]
 	}
 	return hits
+}
+
+// Documents 语料文档概要（按名称排序），供知识库面板与引用溯源使用。
+func (idx *Index) Documents() []Document {
+	if idx == nil {
+		return nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	type acc struct {
+		title  string
+		chunks int
+		chars  int
+	}
+	m := map[string]*acc{}
+	var order []string
+	for _, c := range idx.chunks {
+		a, ok := m[c.doc]
+		if !ok {
+			a = &acc{title: c.title}
+			m[c.doc] = a
+			order = append(order, c.doc)
+		}
+		a.chunks++
+		a.chars += len([]rune(c.text))
+	}
+	sort.Strings(order)
+	out := make([]Document, 0, len(order))
+	for _, d := range order {
+		out = append(out, Document{Doc: d, Title: m[d].title, Chunks: m[d].chunks, Chars: m[d].chars})
+	}
+	return out
+}
+
+// ChunkAt 取某文档第 index 块全文；不存在返回 false（接口层回 404，不编造内容）。
+func (idx *Index) ChunkAt(doc string, index int) (Chunk, bool) {
+	if idx == nil || doc == "" || index < 0 {
+		return Chunk{}, false
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	for _, c := range idx.chunks {
+		if c.doc == doc && c.index == index {
+			return Chunk{Doc: c.doc, Index: c.index, Title: c.title, Text: c.text}, true
+		}
+	}
+	return Chunk{}, false
+}
+
+// ---------- 查询扩展 ----------
+
+// 运维口语与产品名经常一词两形；只做小表映射，不做语义推断。
+// 扩展词以 0.5 权重参与打分：能补召回，但不会盖过用户原词。
+var synonyms = map[string][]string{
+	"k8s": {"kubernetes"}, "kubernetes": {"k8s"},
+	"部署": {"安装", "deploy"}, "安装": {"部署", "install"},
+	"备份": {"backup"}, "恢复": {"restore", "recovery"},
+	"日志": {"log", "logs"}, "仓库": {"repository", "repo"},
+	"主机": {"host", "server", "node"}, "节点": {"node"},
+	"集群": {"cluster"}, "监控": {"monitor", "metrics"},
+	"诊断": {"diagnose", "diag"}, "镜像": {"image"},
+	"配置": {"config", "configuration"}, "端口": {"port"},
+	"证书": {"cert", "certificate", "tls"}, "权限": {"permission", "rbac"},
+	"调度": {"schedule", "cron"}, "存储": {"storage", "volume"},
+	"网络": {"network", "cni"}, "升级": {"upgrade"},
+}
+
+type weightedToken struct {
+	tok string
+	w   float64
+}
+
+// expandQuery 原词权重 1，同义词权重 0.5；去重并按 3 倍上限截断，
+// 避免长问句把打分表撑爆（单次查询仍是毫秒级）。
+func expandQuery(tokens []string) []weightedToken {
+	seen := make(map[string]bool, len(tokens)*3)
+	out := make([]weightedToken, 0, len(tokens)*2)
+	for _, t := range tokens {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, weightedToken{tok: t, w: 1})
+	}
+	for _, t := range tokens {
+		for _, alt := range synonyms[t] {
+			alt = strings.ToLower(alt)
+			if seen[alt] {
+				continue
+			}
+			seen[alt] = true
+			out = append(out, weightedToken{tok: alt, w: 0.5})
+		}
+	}
+	if limit := len(tokens) * 3; len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // ---------- 内部工具 ----------

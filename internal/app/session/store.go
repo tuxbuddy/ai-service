@@ -29,7 +29,9 @@ type Session struct {
 	Summary         string    `json:"summary"`
 	Status          int       `json:"status"`
 	EnabledMCPTools []string  `json:"enabled_mcp_tools,omitempty"`
-	CancelRequested bool      `json:"cancel_requested"`
+	Pinned          bool       `json:"pinned"`
+	PinnedAt        *time.Time `json:"pinned_at,omitempty"`
+	CancelRequested bool       `json:"cancel_requested"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
@@ -68,6 +70,8 @@ func toModel(s *Session) *model.V2Session {
 		Title:           s.Title,
 		Summary:         s.Summary,
 		Status:          s.Status,
+		Pinned:          s.Pinned,
+		PinnedAt:        s.PinnedAt,
 		EnabledMCPTools: string(raw),
 	}
 }
@@ -82,6 +86,8 @@ func fromModel(m *model.V2Session) *Session {
 		Title:           m.Title,
 		Summary:         m.Summary,
 		Status:          m.Status,
+		Pinned:          m.Pinned,
+		PinnedAt:        m.PinnedAt,
 		EnabledMCPTools: tools,
 		CancelRequested: m.CancelRequestedAt != nil,
 		CreatedAt:       m.CreatedAt,
@@ -150,7 +156,7 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit, offset i
 		q = q.Where("user_id = ?", userID)
 	}
 	var rows []model.V2Session
-	if err := q.Order("updated_at DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+	if err := q.Order("pinned DESC, updated_at DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]*Session, 0, len(rows))
@@ -170,7 +176,7 @@ func (s *Store) SearchSessions(ctx context.Context, keyword string, limit int) (
 		Where("title LIKE ? OR summary LIKE ? OR session_id IN (?)", like, like,
 			s.db.Model(&model.V2SessionMessage{}).
 				Select("session_id").Where("content LIKE ?", like)).
-		Order("updated_at DESC").Limit(limit).
+		Order("pinned DESC, updated_at DESC").Limit(limit).
 		Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -181,6 +187,25 @@ func (s *Store) SearchSessions(ctx context.Context, keyword string, limit int) (
 	}
 	s.backfillTitles(ctx, out)
 	return out, nil
+}
+
+// SetPinned 置顶/取消置顶。用 UpdateColumns 而非 Updates：置顶是元数据变更，
+// 不应改写 updated_at（否则取消置顶会让会话跳到"最近活跃"第一位）。
+func (s *Store) SetPinned(ctx context.Context, sessionID string, pinned bool) error {
+	updates := map[string]any{"pinned": pinned, "pinned_at": nil}
+	if pinned {
+		now := time.Now()
+		updates["pinned_at"] = &now
+	}
+	res := s.db.WithContext(ctx).Model(&model.V2Session{}).
+		Where("session_id = ?", sessionID).UpdateColumns(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
 }
 
 // DeleteSession 删除会话及其消息 / involved agents（事务）。

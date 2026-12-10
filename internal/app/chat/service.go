@@ -582,7 +582,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		}})
 		for _, h := range ragHits {
 			emit(out, Event{Type: EventCitation, Data: map[string]any{
-				"title": h.Title, "doc": h.Doc, "content": h.Text, "score": h.Score, "source": "kb",
+				"title": h.Title, "doc": h.Doc, "index": h.Index, "content": h.Text, "score": h.Score, "source": "kb",
 			}})
 		}
 	}
