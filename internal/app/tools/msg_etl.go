@@ -15,7 +15,7 @@ import (
 )
 
 // MsgETLClient 时序指标旁路客户端：旧 旧系统 msg-etl 的 tRPC JSON 面板
-// （/trpc.ocmanager.msg_etl.Metrics/*）。响应信封 {"success":bool,"data":...}。
+// （/trpc.manage.msg_etl.Metrics/*）。响应信封 {"success":bool,"data":...}。
 // 鉴权转发用户 JWT（对齐上游 head_key 行为）。
 type MsgETLClient struct {
 	baseURL    string
@@ -40,7 +40,7 @@ func (c *MsgETLClient) call(ctx context.Context, method string, reqBody any, tct
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/trpc.ocmanager.msg_etl.Metrics/"+method, strings.NewReader(string(payload)))
+		c.baseURL+"/trpc.manage.msg_etl.Metrics/"+method, strings.NewReader(string(payload)))
 	if err != nil {
 		return nil, err
 	}

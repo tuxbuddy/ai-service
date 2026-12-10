@@ -123,10 +123,10 @@ type LLMConfig struct {
 
 // IntegrationConfig 可选外部集成；Host/BaseURL 为空 = 该集成关闭，运行时不拨号。
 type IntegrationConfig struct {
-	// Manager 管控面（manage-service / 旧系统控制面 语义 REST）。启用 ocm_* 工具。
+	// Manager 管控面（manage-service / 旧系统控制面 语义 REST）。启用 manage_* 工具。
 	ManagerBaseURL string
 	ManagerToken   string
-	// MsgETL 时序指标旁路（legacy /trpc.ocmanager.msg_etl.Metrics/*）。启用 ai_metrics_* 工具。
+	// MsgETL 时序指标旁路（legacy /trpc.manage.msg_etl.Metrics/*）。启用 ai_metrics_* 工具。
 	MsgETLBaseURL string
 	// PermissionProvider 上游密钥解析（query_jwt_secret）；空 = 使用本地 JWTSecret。
 	PermissionProviderURL string

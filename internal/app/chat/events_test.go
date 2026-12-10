@@ -9,7 +9,7 @@ import (
 // 老回放按 id / content / error(bool)。两组字段必须同时存在，
 // 少一组就会退化成"工具卡红叉 false"或"回放看不到结果"。
 func TestToolResultDataContract(t *testing.T) {
-	ok := ToolResultData("call_1", "ocm_list_projects", `{"list":[]}`, nil, 9)
+	ok := ToolResultData("call_1", "manage_list_projects", `{"list":[]}`, nil, 9)
 	if ok["tool_call_id"] != "call_1" || ok["id"] != "call_1" {
 		t.Fatalf("tool call id missing: %+v", ok)
 	}
@@ -23,7 +23,7 @@ func TestToolResultDataContract(t *testing.T) {
 		t.Fatalf("ok path must not carry error_message: %+v", ok)
 	}
 
-	failed := ToolResultData("call_2", "ocm_describe_instance", "boom", errors.New("upstream 502"), 120)
+	failed := ToolResultData("call_2", "manage_describe_instance", "boom", errors.New("upstream 502"), 120)
 	if failed["success"] != false || failed["error"] != true {
 		t.Fatalf("failed semantics wrong: %+v", failed)
 	}

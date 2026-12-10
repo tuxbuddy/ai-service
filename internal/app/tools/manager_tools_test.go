@@ -30,7 +30,7 @@ func TestListInstancesToolPathAndUnwrap(t *testing.T) {
 		t.Fatal("manager tools should register")
 	}
 
-	out, err := reg.Execute(context.Background(), "ocm_list_instances",
+	out, err := reg.Execute(context.Background(), "manage_list_instances",
 		json.RawMessage(`{"status":"allowed","keyword":"node a","page_size":"5000"}`),
 		&ToolContext{RawJWT: "user-jwt"})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestListInstancesToolPathAndUnwrap(t *testing.T) {
 		t.Fatalf("unexpected all-instances path: %s", gotPath)
 	}
 
-	out, err = reg.Execute(context.Background(), "ocm_list_instances",
+	out, err = reg.Execute(context.Background(), "manage_list_instances",
 		json.RawMessage(`{"project_id":"7"}`), &ToolContext{RawJWT: "user-jwt"})
 	if err != nil {
 		t.Fatalf("execute project: %v", err)
@@ -59,7 +59,7 @@ func TestListInstancesToolPathAndUnwrap(t *testing.T) {
 	}
 
 	// 未显式给 project_id 时沿用控制台当前项目（ToolContext.ProjectID）。
-	if _, err = reg.Execute(context.Background(), "ocm_list_instances",
+	if _, err = reg.Execute(context.Background(), "manage_list_instances",
 		json.RawMessage(`{}`), &ToolContext{RawJWT: "user-jwt", ProjectID: "7"}); err != nil {
 		t.Fatalf("execute ctx project: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestListProjectsTool(t *testing.T) {
 
 	reg := NewRegistry()
 	RegisterManagerTools(reg, &conf.IntegrationConfig{ManagerBaseURL: srv.URL})
-	out, err := reg.Execute(context.Background(), "ocm_list_projects",
+	out, err := reg.Execute(context.Background(), "manage_list_projects",
 		json.RawMessage(`{"keyword":"43 集群"}`), &ToolContext{RawJWT: "jwt"})
 	if err != nil {
 		t.Fatalf("execute: %v", err)

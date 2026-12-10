@@ -21,7 +21,7 @@ executor:
 ansible:
   port: 22
 `
-	os.Setenv("TMS", "http://ocm-api:8080")
+	os.Setenv("TMS", "http://manage-service:8080")
 	os.Setenv("TMS_USER_ID", "diaglite")
 	t.Cleanup(func() { os.Unsetenv("TMS"); os.Unsetenv("TMS_USER_ID") })
 
@@ -35,8 +35,8 @@ ansible:
 	if c.ExecutorBackend() != "tms" {
 		t.Errorf("backend=%s want tms", c.ExecutorBackend())
 	}
-	if c.Executor.TMS.BaseURL != "http://ocm-api:8080" {
-		t.Errorf("base_url=%s want http://ocm-api:8080 (env expanded)", c.Executor.TMS.BaseURL)
+	if c.Executor.TMS.BaseURL != "http://manage-service:8080" {
+		t.Errorf("base_url=%s want http://manage-service:8080 (env expanded)", c.Executor.TMS.BaseURL)
 	}
 	if c.Executor.TMS.UserID != "diaglite" {
 		t.Errorf("user_id=%s want diaglite", c.Executor.TMS.UserID)

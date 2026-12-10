@@ -1,13 +1,12 @@
 # ai-service
 
-终端 AI 基础服务（原 OpenCloudOS AI-Service 的 Go 重写）：AI 对话（OpenAI 兼容
+终端 AI 基础服务：AI 对话（OpenAI 兼容
 SSE 流式）、工具编排（ReAct 循环）、机器记忆、监控诊断集成、MCP、技能。
 基于 oekit + CloudWeGo Hertz，单二进制 + 默认 SQLite 即可运行，
 Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
-> 迁移自 https://gitee.com/OpenCloudOS/ocai-service（Python FastAPI，GPL-2.0），
-> 按 manage-service 的 oekit 基建模式原生化重写。`ops-mate` 的 diaglite / diagagent
-> 随本仓库以 `cmd/diaglite`、`cmd/diagagent` 二进制分发（internal/diag）。
+诊断链路以 `cmd/diaglite`（任务网关）、`cmd/diagagent`（多轮诊断）两个二进制
+随本仓库分发，实现位于 `internal/diag`。
 
 ## 功能域
 
@@ -19,7 +18,7 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 | 工具编排 | ReAct 循环（max_tool_hops 上限、观察截断 16k）、工具确认流（user_confirm + POST /confirm，TTL 600s） |
 | 内置工具 | `update_memory` / `list_memories`（机器记忆）、`use_skill`（技能） |
 | diag 工具 | `diagnose_machine` / `get_diagnosis_session` / `list_recent_diagnosis_sessions` / `list_diagnosis_presets` / `search_diagnosis_kb`（需 DIAGAGENT_BASE_URL） |
-| manager 工具 | `ocm_list_instance_ips` / `ocm_describe_instance` / `ocm_list_instance_packages` / `ocm_list_instance_system_args` / `ocm_list_instance_patches` / `ocm_list_metrics_meta`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
+| manager 工具 | `manage_list_instance_ips` / `manage_describe_instance` / `manage_list_instance_packages` / `manage_list_instance_system_args` / `manage_list_instance_patches` / `manage_list_metrics_meta`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
 | MCP | Claude Desktop 兼容 `mcp.json`（stdio 传输），工具以 `{server}_{tool}` 注册；`GET /tools` 输出工具目录（kind/read_only/needs_confirm） |
 | 知识库检索 | 语料目录 → 分块 → BM25（中文二元词）；`enable_retrieval` 命中时回传 `retrieval`/`citation` 事件并把检索结果注入本轮输入（不落用户消息） |
 | 附件 | `POST /api/v2/ai/attachments`（multipart，≤10MB）：文本类解析原文、图片/二进制只标记；`attachment_ids` 随对话提交，正文只进本轮 LLM 输入 |
@@ -47,7 +46,7 @@ make run              # 本地运行（默认 sqlite：data/ai-service.db，端�
 | `AUTH_JWT_SECRET` | JWT 密钥（release 模式必填） | 空（dev 无鉴权，告警） |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容上游 | 空=对话接口报未配置 |
 | `DIAGAGENT_BASE_URL` / `DIAGLITE_BASE_URL` | 诊断集成（启用 diag 工具组） | 空=关闭 |
-| `MANAGER_BASE_URL` / `MANAGER_TOKEN` | 管控面集成（启用 ocm_* 工具） | 空=关闭 |
+| `MANAGER_BASE_URL` / `MANAGER_TOKEN` | 管控面集成（启用 manage_* 工具） | 空=关闭 |
 | `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
 | `AGENT_CORPUS_DIR` | 本地知识库语料目录（.md/.txt/.yaml） | `corpus`（不存在则关闭检索） |
 | `AGENT_ATTACHMENT_DIR` | 聊天附件落盘目录 | `data/attachments` |
@@ -84,4 +83,4 @@ make lint        # golangci-lint
 
 ## License
 
-GPL-2.0（沿用上游 ai-service 许可证）。
+内部专有软件，未经授权不得分发。

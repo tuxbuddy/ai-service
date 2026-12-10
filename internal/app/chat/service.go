@@ -1006,7 +1006,7 @@ func (s *Service) executeTool(ctx context.Context, name string, args json.RawMes
 //
 // 同时兼容两套契约：
 //   - 控制台现行：approved（true 立即执行 / false 只清理）；
-//   - 原版 ocai-service：selected_values + input_text + cancelled（多选与自由输入）。
+//   - 旧版控制台：selected_values + input_text + cancelled（多选与自由输入）。
 //
 // 两者同时出现时以 selected_values/cancelled 为准——它们语义更具体。
 type ConfirmDecision struct {

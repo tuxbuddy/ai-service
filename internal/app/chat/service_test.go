@@ -549,7 +549,7 @@ func TestBuildMessagesSkipsEmptyAssistant(t *testing.T) {
 	}
 }
 
-// 原版 ocai-service 的确认契约：selected_values + input_text + cancelled。
+// 旧版控制台的确认契约：selected_values + input_text + cancelled。
 // 新控制台仍可只发 approved，两条路径必须落到同一决策上。
 func TestConfirmDecisionNormalize(t *testing.T) {
 	cases := []struct {

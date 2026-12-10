@@ -35,7 +35,7 @@ exit $rc
 `
 
 // legacyWrapperScript 是 tar_gz 形态的 run.sh（归档内唯一文件）。
-// legacy TCP 通道 agent 解包制品后以 `sh run.sh "$1"` 执行（ocm-agent run_artifact
+// legacy TCP 通道 agent 解包制品后以 `sh run.sh "$1"` 执行（旧版 agent 的 run_artifact
 // 协议），脚本体与上游 ai diaglite TMS wrapper 保持逐字节一致。
 const legacyWrapperScript = wrapperScript
 

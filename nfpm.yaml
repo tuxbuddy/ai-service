@@ -15,7 +15,7 @@ description: >
   Rocky and OpenCloudOS.
 vendor: TuxAI Service Project
 homepage: https://github.com/tuxbuddy/ai-service
-license: GPL-2.0
+license: Proprietary
 
 contents:
   - src: bin/ai-service

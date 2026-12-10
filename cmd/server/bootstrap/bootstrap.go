@@ -40,6 +40,27 @@ import (
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
+// BuildInfo 由 main 通过 SetBuildInfo 注入（ldflags -X main.version/commit/buildDate）。
+// 默认值走本地 go run，一眼能看出不是发布产物。
+var BuildInfo = struct {
+	Version string
+	Commit  string
+	Date    string
+}{Version: "dev", Commit: "unknown", Date: "unknown"}
+
+// SetBuildInfo 在 Run 之前调用；空值保留默认，避免把空串写进健康检查。
+func SetBuildInfo(version, commit, date string) {
+	if version != "" {
+		BuildInfo.Version = version
+	}
+	if commit != "" {
+		BuildInfo.Commit = commit
+	}
+	if date != "" {
+		BuildInfo.Date = date
+	}
+}
+
 func Run() error {
 	cfg, err := conf.Load()
 	if err != nil {

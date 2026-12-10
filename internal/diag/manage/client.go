@@ -1,7 +1,7 @@
 // Package manage 实现 diaglite 的 manage-service 执行后端。
 //
 // 与上游 ai 的 tms 后端（经 旧系统控制面 TMS 下发 run_artifact，最终由 旧系统
-// 的 TCP 帧 + mTLS 通道推给 ocm-agent）语义对齐，但直接对接 tuxbuddy 生态的
+// 的 TCP 帧 + mTLS 通道推给旧版 agent）语义对齐，但直接对接 tuxbuddy 生态的
 // manage-service 原生 REST：
 //
 //	POST /api/v1/artifacts                      上传通用 runner 制品（sha256/md5 CAS）

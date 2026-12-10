@@ -7,7 +7,7 @@ import (
 )
 
 // ConfirmProbeEnv 是确认演练工具的开关（=1 时注册 confirm_probe）。
-// 43 环境目前只有 ocm_* 只读工具，没有需要二次确认的写操作；用这个无副作用的
+// 43 环境目前只有 manage_* 只读工具，没有需要二次确认的写操作；用这个无副作用的
 // 演练工具验证「挂起 → 确认卡片 → 批准/拒绝 → 继续执行」整条链路。
 const ConfirmProbeEnv = "AI_CONFIRM_PROBE"
 

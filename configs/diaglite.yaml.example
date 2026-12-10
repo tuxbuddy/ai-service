@@ -18,7 +18,7 @@ executor:
     # wrapper_format: tar_gz         # tar_gz（默认）= tar.gz 内含 run.sh，兼容 legacy TCP 通道 agent；
     #                                # raw = 单文件脚本，适用于 control_plane HTTP 模式 agent
   tms:
-    base_url: "${TMS}"            # 默认 http://127.0.0.1:8080；Docker 内用 http://ocm-api:8080
+    base_url: "${TMS}"            # 默认 http://127.0.0.1:8080；Docker 内用 http://manage-service:8080
     user_id: "${TMS_USER_ID}"     # X-User-Name 审计标识；默认 diaglite
     timeout_seconds: 300          # 任务级超时，上限 1800
     # artifact_md5_x86: "..."      # 通用 run.sh 制品 md5；留空则首次执行时自动上传并缓存

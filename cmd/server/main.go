@@ -15,6 +15,8 @@ var (
 )
 
 func main() {
+	// 构建指纹进 /health：发布守护用它判断"线上跑的是不是我这一版"。
+	bootstrap.SetBuildInfo(version, commit, buildDate)
 	if err := bootstrap.Run(); err != nil {
 		os.Exit(1)
 	}

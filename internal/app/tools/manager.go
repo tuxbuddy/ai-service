@@ -196,40 +196,40 @@ func (t *agentPathTool) Execute(ctx context.Context, args json.RawMessage, tctx 
 	return t.client.get(ctx, "/api/v1/agents/"+id+t.suffix, tctx)
 }
 
-// OCMListInstancePatchesTool 补丁清单（管控面暂未提供 REST 时返回说明）。
-type OCMListInstancePatchesTool struct{ Client *ManagerClient }
+// ManagerListInstancePatchesTool 补丁清单（管控面暂未提供 REST 时返回说明）。
+type ManagerListInstancePatchesTool struct{ Client *ManagerClient }
 
-func (t *OCMListInstancePatchesTool) Name() string { return "ocm_list_instance_patches" }
-func (t *OCMListInstancePatchesTool) Description() string {
+func (t *ManagerListInstancePatchesTool) Name() string { return "manage_list_instance_patches" }
+func (t *ManagerListInstancePatchesTool) Description() string {
 	return "查询实例补丁清单。注意：当前管控面版本未暴露补丁清单接口。"
 }
-func (t *OCMListInstancePatchesTool) Parameters() json.RawMessage {
+func (t *ManagerListInstancePatchesTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"agent_id": map[string]any{"type": "string", "description": "实例（agent）ID"},
 	})
 }
 
-func (t *OCMListInstancePatchesTool) Execute(_ context.Context, _ json.RawMessage, _ *ToolContext) (any, error) {
+func (t *ManagerListInstancePatchesTool) Execute(_ context.Context, _ json.RawMessage, _ *ToolContext) (any, error) {
 	return map[string]any{
 		"patches": []any{},
-		"note":    "manager 后端未提供补丁清单 REST；可通过 ocm_describe_instance 查看资产信息",
+		"note":    "manager 后端未提供补丁清单 REST；可通过 manage_describe_instance 查看资产信息",
 	}, nil
 }
 
-// OCMListMetricsMetaTool 指标元数据。
-type OCMListMetricsMetaTool struct{ Client *ManagerClient }
+// ManagerListMetricsMetaTool 指标元数据。
+type ManagerListMetricsMetaTool struct{ Client *ManagerClient }
 
-func (t *OCMListMetricsMetaTool) Name() string { return "ocm_list_metrics_meta" }
-func (t *OCMListMetricsMetaTool) Description() string {
+func (t *ManagerListMetricsMetaTool) Name() string { return "manage_list_metrics_meta" }
+func (t *ManagerListMetricsMetaTool) Description() string {
 	return "列出管控面采集的指标元数据（名称/描述/标签）。"
 }
-func (t *OCMListMetricsMetaTool) Parameters() json.RawMessage {
+func (t *ManagerListMetricsMetaTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"keyword": map[string]any{"type": "string", "description": "可选名称过滤"},
 	})
 }
 
-func (t *OCMListMetricsMetaTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+func (t *ManagerListMetricsMetaTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
 	var in struct {
 		Keyword string `json:"keyword"`
 	}
@@ -241,20 +241,20 @@ func (t *OCMListMetricsMetaTool) Execute(ctx context.Context, args json.RawMessa
 	return t.Client.get(ctx, path, tctx)
 }
 
-// OCMListProjectsTool 项目（部门）列表：把项目名映射成 ID，供按项目统计实例使用。
-type OCMListProjectsTool struct{ Client *ManagerClient }
+// ManagerListProjectsTool 项目（部门）列表：把项目名映射成 ID，供按项目统计实例使用。
+type ManagerListProjectsTool struct{ Client *ManagerClient }
 
-func (t *OCMListProjectsTool) Name() string { return "ocm_list_projects" }
-func (t *OCMListProjectsTool) Description() string {
+func (t *ManagerListProjectsTool) Name() string { return "manage_list_projects" }
+func (t *ManagerListProjectsTool) Description() string {
 	return "列出当前用户可见的项目（部门）及其 ID。需要按项目统计或查询主机时，先用它拿到 project_id。"
 }
-func (t *OCMListProjectsTool) Parameters() json.RawMessage {
+func (t *ManagerListProjectsTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"keyword": map[string]any{"type": "string", "description": "可选：按项目名称/英文简称过滤"},
 	})
 }
 
-func (t *OCMListProjectsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+func (t *ManagerListProjectsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
 	var in struct {
 		Keyword string `json:"keyword"`
 	}
@@ -266,15 +266,15 @@ func (t *OCMListProjectsTool) Execute(ctx context.Context, args json.RawMessage,
 	return t.Client.get(ctx, path, tctx)
 }
 
-// OCMListInstancesTool 实例列表：支持按项目/状态/关键字过滤，是主机计数与在线率统计的入口。
-type OCMListInstancesTool struct{ Client *ManagerClient }
+// ManagerListInstancesTool 实例列表：支持按项目/状态/关键字过滤，是主机计数与在线率统计的入口。
+type ManagerListInstancesTool struct{ Client *ManagerClient }
 
-func (t *OCMListInstancesTool) Name() string { return "ocm_list_instances" }
-func (t *OCMListInstancesTool) Description() string {
+func (t *ManagerListInstancesTool) Name() string { return "manage_list_instances" }
+func (t *ManagerListInstancesTool) Description() string {
 	return "分页列出受管主机（实例）：主机名、IP、状态、所属项目/环境、最后心跳。可按项目、状态、关键字过滤，" +
 		"用于统计主机总数以及在线/离线/封禁数量。未给 project_id 时返回当前用户可见的全部主机。"
 }
-func (t *OCMListInstancesTool) Parameters() json.RawMessage {
+func (t *ManagerListInstancesTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"project_id": map[string]any{"type": "string", "description": "项目（部门）ID；省略则用当前项目，仍为空时查全部可见项目"},
 		"status":     map[string]any{"type": "string", "description": "状态过滤：allowed（准入）/blocked（封禁）"},
@@ -284,7 +284,7 @@ func (t *OCMListInstancesTool) Parameters() json.RawMessage {
 	})
 }
 
-func (t *OCMListInstancesTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+func (t *ManagerListInstancesTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
 	var in struct {
 		ProjectID string `json:"project_id"`
 		Status    string `json:"status"`
@@ -332,25 +332,25 @@ func clampInt(raw string, fallback, min, max int) int {
 	return n
 }
 
-// RegisterManagerTools 组装 ocm_* 工具；ManagerBaseURL 未配置时跳过。
+// RegisterManagerTools 组装 manage_* 工具；ManagerBaseURL 未配置时跳过。
 func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	client := NewManagerClient(cfg)
 	if client == nil {
 		return false
 	}
 	for _, spec := range []agentPathTool{
-		{name: "ocm_list_instance_ips", desc: "查询管控面上某实例的全部 IP（内网/外网/额外映射）。", suffix: "/ips"},
-		{name: "ocm_describe_instance", desc: "查询实例详情（主机名/系统/内核/资产信息）。", suffix: ""},
-		{name: "ocm_list_instance_packages", desc: "查询实例的软件包清单（来自 agent 上报的 inventory）。", suffix: "/packages"},
-		{name: "ocm_list_instance_system_args", desc: "查询实例的系统参数（sysctl/system args，来自 inventory）。", suffix: "/inventory"},
+		{name: "manage_list_instance_ips", desc: "查询管控面上某实例的全部 IP（内网/外网/额外映射）。", suffix: "/ips"},
+		{name: "manage_describe_instance", desc: "查询实例详情（主机名/系统/内核/资产信息）。", suffix: ""},
+		{name: "manage_list_instance_packages", desc: "查询实例的软件包清单（来自 agent 上报的 inventory）。", suffix: "/packages"},
+		{name: "manage_list_instance_system_args", desc: "查询实例的系统参数（sysctl/system args，来自 inventory）。", suffix: "/inventory"},
 	} {
 		spec := spec
 		spec.client = client
 		r.Register(&spec)
 	}
-	r.Register(&OCMListInstancePatchesTool{Client: client})
-	r.Register(&OCMListMetricsMetaTool{Client: client})
-	r.Register(&OCMListProjectsTool{Client: client})
-	r.Register(&OCMListInstancesTool{Client: client})
+	r.Register(&ManagerListInstancePatchesTool{Client: client})
+	r.Register(&ManagerListMetricsMetaTool{Client: client})
+	r.Register(&ManagerListProjectsTool{Client: client})
+	r.Register(&ManagerListInstancesTool{Client: client})
 	return true
 }

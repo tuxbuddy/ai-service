@@ -12,7 +12,7 @@ import (
 
 func TestAIMetricsSeries(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/trpc.ocmanager.msg_etl.Metrics/ListMetricsSeries", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/trpc.manage.msg_etl.Metrics/ListMetricsSeries", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body["start"] != "2026-01-02T15:00:00Z" {

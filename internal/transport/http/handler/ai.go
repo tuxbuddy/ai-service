@@ -38,6 +38,10 @@ type AiDeps struct {
 	RAG                *rag.Index
 	SuggestedQuestions []string
 	Version            string
+	// BuildCommit/BuildDate 来自 ldflags；发布守护用 commit 判断线上是否为期望版本。
+	BuildVersion string
+	BuildCommit  string
+	BuildDate    string
 	// HasManager / HasDiag 能力上报（health.dependencies）。
 	HasManager bool
 	HasDiag    bool
@@ -400,8 +404,13 @@ func setPreferences(d *AiDeps) app.HandlerFunc {
 func aiHealth(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		respOK(c, map[string]any{
-			"status":       "ok",
-			"version":      d.Version,
+			"status":  "ok",
+			"version": d.Version,
+			"build": map[string]any{
+				"version": d.BuildVersion,
+				"commit":  d.BuildCommit,
+				"date":    d.BuildDate,
+			},
 			"capabilities": []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics", "rag", "attachments", "tools_catalog"},
 			"dependencies": map[string]any{
 				"oc_manager":  map[string]any{"enabled": d.HasManager},
