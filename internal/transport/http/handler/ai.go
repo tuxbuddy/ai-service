@@ -36,6 +36,11 @@ type AiDeps struct {
 	Attachments *attachment.Store
 	// RAG 本地知识库索引；nil/空语料 = retrieval 关闭。
 	RAG                *rag.Index
+	// Embedding 向量化客户端（nil = 只走 BM25）。
+	Embedding interface {
+		Enabled() bool
+		Model() string
+	}
 	SuggestedQuestions []string
 	Version            string
 	// BuildCommit/BuildDate 来自 ldflags；发布守护用 commit 判断线上是否为期望版本。
@@ -418,6 +423,7 @@ func aiHealth(d *AiDeps) app.HandlerFunc {
 				"diag_agent":  map[string]any{"enabled": d.HasDiag},
 				"mcp":         map[string]any{"enabled": d.HasMCP},
 				"rag":         ragStats(d),
+				"embedding":   embeddingStats(d),
 				"attachments": map[string]any{"enabled": d.Attachments != nil},
 			},
 		})
@@ -637,6 +643,20 @@ func ragChunk(d *AiDeps) app.HandlerFunc {
 		}
 		respOK(c, map[string]any{"chunk": chunk})
 	}
+}
+
+// embeddingStats 向量化能力状态：未配置时 enabled=false，配置后报模型与已建向量数。
+func embeddingStats(d *AiDeps) map[string]any {
+	enabled := d.Embedding != nil && d.Embedding.Enabled()
+	model := ""
+	if d.Embedding != nil {
+		model = d.Embedding.Model()
+	}
+	vectors := 0
+	if d.RAG != nil {
+		vectors = d.RAG.VectorCount()
+	}
+	return map[string]any{"enabled": enabled, "model": model, "vectors": vectors}
 }
 
 func ragStats(d *AiDeps) map[string]any {

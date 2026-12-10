@@ -79,6 +79,8 @@ func Run() error {
 		cfg.Integration.PermissionProviderURL,
 		cfg.Diag.DiagliteBaseURL,
 		cfg.Diag.DiagagentBaseURL,
+		// 向量化默认与 LLM 同网关，但允许单独配置，所以单独登记。
+		cfg.Embedding.BaseURL,
 	))
 
 	logger := logx.NewSlogLogger(cfg.App.Name)

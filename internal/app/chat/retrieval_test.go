@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ func newRAGFixture() *rag.Index {
 
 func TestRetrieveInjectsFencedBlock(t *testing.T) {
 	svc := &Service{rag: newRAGFixture()}
-	hits, block := svc.retrieve(true, "磁盘告警怎么处理")
+	hits, block := svc.retrieve(context.Background(), true, "磁盘告警怎么处理")
 	if len(hits) == 0 || hits[0].Doc != "disk.md" {
 		t.Fatalf("unexpected hits: %+v", hits)
 	}
@@ -30,14 +31,14 @@ func TestRetrieveInjectsFencedBlock(t *testing.T) {
 
 func TestRetrieveDisabledOrEmpty(t *testing.T) {
 	svc := &Service{rag: newRAGFixture()}
-	if hits, block := svc.retrieve(false, "磁盘"); hits != nil || block != "" {
+	if hits, block := svc.retrieve(context.Background(), false, "磁盘"); hits != nil || block != "" {
 		t.Fatal("disabled retrieval must return nothing")
 	}
-	if hits, block := svc.retrieve(true, ""); hits != nil || block != "" {
+	if hits, block := svc.retrieve(context.Background(), true, ""); hits != nil || block != "" {
 		t.Fatal("empty query must return nothing")
 	}
 	empty := &Service{rag: rag.BuildFromDocs(nil)}
-	if _, block := empty.retrieve(true, "磁盘"); block != "" {
+	if _, block := empty.retrieve(context.Background(), true, "磁盘"); block != "" {
 		t.Fatal("empty corpus must return nothing")
 	}
 }

@@ -86,6 +86,8 @@ type Service struct {
 	budget   roundguard.Budget // 回合/工具额度（roundguard 判据）
 	// rag 本地知识库索引（nil/空语料 = 关闭检索）。
 	rag *rag.Index
+	// embedder 向量化客户端（nil/未配置 = 只走 BM25）。
+	embedder Embedder
 	// attachments 聊天附件仓储（nil = 附件能力关闭）。
 	attachments *attachment.Store
 }
@@ -145,8 +147,18 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 	return svc, nil
 }
 
+// Embedder 把文本转成向量；embed.Client 满足该接口。
+// 定义在 chat 包内避免 rag 反向依赖 embedding 传输层。
+type Embedder interface {
+	Enabled() bool
+	Embed(ctx context.Context, texts []string) ([][]float32, error)
+}
+
 // SetRAG 注入本地知识库索引（bootstrap 启动时构建；nil = 关闭检索）。
 func (s *Service) SetRAG(idx *rag.Index) { s.rag = idx }
+
+// SetEmbedder 注入向量化客户端（nil = 纯 BM25）。
+func (s *Service) SetEmbedder(e Embedder) { s.embedder = e }
 
 // SetAttachments 注入附件仓储（nil = 附件能力关闭）。
 func (s *Service) SetAttachments(st *attachment.Store) { s.attachments = st }
@@ -231,7 +243,7 @@ func (s *Service) attachmentBlock(ctx context.Context, ids []string, userID stri
 }
 
 // retrieve 检索本地知识库；命中同时返回给 SSE（retrieval/citation）注入本轮输入。
-func (s *Service) retrieve(enabled bool, query string) ([]rag.Chunk, string) {
+func (s *Service) retrieve(ctx context.Context, enabled bool, query string) ([]rag.Chunk, string) {
 	if !enabled || s.rag == nil || !s.rag.Enabled() {
 		return nil, ""
 	}
@@ -240,6 +252,20 @@ func (s *Service) retrieve(enabled bool, query string) ([]rag.Chunk, string) {
 		return nil, ""
 	}
 	hits := s.rag.Search(q, 3)
+	// 有向量就做 BM25 + 向量 RRF 融合；embedding 失败/超时静默退回 BM25，
+	// 检索只是加分项，不能因为向量服务抖动拖慢或打断对话。
+	if s.embedder != nil && s.embedder.Enabled() && s.rag.HasVectors() {
+		ectx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		vecs, err := s.embedder.Embed(ectx, []string{q})
+		cancel()
+		if err == nil && len(vecs) == 1 {
+			if hybrid := s.rag.SearchHybrid(q, vecs[0], 3); len(hybrid) > 0 {
+				hits = hybrid
+			}
+		} else if err != nil {
+			logx.Default().Warn("retrieval embedding failed, fallback to bm25", logx.ErrKey, err)
+		}
+	}
 	if len(hits) == 0 {
 		return nil, ""
 	}
@@ -546,7 +572,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	if block := s.attachmentBlock(ctx, req.AttachmentIDs, uctx.UserID); block != "" {
 		llmInput += "\n\n" + block
 	}
-	ragHits, ragBlock := s.retrieve(req.EnableRetrieval, userInput)
+	ragHits, ragBlock := s.retrieve(ctx, req.EnableRetrieval, userInput)
 	if ragBlock != "" {
 		llmInput += "\n\n" + ragBlock
 	}

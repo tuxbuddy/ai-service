@@ -18,6 +18,8 @@ type Config struct {
 	Redis           *RedisConfig
 	Auth            AuthConfig
 	LLM             LLMConfig
+	// Embedding 向量化端点（知识库语义检索）；Model 空 = 关闭（纯 BM25）。
+	Embedding       EmbeddingConfig
 	Integration     IntegrationConfig
 	Diag            DiagConfig
 	Agent           AgentBehaviorConfig
@@ -27,6 +29,20 @@ type Config struct {
 	CORSAllowOrigins []string
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig
+}
+
+// EmbeddingConfig OpenAI 兼容 /embeddings 端点配置。
+// 默认复用 LLM 的 BaseURL/APIKey（同一网关），只需指定模型名即可启用。
+type EmbeddingConfig struct {
+	BaseURL    string
+	APIKey     string
+	Model      string
+	TimeoutSec int
+}
+
+// Enabled 是否配置了可用的向量化模型。
+func (c EmbeddingConfig) Enabled() bool {
+	return strings.TrimSpace(c.Model) != "" && strings.TrimSpace(c.BaseURL) != ""
 }
 
 // AppConfig 应用标识（服务名 / 版本元数据）。
@@ -317,6 +333,12 @@ func Load() (*Config, error) {
 			AuthMethods:    csv(config.Get("AUTH_METHODS")),
 			PassSignSecret: config.GetStringWithDefault("PASS_SIGN_SECRET", ""),
 		},
+		Embedding: EmbeddingConfig{
+			// BaseURL/APIKey 缺省复用 LLM（同一网关）；Model 必须显式配置才启用。
+			BaseURL:    "",
+			Model:      "",
+			TimeoutSec: 20,
+		},
 		LLM: LLMConfig{
 			Name:             config.GetStringWithDefault("LLM_NAME", "default"),
 			Provider:         config.GetStringWithDefault("LLM_PROVIDER", "openai"),
@@ -421,6 +443,14 @@ func Load() (*Config, error) {
 	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" && cfg.Integration.PermissionProviderURL == "" {
 		return nil, fmt.Errorf("AUTH_JWT_SECRET or PERMISSION_PROVIDER_URL is required in release mode")
 	}
+
+	// 向量化端点：默认复用 LLM 的 BaseURL/APIKey（同一网关），只要求显式给模型名。
+	cfg.Embedding.BaseURL = strings.TrimRight(
+		config.GetStringWithDefault("EMBEDDING_BASE_URL", cfg.LLM.BaseURL), "/")
+	cfg.Embedding.APIKey = config.GetStringWithDefault("EMBEDDING_API_KEY", cfg.LLM.APIKey)
+	cfg.Embedding.Model = strings.TrimSpace(config.GetStringWithDefault("EMBEDDING_MODEL", ""))
+	cfg.Embedding.TimeoutSec = config.GetIntWithDefault("EMBEDDING_TIMEOUT_SEC", 20)
+
 	return cfg, nil
 }
 

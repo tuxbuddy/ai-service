@@ -60,6 +60,9 @@ type Index struct {
 	avgLen float64
 	mu     sync.RWMutex
 	built  time.Time
+	// 向量检索（embedding 可用时由 bootstrap 异步写入；空 = 只走 BM25）。
+	vectors [][]float32
+	norms   []float32
 }
 
 // NewIndex 读取语料目录并建索引；目录不存在时返回空索引（Enabled=false），

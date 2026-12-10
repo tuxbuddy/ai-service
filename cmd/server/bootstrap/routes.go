@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/oekit/logx"
 	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
+	"github.com/tuxbuddy/ai-service/internal/app/embed"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
@@ -38,13 +40,35 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mc
 		logx.Default().Warn("attachment store init failed", logx.ErrKey, aerr)
 		attStore = nil
 	}
+	// 向量化：配置了 EMBEDDING_MODEL 才启用；建向量失败只降级为 BM25，不影响启动。
+	embedder := embed.New(cfg.Embedding.BaseURL, cfg.Embedding.Model, cfg.Embedding.APIKey,
+		time.Duration(cfg.Embedding.TimeoutSec)*time.Second)
+	if embedder.Enabled() && ragIdx != nil && ragIdx.Enabled() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			texts := ragIdx.Texts()
+			vecs, err := embedder.Embed(ctx, texts)
+			if err != nil {
+				logx.Default().Warn("rag embedding failed, retrieval stays bm25-only", logx.ErrKey, err)
+				return
+			}
+			if err := ragIdx.SetVectors(vecs); err != nil {
+				logx.Default().Warn("rag vectors rejected", logx.ErrKey, err)
+				return
+			}
+			logx.Default().Info("rag vectors built", "chunks", len(vecs), "model", embedder.Model())
+		}()
+	}
 	if chatSvc != nil {
 		chatSvc.SetRAG(ragIdx)
 		chatSvc.SetAttachments(attStore)
+		chatSvc.SetEmbedder(embedder)
 	}
 
 	deps := &httphandler.AiDeps{
 		RAG:                ragIdx,
+		Embedding:          embedder,
 		Attachments:        attStore,
 		Sessions:           session.NewStore(),
 		Prefs:              pref.NewStore(),
