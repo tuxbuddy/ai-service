@@ -67,6 +67,8 @@ type Service struct {
 	// guardx/permgate 许可判定（allow/ask/deny 三态，配置驱动 + 工具自报融合）。
 	gate         *permgate.Service
 	permgateMode string
+	// steerQs per-session 转向队列（promptx/steering guide/queue 双投递）。
+	steerQs *steerQueues
 	// gateEnabled 仅当 permgate 有任何配置（白/黑名单、规则、subject_keys、
 	// 非 default 模式）时为 true。零值配置跳过判定链——permgate 兜底是
 	// ask（ZCode 交互语义），与本服务"默认放行、工具 NeedsConfirm 才问"
@@ -112,6 +114,7 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		registry:     registry,
 		gate:         newPermgate(cfg.Permgate, logx.Default()),
 		permgateMode: cfg.Permgate.Mode,
+		steerQs:      newSteerQueues(),
 		gateEnabled:  permgateConfigured(cfg.Permgate),
 		confirms:     NewConfirmStore(nil, 0),
 		llms:         llms,
@@ -388,6 +391,11 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		userInput += ctxBlock
 	}
 
+	// queue 投递语义：上一 turn 结束后入队的输入作为本轮输入（steering）。
+	if queued, ok := s.dequeueQueued(sess.SessionID); ok && queued != "" {
+		userInput = queued + "\n" + userInput
+	}
+
 	// 组装 LLM 消息序列。
 	msgs := s.buildMessages(history, userInput, uctx)
 	if userInput != "" {
@@ -501,10 +509,27 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		finalContent.Reset()
 		reasoning.Reset()
 
+		// 模型请求边界：取走 guide 输入（promptx/steering）——上一回合工具
+		// 已跑完，补充指令在此注入（不打断执行的语义已由投递时机保证）。
+		guides := s.drainGuides(sess.SessionID)
+		for _, g := range guides {
+			msgs = append(msgs, llm.Message{Role: "user", Content: "[运行中补充] " + g.Text})
+		}
+		if len(guides) > 0 {
+			texts := make([]string, 0, len(guides))
+			for _, g := range guides {
+				texts = append(texts, g.Text)
+			}
+			emit(out, Event{Type: EventSteered, Data: map[string]any{
+				"mode": "guide", "inputs": texts, "session_id": sess.SessionID}})
+		}
+
 		// goagent-runtime chat.Model：Chat 单调用 + OnDelta 旁路增量（round.go）；
 		// ctx 死因（steer/deadline/取消）在 Chat 返回后统一路由。
 		resp, chatErr := s.chatRound(ctx, out, model, msgs, toolDefs, &finalContent, &reasoning, &usage)
 		if chatErr != nil {
+			// guide 不丢（steering 库内可执行）：未确认的按原位次归队。
+			s.demoteGuides(sess.SessionID)
 			// 五路 cause 路由：ctx 死因优先于裸错误（kernel deadline 纪律）。
 			if steer.IsSteered(ctx) {
 				steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
@@ -517,6 +542,15 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			}
 			finish("error", chatErr.Error(), usage)
 			return
+		}
+		// 模型成功消费 guide：确认 + 落库（失败路径已归队——先落库会重复注入）。
+		s.commitGuides(sess.SessionID)
+		for _, g := range guides {
+			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+				MessageID: "msg_" + uuid.NewString(), Role: "user",
+				Content: "[运行中补充] " + g.Text,
+				Extra:   mustJSON(map[string]any{"delivery": "guide"}),
+			}})
 		}
 		if resp.Usage != nil {
 			usage = llm.Usage{

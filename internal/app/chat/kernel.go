@@ -183,21 +183,6 @@ func (a *deadlineAnchors) Remaining(sessionID string, timeout time.Duration) tim
 	return rem
 }
 
-// Steer 运行中接管：对在途轮注入新输入——协作中止（steer cause），
-// 新输入入队由下一轮 /chat 消费（kernel steer 语义：接管不落失败终态）。
-// 无在途轮返回 false。
-func (s *Service) Steer(ctx context.Context, sessionID, input string) (bool, error) {
-	t, ok := s.turns.get(sessionID)
-	if !ok {
-		return false, nil
-	}
-	s.turns.setSteer(sessionID, input)
-	if t.steerFn != nil {
-		t.steerFn()
-	}
-	return true, nil
-}
-
 // DrainActive 停机排水：预算内等在途轮收敛，超时强杀（kernel/drain）。
 func (s *Service) DrainActive(ctx context.Context, budget time.Duration) {
 	drain.DrainSession(ctx, s.turns, "", drain.DrainBudget(budget))

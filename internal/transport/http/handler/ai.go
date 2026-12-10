@@ -288,12 +288,15 @@ func chatSteer(d *AiDeps) app.HandlerFunc {
 		var body struct {
 			SessionID string `json:"session_id"`
 			Input     string `json:"input"`
+			// Force 协作中止当前轮（kernel/steer 接管）；缺省 guide——
+			// 下一模型请求边界注入，不打断当前工具执行。
+			Force bool `json:"force,omitempty"`
 		}
 		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" || body.Input == "" {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id and input are required")
 			return
 		}
-		ok, err := d.Chat.Steer(ctx, body.SessionID, body.Input)
+		ok, err := d.Chat.Steer(ctx, body.SessionID, body.Input, body.Force)
 		if err != nil {
 			respError(ctx, c, http.StatusInternalServerError, "STEER_FAILED", err.Error())
 			return

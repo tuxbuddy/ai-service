@@ -112,7 +112,7 @@ func TestSteerTakeover(t *testing.T) {
 	svc.turns.add("sess-1", turn)
 	turn.addStep("tool-1", "查询了主机列表")
 
-	ok, err := svc.Steer(context.Background(), "sess-1", "改查磁盘")
+	ok, err := svc.Steer(context.Background(), "sess-1", "改查磁盘", true)
 	if err != nil || !ok {
 		t.Fatalf("steer: %v %v", ok, err)
 	}
@@ -137,7 +137,7 @@ func TestSteerTakeover(t *testing.T) {
 		t.Fatal("保产摘要不应为空")
 	}
 	// 无在途轮：Steer 返回 false。
-	if ok, _ := svc.Steer(context.Background(), "sess-2", "x"); ok {
+	if ok, _ := svc.Steer(context.Background(), "sess-2", "x", true); ok {
 		t.Fatal("steer on unknown session should return false")
 	}
 }
