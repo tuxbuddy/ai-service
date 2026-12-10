@@ -1,5 +1,5 @@
 # ai-service 多阶段构建。目标平台 linux/amd64 + linux/arm64（buildx --platform）。
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 RUN apk add --no-cache git ca-certificates
 WORKDIR /build
 COPY go.mod go.sum ./
