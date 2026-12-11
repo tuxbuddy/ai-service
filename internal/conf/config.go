@@ -225,6 +225,9 @@ type AgentBehaviorConfig struct {
 	CorpusDir string
 	// AttachmentDir 聊天附件落盘目录；缺省 data/attachments。
 	AttachmentDir string
+	// SpillDir 超预算工具结果的溢出存档目录（textx/spill：清除时落档、
+	// read_spill 分页取回）；缺省 data/spill（env 空值会回落缺省）。
+	SpillDir string
 }
 
 type TracingConfig struct {
@@ -384,6 +387,7 @@ func Load() (*Config, error) {
 			DrainBudgetSec:       config.GetIntWithDefault("DRAIN_BUDGET_SEC", 10),
 			CorpusDir:            config.GetStringWithDefault("AGENT_CORPUS_DIR", "corpus"),
 			AttachmentDir:        config.GetStringWithDefault("AGENT_ATTACHMENT_DIR", "data/attachments"),
+			SpillDir:             config.GetStringWithDefault("AGENT_SPILL_DIR", "data/spill"),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{

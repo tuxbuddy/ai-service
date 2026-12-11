@@ -50,6 +50,7 @@ make run              # 本地运行（默认 sqlite：data/ai-service.db，端�
 | `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
 | `AGENT_CORPUS_DIR` | 本地知识库语料目录（.md/.txt/.yaml） | `corpus`（不存在则关闭检索） |
 | `AGENT_ATTACHMENT_DIR` | 聊天附件落盘目录 | `data/attachments` |
+| `AGENT_SPILL_DIR` | 超预算工具结果溢出存档目录（read_spill 分页取回） | `data/spill` |
 | `REDIS_ADDR` + `ENABLE_REDIS=true` | 可选 Redis | 关闭 |
 
 ## 布局

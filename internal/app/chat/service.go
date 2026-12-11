@@ -23,6 +23,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
+	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 
 	"github.com/oagentkit/guardx/injectband"
 	"github.com/oagentkit/promptx/sysprompt"
@@ -90,6 +91,8 @@ type Service struct {
 	embedder Embedder
 	// attachments 聊天附件仓储（nil = 附件能力关闭）。
 	attachments *attachment.Store
+	// spill 超预算工具结果溢出存档（nil/未装配 = 清除只留占位不可取回）。
+	spill *spillstore.Store
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -162,6 +165,9 @@ func (s *Service) SetEmbedder(e Embedder) { s.embedder = e }
 
 // SetAttachments 注入附件仓储（nil = 附件能力关闭）。
 func (s *Service) SetAttachments(st *attachment.Store) { s.attachments = st }
+
+// SetSpill 注入溢出存档面（nil = 关闭：清除只留占位、不可取回）。
+func (s *Service) SetSpill(st *spillstore.Store) { s.spill = st }
 
 // ToolInfo 工具目录条目：控制台的"工具"面板据此渲染开关与只读标记。
 type ToolInfo struct {
@@ -1082,10 +1088,11 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 		// 拒绝也要回写卡片状态：否则刷新后按钮仍在，再点只会拿到 410。
 		s.markConfirmResolved(ctx, pending, decision, "")
 		// 记录「拒绝」这条工具结果：历史里的工具卡据此收敛，不会永远停在「执行中」；
-		// 回放时模型也能看到这次调用是被用户拒绝的，而不是没有结果。
+		// 回放时模型也能看到这次调用是被拒绝的、副作用未施加（观察文案走
+		// guardx/toolfail 单源，与主循环的许可拒绝同措辞）。
 		_, _ = s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "tool",
-			Content: "用户拒绝了执行，工具未调用",
+			Content: toolfail.Observation(toolfail.NotAppliedApprovalDenied),
 			Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": false}),
 		}})
 		return &ConfirmResult{SessionID: pending.SessionID, Approved: false}, nil

@@ -13,12 +13,15 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/oagentkit/textx/budget"
 	"github.com/oagentkit/textx/compact"
 	"github.com/oagentkit/textx/conversation"
+	"github.com/oagentkit/textx/spill"
+	"github.com/oekit/pkg/pathx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
@@ -310,12 +313,50 @@ func (s *Service) microcompactToolResults(history []*session.Message, kept map[i
 		return nil
 	}
 	cleared := map[int]string{}
-	for j, cm := range res.Messages {
-		if hIdx, ok := msgHist[j]; ok && strings.HasPrefix(cm.Text, compact.ClearedPlaceholder) {
-			cleared[hIdx] = cm.Text
+	// 会话归属（存档隔离判据）：历史同属一个会话，取首个非空。
+	sessionID := ""
+	for _, m := range history {
+		if m.SessionID != "" {
+			sessionID = m.SessionID
+			break
 		}
 	}
+	for j, cm := range res.Messages {
+		hIdx, ok := msgHist[j]
+		if !ok || !strings.HasPrefix(cm.Text, compact.ClearedPlaceholder) {
+			continue
+		}
+		// textx/spill：被清除的原文落档，占位换成可取回提示——证据不再
+		// 单向丢弃，模型经 read_spill 分页取回（确定性文件名 → 跨请求重复
+		// 清除幂等覆盖）。落档失败/未装配时回退 compact 占位。
+		if name, ok := spillName(history[hIdx]); ok &&
+			s.spill.Put(sessionID, name, msgs[j].Text) == nil {
+			cleared[hIdx] = spill.TruncHint(spill.TruncNote{
+				Omit:        len(msgs[j].Text),
+				Total:       len(msgs[j].Text),
+				Retrievable: true,
+				Name:        name,
+			})
+			continue
+		}
+		cleared[hIdx] = cm.Text
+	}
 	return cleared
+}
+
+// spillName 确定性存档名：优先消息主键（同一消息重复清除时幂等覆盖），
+// 退回 MessageID；两者皆无（非持久化消息）则不落档。
+func spillName(m *session.Message) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	if m.ID > 0 {
+		return "m" + strconv.FormatInt(m.ID, 10), true
+	}
+	if m.MessageID != "" && pathx.IsSafeFileName(m.MessageID) {
+		return m.MessageID, true
+	}
+	return "", false
 }
 
 // extraField 从消息 Extra JSON 取字符串字段。
@@ -334,5 +375,8 @@ func extraField(extra json.RawMessage, key string) string {
 // isToolFailure 工具结果是否为失败/拒绝（microcompact 默认保留——排障证据）。
 func isToolFailure(content string) bool {
 	return strings.Contains(content, "工具执行失败") ||
-		strings.Contains(content, "被许可策略拒绝")
+		strings.Contains(content, "被许可策略拒绝") ||
+		// toolfail NotApplied 冻结措辞（审批/额度拒绝的回灌观察）——
+		// 同样是排障证据，不清。
+		strings.Contains(content, "副作用未施加")
 }

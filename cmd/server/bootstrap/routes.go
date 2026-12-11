@@ -21,6 +21,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/skills"
+	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -64,6 +65,7 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mc
 		chatSvc.SetRAG(ragIdx)
 		chatSvc.SetAttachments(attStore)
 		chatSvc.SetEmbedder(embedder)
+		chatSvc.SetSpill(spillstore.New(cfg.Agent.SpillDir))
 	}
 
 	deps := &httphandler.AiDeps{
@@ -92,6 +94,11 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mc
 func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, string, bool) {
 	reg := tools.NewRegistry()
 	tools.RegisterMemoryTools(reg, memory.NewStore())
+
+	// textx/spill 取回面：microcompact 清除的工具结果落档，read_spill 分页取回。
+	if tools.RegisterReadSpill(reg, spillstore.New(cfg.Agent.SpillDir)) {
+		logger.Info("read_spill registered", "dir", cfg.Agent.SpillDir)
+	}
 
 	// MCP：配置文件默认 ~/.ai_agent/mcp.json，可用 AGENT_MCP_CONFIG_FILE 覆盖。
 	// 协议实现移植自 ai-agent internal/mcp：stdio / SSE / streamable-HTTP，

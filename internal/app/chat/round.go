@@ -13,6 +13,7 @@ import (
 	rtchat "github.com/yi-nology/goagent-runtime/chat"
 
 	"github.com/oagentkit/agent/roundguard"
+	"github.com/oagentkit/guardx/toolfail"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
@@ -62,6 +63,19 @@ const (
 	toolRoundNext toolRoundOutcome = iota // 回合完成，主循环继续
 	toolRoundStop                         // 终态已收口（confirm/取消/落库失败），主循环直接返回
 )
+
+// deniedObservation 许可拒绝的回灌文案：「副作用未施加」的观察走
+// guardx/toolfail 单源（v0.32.0 起的冻结措辞——防模型误读为已执行），
+// 规则/原因作为审计后缀保留。策略拒绝是准入闸判「不获准」的确定性结果，
+// 不是执行失败。
+func deniedObservation(ruleID, reason string) string {
+	obs := toolfail.Observation(toolfail.NotAppliedApprovalDenied)
+	detail := strings.Trim(strings.TrimSpace(ruleID+"："+reason), "：")
+	if detail == "" {
+		return obs
+	}
+	return obs + "（" + detail + "）"
+}
 
 // runToolRound 执行一轮工具调用：确认门 → executeTool → 事件 → 落库 → 回灌
 // 消息序列。推进 meter 计数、追加 msgsPtr，并返回本回合的观察（下一轮
@@ -119,13 +133,9 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 			finish("user_confirm", "", usage)
 			return toolRoundStop, roundguard.Observation{}
 		case verdictDeny:
-			// 策略拒绝：不执行，回灌拒绝原因给模型（跳过该调用继续本回合）。
+			// 策略拒绝：不执行，回灌拒绝观察给模型（跳过该调用继续本回合）。
 			// 策略拒绝是确定性结果而非执行失败——不置 Failed（不触发错误螺旋）。
-			denyMsg := "[工具被许可策略拒绝"
-			if dec.RuleID != "" {
-				denyMsg += "（" + dec.RuleID + "）"
-			}
-			denyMsg += ": " + dec.Reason + "]"
+			denyMsg := deniedObservation(dec.RuleID, dec.Reason)
 			emit(out, Event{Type: EventToolResult, Data: DeniedToolResultData(
 				tc.ID, tc.Function.Name, denyMsg, dec.RuleID, dec.Reason)})
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
