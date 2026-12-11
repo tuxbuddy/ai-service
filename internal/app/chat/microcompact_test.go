@@ -1,11 +1,16 @@
 package chat
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/oagentkit/textx/spill"
+
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
@@ -76,5 +81,52 @@ func TestMicrocompactDisabledWithoutBudget(t *testing.T) {
 	kept := map[int]bool{0: true}
 	if got := s.microcompactToolResults(history, kept, 0, 1); got != nil {
 		t.Fatalf("budget=0 must disable microcompact, got %v", got)
+	}
+}
+
+// TestMicrocompactSpillsClearedResults：装配存档面后，被清的工具结果原文
+// 落档（会话目录），占位换成 textx/spill 的可取回提示（read_spill 分页取回），
+// 提示里的定位符可被 ParseHint 解析。
+func TestMicrocompactSpillsClearedResults(t *testing.T) {
+	cfg := &conf.Config{}
+	cfg.Agent.ContextWindowTurns = 1
+	root := t.TempDir()
+	s := &Service{
+		cfg:       cfg,
+		sysBlocks: []llm.Message{{Role: "system", Content: "SYS"}},
+		spill:     spillstore.New(root),
+	}
+
+	big := strings.Repeat("数据", 4000)
+	var history []*session.Message
+	for i := 0; i < 3; i++ {
+		extra := []byte(`{"tool_call_id":"tc_` + string(rune('0'+i)) + `","name":"diag"}`)
+		parts := []byte(`[{"id":"tc_` + string(rune('0'+i)) + `","name":"diag","arguments":"{}"}]`)
+		history = append(history,
+			&session.Message{ID: int64(i*3 + 1), SessionID: "sess-1", Role: "user", Content: "q"},
+			&session.Message{ID: int64(i*3 + 2), SessionID: "sess-1", Role: "assistant", Content: "", Parts: parts},
+			&session.Message{ID: int64(i*3 + 3), SessionID: "sess-1", Role: "tool", Content: big, Extra: extra},
+		)
+	}
+	kept := map[int]bool{}
+	for i := range history {
+		kept[i] = true
+	}
+	cleared := s.microcompactToolResults(history, kept, 1000, 1)
+	if len(cleared) == 0 {
+		t.Fatal("threshold should be crossed by fixture tool results")
+	}
+	for hIdx, text := range cleared {
+		if !strings.Contains(text, "read_spill") {
+			t.Fatalf("cleared entry %d must carry retrievable spill hint, got %q", hIdx, text[:min(60, len(text))])
+		}
+		locator, trunc := spill.ParseHint(text)
+		if !trunc || locator == "" {
+			t.Fatalf("hint must parse back to a locator, got %q", text)
+		}
+		// 原文已落档：hint 定位符对应会话目录下的真实文件。
+		if _, err := os.Stat(filepath.Join(root, "sess-1", locator)); err != nil {
+			t.Fatalf("spill file missing for %q: %v", locator, err)
+		}
 	}
 }

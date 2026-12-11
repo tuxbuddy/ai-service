@@ -32,6 +32,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 	"github.com/tuxbuddy/ai-service/internal/pkg/redis"
@@ -168,6 +169,23 @@ func Run() error {
 		// --- 领域服务 ---
 		auditLog := logstore.NewStore()
 		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
+		// spill 存档定期收敛（textx/spill.Prune：按龄 + 按数双护栏，逐会话
+		// 目录执行）。启动先收敛一次，之后每小时；停机随 app.Context 取消。
+		if spillSt := spillstore.New(cfg.Agent.SpillDir); spillSt.Enabled() {
+			spillSt.PruneAll(spillstore.KeepNewest, spillstore.TTL)
+			async.GoSafe(func() {
+				t := time.NewTicker(time.Hour)
+				defer t.Stop()
+				for {
+					select {
+					case <-app.Context().Done():
+						return
+					case <-t.C:
+						spillSt.PruneAll(spillstore.KeepNewest, spillstore.TTL)
+					}
+				}
+			})
+		}
 		// invoke 链统一调用留痕：每次工具调用（放行/拒绝/报错/panic）恰好
 		// 一条 Record → agent_logs（审计对称——能力更强的路径审计不打折）。
 		registry.SetRecorder(func(rec invoke.Record) {
