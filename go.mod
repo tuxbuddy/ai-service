@@ -3,6 +3,7 @@ module github.com/tuxbuddy/ai-service
 go 1.27.5
 
 require (
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/cloudwego/hertz v0.10.6
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
@@ -77,6 +78,7 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
+	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0 // indirect
 	go.opentelemetry.io/contrib/propagators/b3 v1.48.0 // indirect
