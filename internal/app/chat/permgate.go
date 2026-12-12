@@ -143,8 +143,10 @@ func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools
 		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
 		Parts:          mustJSON([]any{part}),
 	}})
-	// 挂起登记（ResolveConfirm 消费；TTL 600s）。
-	s.confirms.SavePending(&PendingConfirm{
+	// 挂起登记（ResolveConfirm 消费；TTL 600s）。写入失败必须 fail-loud
+	//（issue #2）：静默丢弃时用户点「确认」后控制面查无此单，确认流无声卡死。
+	// 这里上抛为 deny（不执行 + 回灌用户可理解的原因），工具回合能感知并终止。
+	if err := s.confirms.SavePending(&PendingConfirm{
 		ConfirmID: confirmID,
 		SessionID: sess.SessionID,
 		ToolName:  tc.Function.Name,
@@ -152,6 +154,13 @@ func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools
 		ProjectID: tctx.ProjectID,
 		MessageID: msgID,
 		CreatedAt: time.Now(),
-	})
+	}); err != nil {
+		logx.Default().Warn("save pending confirm failed, deny tool call",
+			logx.ErrKey, err, "tool", tc.Function.Name, "confirm_id", confirmID)
+		return verdictDeny, "", permgate.Decision{
+			Behavior: permgate.Deny,
+			Reason:   "确认项登记失败（确认存储暂不可用），本次调用已拒绝，请稍后重试",
+		}
+	}
 	return verdictAsk, confirmID, dec
 }

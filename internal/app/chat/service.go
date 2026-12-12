@@ -284,11 +284,16 @@ func (s *Service) retrieve(ctx context.Context, enabled bool, query string) ([]r
 }
 
 // SetConfirmBackend 替换确认存储（bootstrap 在 Redis 初始化后调用，
-// 实现上游 Redis TTL 语义）。
+// 实现上游 Redis TTL 语义）。旧内存后端的 sweeper goroutine 就地收掉，
+// 避免换后端时后台清理协程泄漏（issue #2）。
 func (s *Service) SetConfirmBackend(b ConfirmBackend) {
-	if b != nil {
-		s.confirms = b
+	if b == nil {
+		return
 	}
+	if old, ok := s.confirms.(interface{ Stop() }); ok {
+		old.Stop()
+	}
+	s.confirms = b
 }
 
 // Models 模型列表（models 端点）。
