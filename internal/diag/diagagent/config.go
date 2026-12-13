@@ -2,10 +2,13 @@ package diagagent
 
 import (
 	"fmt"
+	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tuxbuddy/ai-service/internal/app/incident"
 	"gopkg.in/yaml.v3"
 )
 
@@ -29,7 +32,10 @@ type Root struct {
 	// Evidence 内核证据阶段配置（#5）：base_url 命中（配置或 env）时，
 	// 会话开始前从 manage-service 拉取目标窗口内核证据注入 prompt。
 	Evidence EvidenceConfig `yaml:"evidence"`
-	Agent    struct {
+	// Cases 故障案例沉淀配置（#7）：db_path 命中（配置或 env）时，会话开始
+	// 检索相似历史案例注入分析上下文，会话结束自动归档草稿。
+	Cases CasesConfig `yaml:"cases"`
+	Agent struct {
 		MaxRounds        int           `yaml:"max_rounds"`
 		TaskPollInterval time.Duration `yaml:"task_poll_interval"`
 		TaskTimeout      time.Duration `yaml:"task_timeout"`
@@ -42,6 +48,9 @@ type Root struct {
 	// EvidencePhase 证据阶段运行时对象（Load 时按 Evidence 配置接线；
 	// nil = 阶段关闭）。非 yaml 字段，测试可直接注入。
 	EvidencePhase *EvidencePhase `yaml:"-"`
+	// caseStore 案例库运行时对象（Load 时按 Cases 配置接线；nil = 案例能力
+	// 关闭——不检索不归档，会话行为与 #7 之前完全一致）。非 yaml 字段。
+	caseStore *incident.Store `yaml:"-"`
 }
 
 func Load(path string) (*Root, error) {
@@ -102,5 +111,31 @@ func Load(path string) (*Root, error) {
 	}
 	// 证据阶段运行时接线：base_url 为空 = 阶段关闭（NewEvidencePhase 返回 nil）。
 	c.EvidencePhase = NewEvidencePhase(c.Evidence, nil)
+
+	// 案例库（#7）：DIAG_CASE_DB_PATH 覆盖配置；空 = 案例能力关闭。
+	// DIAG_CASE_AUTO_ARCHIVE 覆盖归档开关（缺省开）。
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_DB_PATH")); env != "" {
+		c.Cases.DBPath = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_AUTO_ARCHIVE")); env != "" {
+		if v, err := strconv.ParseBool(env); err == nil {
+			c.Cases.AutoArchive = &v
+		}
+	}
+	if c.Cases.TopK != nil && *c.Cases.TopK < 0 {
+		return nil, fmt.Errorf("cases.top_k 不能为负数: %d", *c.Cases.TopK)
+	}
+	if c.Cases.MaxChars <= 0 {
+		c.Cases.MaxChars = 3000
+	}
+	if c.Cases.DBPath != "" {
+		st, err := incident.OpenSQLite(c.Cases.DBPath)
+		if err != nil {
+			// 打开失败不拖垮诊断会话：相似检索/自动归档降级为关闭，但必须可见。
+			log.Printf("WARNING: 案例库打开失败（相似案例检索与自动归档关闭）: %v", err)
+		} else {
+			c.caseStore = st
+		}
+	}
 	return &c, nil
 }

@@ -44,6 +44,16 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 		}
 	}
 
+	// 相似历史案例（#7 判据 2）：会话开始按「IP+问题」检索案例库 top-k，
+	// 作为分析上下文与证据块并列注入——供模型对照历史处置，提示词明确
+	// 要求结合本次证据独立判断。案例库未配置 / 无命中 / 检索失败 = 不注入。
+	if block := cfg.similarCasesBlock(ctx, ip, userQuestion); block != "" {
+		msgs = append(msgs, ChatMessage{Role: "user", Content: block})
+		if onTrace != nil {
+			onTrace("[cases] 相似历史案例已注入上下文\n")
+		}
+	}
+
 	// llmCall 对 LLM Completions 做指数退避重试（concurrency/retry 单源：
 	// 退避曲线/ctx 取消/次数上限都在包内）；每档失败保留用户可见 trace。
 	llmCall := func(msgs []ChatMessage) (string, error) {
