@@ -12,12 +12,12 @@ import (
 )
 
 type Config struct {
-	App             AppConfig
-	Server          ServerConfig
-	Database        DatabaseConfig
-	Redis           *RedisConfig
-	Auth            AuthConfig
-	LLM             LLMConfig
+	App      AppConfig
+	Server   ServerConfig
+	Database DatabaseConfig
+	Redis    *RedisConfig
+	Auth     AuthConfig
+	LLM      LLMConfig
 	// Embedding 向量化端点（知识库语义检索）；Model 空 = 关闭（纯 BM25）。
 	Embedding       EmbeddingConfig
 	Integration     IntegrationConfig
@@ -219,7 +219,7 @@ type AgentBehaviorConfig struct {
 	// 首轮认领写锚点，续跑沿用余量，到点 timed_out 收敛 deny-by-default）。
 	// 0 = 无会话级时限。
 	SessionDeadlineSec int
-	// DrainBudgetSec 停机排水预算（goagent-kernel/drain；默认 10s）。
+	// DrainBudgetSec 停机排水预算（oekit/concurrency/drain；默认 10s）。
 	DrainBudgetSec int
 	// CorpusDir 本地知识库语料目录（.md/.txt/.yaml）；缺省 corpus，不存在则关闭检索。
 	CorpusDir string

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oekit/concurrency/drain"
 	"github.com/yi-nology/goagent-kernel/deadline"
-	"github.com/yi-nology/goagent-kernel/drain"
 	"github.com/yi-nology/goagent-kernel/steer"
 )
 

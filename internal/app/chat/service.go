@@ -36,7 +36,7 @@ import (
 
 	"github.com/oagentkit/agent/roundguard"
 	"github.com/oagentkit/textx/budget"
-	"github.com/yi-nology/goagent-kernel/drain"
+	"github.com/oekit/concurrency/drain"
 )
 
 // PendingConfirm 等待用户确认的工具调用。

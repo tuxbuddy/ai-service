@@ -219,7 +219,8 @@ func Run() error {
 				// confirm 存储走 Redis（TTL 600s，对齐上游 ai:user_confirm:{id}）。
 				chatSvc.SetConfirmBackend(chat.NewConfirmStore(redis.GetClient(), 0))
 			}
-			// 停机排水（goagent-kernel/drain）：预算内等在途对话轮收敛，超时强杀。
+			// 停机排水（oekit/concurrency/drain，kernel/drain 已转 Deprecated 门面）：
+			// 预算内等在途对话轮收敛，超时强杀。
 			drainBudget := time.Duration(cfg.Agent.DrainBudgetSec) * time.Second
 			if drainBudget <= 0 {
 				drainBudget = 10 * time.Second
