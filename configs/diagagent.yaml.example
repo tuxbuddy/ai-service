@@ -23,3 +23,15 @@ agent:
 
 server:
   default_session_timeout: 30m
+
+# 故障案例沉淀（ai-service #7）：留空 = 关闭（不检索相似案例、不自动归档）
+# cases:
+#   # 案例库 sqlite 路径：指向与 ai-service 主库同一文件（默认部署即
+#   # data/ai-service.db）时两侧共享同一份案例；env DIAG_CASE_DB_PATH 覆盖。
+#   db_path: "data/ai-service.db"
+#   # 会话结束自动归档草稿（含失败案例，如实标注未打通阶段）；env DIAG_CASE_AUTO_ARCHIVE 覆盖
+#   auto_archive: true
+#   # 会话开始注入的相似历史案例条数（0 = 关闭注入）
+#   top_k: 3
+#   # 相似案例注入块字符上限
+#   max_chars: 3000

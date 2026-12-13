@@ -31,16 +31,20 @@ const (
 
 // Session 大模型综合诊断会话（异步执行）。
 type Session struct {
-	ID         string        `json:"id"`
-	IP         string        `json:"ip"`
-	Question   string        `json:"q"`
-	Status     SessionStatus `json:"status"`
-	Report     string        `json:"report,omitempty"`
-	Error      string        `json:"error,omitempty"`
-	Trace      string        `json:"trace,omitempty"`
-	CreatedAt  time.Time     `json:"created_at"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	FinishedAt *time.Time    `json:"finished_at,omitempty"`
+	ID       string        `json:"id"`
+	IP       string        `json:"ip"`
+	Question string        `json:"q"`
+	Status   SessionStatus `json:"status"`
+	Report   string        `json:"report,omitempty"`
+	Error    string        `json:"error,omitempty"`
+	Trace    string        `json:"trace,omitempty"`
+	// EvidenceIDs 会话内核证据编号集（#7 归档元数据）：导出案例时端到端携带。
+	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+	// TaskIDs 会话内执行过的诊断任务 id 集（案例互引用）。
+	TaskIDs    []string   `json:"task_ids,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 type sessionRecord struct {
@@ -224,6 +228,19 @@ func (st *SessionStore) Trace(id, line string) {
 	rec.mu.Lock()
 	rec.appendTrace(line)
 	rec.mu.Unlock()
+}
+
+// SetArchiveMeta 写入归档元数据（evidence_id 集与关联任务 id）；会话导出
+// （incident-case export-case）据此端到端携带证据编号。幂等覆盖。
+func (st *SessionStore) SetArchiveMeta(id string, evidenceIDs, taskIDs []string) {
+	rec, ok := st.getRec(id)
+	if !ok {
+		return
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.EvidenceIDs = append([]string{}, evidenceIDs...)
+	rec.TaskIDs = append([]string{}, taskIDs...)
 }
 
 // ListRecent 按 created_at 倒序返回最近会话（不含 trace 以减小体积）。

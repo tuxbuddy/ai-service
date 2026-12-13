@@ -225,17 +225,29 @@ func applyInput(c *Case, in ExportInput) {
 	}
 }
 
+// ToolCall 一次诊断工具调用留痕（归档执行记录 / 会话导出共用；diagagent
+// RunOutcome 与会话 JSON 均按此形态携带）。
+type ToolCall struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Preset string `json:"preset,omitempty"`
+	TaskID string `json:"task_id,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
 // DiagSessionView diagagent 会话导出视图（JSON 键对齐 diagagent.Session，
-// evidence_ids/task_ids 由会话归档元数据携带）。
+// evidence_ids/task_ids 由会话归档元数据携带；tool_calls 仅归档路径填充——
+// 会话 JSON 不落工具明细时导出侧为空，不编造）。
 type DiagSessionView struct {
-	ID          string   `json:"id"`
-	IP          string   `json:"ip"`
-	Q           string   `json:"q"`
-	Status      string   `json:"status"`
-	Report      string   `json:"report,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	EvidenceIDs []string `json:"evidence_ids,omitempty"`
-	TaskIDs     []string `json:"task_ids,omitempty"`
+	ID          string     `json:"id"`
+	IP          string     `json:"ip"`
+	Q           string     `json:"q"`
+	Status      string     `json:"status"`
+	Report      string     `json:"report,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	EvidenceIDs []string   `json:"evidence_ids,omitempty"`
+	TaskIDs     []string   `json:"task_ids,omitempty"`
+	ToolCalls   []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // NewFromManageTask 由 manage-service 诊断任务导出案例（判据 1：整链 + 全部
@@ -317,7 +329,7 @@ func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
 		SourceType:   SourceDiagSession,
 		SourceID:     v.ID,
 	}
-	// 执行记录：状态 + 报告（或错误）。报告截断防单行过大。
+	// 执行记录：状态 + 报告（或错误）+ 工具调用留痕。报告截断防单行过大。
 	exec := map[string]any{
 		"source": "diagagent_session",
 		"status": v.Status,
@@ -327,6 +339,9 @@ func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
 	}
 	if e := strings.TrimSpace(v.Error); e != "" {
 		exec["error"] = e
+	}
+	if len(v.ToolCalls) > 0 {
+		exec["tools"] = v.ToolCalls
 	}
 	c.ExecutionRecord = mustJSON(exec)
 	applyInput(c, in)

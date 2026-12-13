@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/oagentkit/guardx/invoke"
+	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
 	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
@@ -98,6 +99,24 @@ func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chat
 		Cases:  caseStore,
 		Probes: probesFromEnv(),
 		Diag:   diagClientOrNil(&cfg.Diag),
+	})
+
+	// 案例保留期清扫（#7 判据 3）：启动先扫一次，之后每小时一轮；保留天数
+	// 下限 180（incident.RetentionDays，TuxBuddy#12 诊断结论不可更短）。
+	// ctx 由 bootstrap 注入（app.Context()），停机即退出。
+	retention := incident.RetentionDays(cfg.Agent.CaseRetentionDays)
+	async.GoSafe(func() {
+		caseStore.RunRetentionSweeper(ctx, retention, time.Hour, func(n int64, err error) {
+			if err != nil {
+				logx.Default().Warn("incident case retention sweep failed",
+					logx.ErrKey, err, "retention_days", retention)
+				return
+			}
+			if n > 0 {
+				logx.Default().Info("incident case retention sweep",
+					"deleted", n, "retention_days", retention)
+			}
+		})
 	})
 }
 

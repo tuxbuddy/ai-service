@@ -212,12 +212,19 @@ func (s *HTTPServer) runSession(ctx context.Context, id, ip, q string, sessionTi
 	runCtx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
 
-	report, err := RunSession(runCtx, s.cfg, ip, q, onTrace)
+	// RunSessionByID：会话 id 透传给归档（source_id 幂等键同源），
+	// outcome 回写 evidence/task 元数据供案例导出端到端携带。
+	out, err := RunSessionByID(runCtx, s.cfg, id, ip, q, onTrace)
+	if out != nil {
+		s.store.SetArchiveMeta(id, out.EvidenceIDs, out.TaskIDs)
+	}
 	if err != nil {
 		s.store.FinishFailed(id, err.Error())
 		return
 	}
-	s.store.FinishSuccess(id, report)
+	// LLM 降级（out.LLMFallback）沿用既有会话语义：报告回给用户、会话记
+	// success；案例归档侧按「诊断未完成」如实标 failed（archiveRun）。
+	s.store.FinishSuccess(id, out.Report)
 }
 
 func (s *HTTPServer) handleGetSession(w http.ResponseWriter, r *http.Request) {

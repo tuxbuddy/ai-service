@@ -9,10 +9,48 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/retry"
+
+	"github.com/tuxbuddy/ai-service/internal/app/incident"
 )
 
+// RunOutcome 一次诊断会话的完整产出：报告 + 归档所需的证据/工具/失败语义。
+type RunOutcome struct {
+	Report      string
+	EvidenceIDs []string
+	TaskIDs     []string
+	ToolCalls   []incident.ToolCall
+	// LLMFallback LLM 不可用时的降级提示已返回（诊断未真正完成 → 按失败归档）。
+	LLMFallback bool
+	// Err 会话级错误（max_rounds 未收敛 / ctx 取消）。
+	Err error
+}
+
 // RunSession 多轮：LLM 产出 JSON（tool_calls / final_report），执行工具后把结果写回对话，直到 final_report 非空或达 max_rounds。
+//
+// 会话结束自动归档（#7）：成功与失败都归档——失败案例如实标注未打通阶段；
+// 案例库未配置 / 归档开关关闭时行为与归档引入前一致。
 func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace func(string)) (finalReport string, err error) {
+	// 无外部会话 id（CLI/测试）时自造一个，保证归档幂等键稳定。
+	id, idErr := newSessionID()
+	if idErr != nil || id == "" {
+		id = ""
+	}
+	out := runSessionCore(ctx, cfg, id, ip, userQuestion, onTrace)
+	cfg.archiveRun(id, ip, userQuestion, out)
+	return out.Report, out.Err
+}
+
+// RunSessionByID 同 RunSession，但携带 HTTP 面的会话 id：归档 source_id 与
+// 会话 id 对齐（导出/互引同源），outcome 回传给会话落库方写 evidence/task 元数据。
+func RunSessionByID(ctx context.Context, cfg *Root, sessionID, ip, userQuestion string, onTrace func(string)) (*RunOutcome, error) {
+	out := runSessionCore(ctx, cfg, sessionID, ip, userQuestion, onTrace)
+	cfg.archiveRun(sessionID, ip, userQuestion, out)
+	return out, out.Err
+}
+
+// runSessionCore 多轮会话本体（原 RunSession 逻辑），产出完整 RunOutcome。
+func runSessionCore(ctx context.Context, cfg *Root, sessionID, ip, userQuestion string, onTrace func(string)) *RunOutcome {
+	out := &RunOutcome{}
 	dc := NewDiagliteClient(cfg.Diaglite.BaseURL)
 	llm := NewOpenAIChat(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, cfg.LLM.Temperature, cfg.LLM.MaxTokens, cfg.LLM.TimeoutSec)
 
@@ -35,8 +73,11 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 	// 证据阶段（#5）：汇总前把目标窗口的内核证据注入上下文——
 	// 结构化 + quality 标注，stale/unsupported/error 保留原文与 reason，
 	// 绝不静默丢弃；拉取失败也以「证据不可用」块呈现，不拖垮会话。
+	// 快照留作归档的 evidence_id 集（#7）。
 	if cfg.EvidencePhase != nil {
-		if block := cfg.EvidencePhase.ContextBlock(ctx, ip); block != "" {
+		snap, block := cfg.EvidencePhase.fetchBlock(ctx, ip)
+		out.EvidenceIDs = evidenceIDList(snap)
+		if block != "" {
 			msgs = append(msgs, ChatMessage{Role: "user", Content: block})
 			if onTrace != nil {
 				onTrace("[evidence] 内核证据已注入上下文\n")
@@ -93,7 +134,10 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 			if onTrace != nil {
 				onTrace(fallback + "\n")
 			}
-			return fallback, nil
+			// 诊断未真正完成：报告给用户，但归档按失败如实标注。
+			out.Report = fallback
+			out.LLMFallback = true
+			return out
 		}
 		if onTrace != nil {
 			onTrace("模型原始输出:\n" + content + "\n")
@@ -110,7 +154,8 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 		msgs = append(msgs, ChatMessage{Role: "assistant", Content: rawJSON})
 
 		if strings.TrimSpace(turn.FinalReport) != "" {
-			return strings.TrimSpace(turn.FinalReport), nil
+			out.Report = strings.TrimSpace(turn.FinalReport)
+			return out
 		}
 
 		if len(turn.ToolCalls) == 0 {
@@ -122,13 +167,47 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 		}
 
 		results := executeToolCalls(ctx, cfg, dc, ip, turn.ToolCalls, onTrace)
+		recs := toolCallsFromResults(results)
+		out.ToolCalls = append(out.ToolCalls, recs...)
+		for _, tc := range recs {
+			if tc.OK && tc.TaskID != "" {
+				out.TaskIDs = append(out.TaskIDs, tc.TaskID)
+			}
+		}
 		rb, _ := json.MarshalIndent(results, "", "  ")
 		msgs = append(msgs, ChatMessage{
 			Role:    "user",
 			Content: "以下为工具执行结果（JSON）。请结合结果继续分析；若已足够请在本轮输出中给出非空的 final_report（Markdown 完整报告）。\n" + string(rb),
 		})
 	}
-	return "", fmt.Errorf("已达 max_rounds=%d，模型仍未输出 final_report", cfg.Agent.MaxRounds)
+	out.Err = fmt.Errorf("已达 max_rounds=%d，模型仍未输出 final_report", cfg.Agent.MaxRounds)
+	return out
+}
+
+// toolCallsFromResults 把 executeToolCalls 聚合结果转成归档留痕
+// （只留判定与互引所需字段；大体积 output 由报告与 trace 承载，不进案例行）。
+func toolCallsFromResults(results []map[string]interface{}) []incident.ToolCall {
+	out := make([]incident.ToolCall, 0, len(results))
+	for _, m := range results {
+		var tc incident.ToolCall
+		if v, ok := m["tool"].(string); ok {
+			tc.Name = v
+		}
+		if v, ok := m["ok"].(bool); ok {
+			tc.OK = v
+		}
+		if v, ok := m["preset"].(string); ok {
+			tc.Preset = v
+		}
+		if v, ok := m["task_id"].(string); ok {
+			tc.TaskID = v
+		}
+		if v, ok := m["error"].(string); ok {
+			tc.Error = v
+		}
+		out = append(out, tc)
+	}
+	return out
 }
 
 type agentTurn struct {

@@ -13,6 +13,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
 	"github.com/tuxbuddy/ai-service/internal/app/incident"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 	"github.com/tuxbuddy/ai-service/internal/diag/probes"
 )
 
@@ -374,5 +376,104 @@ func TestIncidentRoutesDisabledWithoutStore(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s: status=%d want 503", tc.method, tc.path, rec.Code)
 		}
+	}
+}
+
+// 从 ai-service 自有诊断面导出（判据 1 补充）：auto 探测非数字 id → diagagent
+// 会话（evidence_ids/task_ids 端到端）；显式 source=diaglite → 任务（无内联
+// 证据则 evidence 阶段如实留空）；running 会话 409。
+func TestExportCaseFromOwnDiagSources(t *testing.T) {
+	store := newIncidentStore(t)
+
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agent/sessions/sess42":
+			_, _ = w.Write([]byte(`{"id":"sess42","ip":"10.0.0.7","q":"磁盘 iowait 高",` +
+				`"status":"success","report":"## 结论\n队列饱和",` +
+				`"evidence_ids":["ev_001","ev_002"],"task_ids":["t-9"]}`))
+		case "/v1/agent/sessions/sess-run":
+			_, _ = w.Write([]byte(`{"id":"sess-run","ip":"10.0.0.7","q":"q","status":"running"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(agent.Close)
+	lite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/tasks/t-9" {
+			_, _ = w.Write([]byte(`{"id":"t-9","ip":"10.0.0.7","status":"success",` +
+				`"preset_id":"io_quick","title":"io 检查","output":"await ok"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(lite.Close)
+
+	diag := tools.NewDiagClient(&conf.DiagConfig{
+		DiagagentBaseURL: agent.URL,
+		DiagliteBaseURL:  lite.URL,
+	})
+	h := newIncidentEngine(t, &IncidentDeps{Cases: store, Diag: diag})
+
+	// auto：非数字 id 优先命中 diagagent 会话。
+	rec := ut.PerformRequest(h.Engine, http.MethodPost,
+		"/api/v1/diagnosis-tasks/sess42/export-case", jsonBody(`{}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("session export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env := decodeEnv(t, rec.Body.Bytes())
+	var data struct {
+		Case   *incident.Case `json:"case"`
+		Source string         `json:"source"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	c := data.Case
+	if data.Source != srcDiagAgent || c == nil {
+		t.Fatalf("source=%q case=%+v", data.Source, c)
+	}
+	if strings.Join(c.EvidenceIDs, ",") != "ev_001,ev_002" {
+		t.Fatalf("会话 evidence_ids 未端到端: %v", c.EvidenceIDs)
+	}
+	if len(c.TaskIDs) != 1 || c.TaskIDs[0] != "t-9" {
+		t.Fatalf("task_ids=%v", c.TaskIDs)
+	}
+	if c.SessionID != "sess42" || c.SourceType != incident.SourceDiagSession {
+		t.Fatalf("session/source 错误: %s/%s", c.SessionID, c.SourceType)
+	}
+	if c.Verification.Status != incident.VerifyUnverified {
+		t.Fatalf("成功会话导出应 unverified: %s", c.Verification.Status)
+	}
+
+	// 显式 diaglite 任务导出：无内联证据 → evidence 阶段不计入（不编造）。
+	rec = ut.PerformRequest(h.Engine, http.MethodPost,
+		"/api/v1/diagnosis-tasks/t-9/export-case", jsonBody(`{"source":"diaglite"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lite export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env = decodeEnv(t, rec.Body.Bytes())
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if data.Source != srcDiaglite || data.Case.SourceType != incident.SourceDiagliteTask {
+		t.Fatalf("source=%q type=%s", data.Source, data.Case.SourceType)
+	}
+	if len(data.Case.EvidenceIDs) != 0 {
+		t.Fatalf("diaglite 无内联证据，不得编造: %v", data.Case.EvidenceIDs)
+	}
+	for _, st := range []string{incident.StagePhenomenon, incident.StageExecution} {
+		if !stageIn(data.Case, st) {
+			t.Fatalf("阶段 %s 应打通: %v", st, data.Case.StagesCompleted)
+		}
+	}
+	if stageIn(data.Case, incident.StageEvidence) {
+		t.Fatal("无证据不得计入 evidence 阶段")
+	}
+
+	// running 会话不可导出（409）。
+	rec = ut.PerformRequest(h.Engine, http.MethodPost,
+		"/api/v1/diagnosis-tasks/sess-run/export-case", jsonBody(`{}`))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("running 会话应 409: %d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -228,6 +228,10 @@ type AgentBehaviorConfig struct {
 	// SpillDir 超预算工具结果的溢出存档目录（textx/spill：清除时落档、
 	// read_spill 分页取回）；缺省 data/spill（env 空值会回落缺省）。
 	SpillDir string
+	// CaseRetentionDays 故障案例保留天数（诊断结论留存，TuxBuddy#12 ≥180 天）；
+	// 缺省 180，低于 180 的配置在 incident.RetentionDays 按下限夹紧。
+	// CASE_RETENTION_DAYS 覆盖。
+	CaseRetentionDays int
 }
 
 type TracingConfig struct {
@@ -388,6 +392,8 @@ func Load() (*Config, error) {
 			CorpusDir:            config.GetStringWithDefault("AGENT_CORPUS_DIR", "corpus"),
 			AttachmentDir:        config.GetStringWithDefault("AGENT_ATTACHMENT_DIR", "data/attachments"),
 			SpillDir:             config.GetStringWithDefault("AGENT_SPILL_DIR", "data/spill"),
+			// 案例保留期（#7 判据 3）：诊断结论 ≥180 天；下限夹紧在 incident 包单源。
+			CaseRetentionDays: config.GetIntWithDefault("CASE_RETENTION_DAYS", 180),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{
