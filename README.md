@@ -5,6 +5,8 @@ SSE 流式）、工具编排（ReAct 循环）、机器记忆、监控诊断集�
 基于 oekit + CloudWeGo Hertz，单二进制 + 默认 SQLite 即可运行，
 Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
+> **产品定位**：**Linux 智能诊断服务**（TuxBuddy AI 产品线）——证据驱动的系统故障诊断、根因分析与修复建议。组织定位见 [TuxBuddy#8](https://github.com/TuxBuddy/TuxBuddy/issues/8)。
+
 诊断链路以 `cmd/diaglite`（任务网关）、`cmd/diagagent`（多轮诊断）两个二进制
 随本仓库分发，实现位于 `internal/diag`。
 
