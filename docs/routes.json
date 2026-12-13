@@ -1,0 +1,304 @@
+{
+  "summary": {
+    "total": 34,
+    "by_domain": {
+      "attachments": 3,
+      "buildVersion": 1,
+      "chat": 3,
+      "confirm": 1,
+      "diagnosis-tasks": 1,
+      "health": 2,
+      "incident-cases": 5,
+      "metrics": 3,
+      "models": 1,
+      "ping": 1,
+      "preferences": 2,
+      "rag": 2,
+      "sessions": 7,
+      "suggested-questions": 1,
+      "tools": 1
+    },
+    "by_auth": {
+      "public": 4,
+      "user": 30
+    },
+    "by_risk": {
+      "read": 21,
+      "write": 13
+    }
+  },
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/api/v1/diagnosis-tasks/:id/export-case",
+      "domain": "diagnosis-tasks",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.exportCase.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/incident-cases",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.listCases.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/incident-cases",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.createCase.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/incident-cases/:id",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.getCase.func1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/incident-cases/:id",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.updateCase.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/incident-cases/search",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.searchCases.func1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/ai/attachments",
+      "domain": "attachments",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.deleteAttachment.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/attachments",
+      "domain": "attachments",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.listAttachments.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/attachments",
+      "domain": "attachments",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.uploadAttachment.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/chat",
+      "domain": "chat",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.chatStream.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/chat/cancel",
+      "domain": "chat",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.chatCancel.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/chat/steer",
+      "domain": "chat",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.chatSteer.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/confirm",
+      "domain": "confirm",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.confirm.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/health",
+      "domain": "health",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiHealth.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/metrics",
+      "domain": "metrics",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/metrics/recent",
+      "domain": "metrics",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiMetricsRecent.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/models",
+      "domain": "models",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiModels.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/preferences",
+      "domain": "preferences",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.getPreferences.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/preferences",
+      "domain": "preferences",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.setPreferences.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/rag/chunk",
+      "domain": "rag",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.ragChunk.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/rag/documents",
+      "domain": "rag",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.ragDocuments.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/sessions",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.listSessions.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/sessions/delete",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.sessionDelete.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/sessions/detail",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.sessionDetail.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/sessions/pin",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.sessionPin.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/sessions/rename",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.sessionRename.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/sessions/search",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.searchSessions.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/sessions/summary",
+      "domain": "sessions",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.sessionSummary.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/suggested-questions",
+      "domain": "suggested-questions",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.suggestedQuestions.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/tools",
+      "domain": "tools",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiTools.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/buildVersion",
+      "domain": "buildVersion",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/oekit/hertz/versionh.Handler"
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "domain": "health",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/metrics",
+      "domain": "metrics",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/oekit/hertz/metrics.MetricsHandlerFor.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/ping",
+      "domain": "ping",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/oekit/hertz/health.PingHandler"
+    }
+  ]
+}

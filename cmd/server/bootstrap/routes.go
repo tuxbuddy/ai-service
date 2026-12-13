@@ -14,6 +14,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/embed"
+	"github.com/tuxbuddy/ai-service/internal/app/incident"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
@@ -25,11 +26,13 @@ import (
 
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/diag/probes"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	httphandler "github.com/tuxbuddy/ai-service/internal/transport/http/handler"
 )
 
 // registerRoutes 挂载业务路由。领域切片在各自落地时追加。
-func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mcpEnabled bool) {
+func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mcpEnabled bool) {
 	// 知识库索引与附件仓储：构建失败只降级对应能力，不拖垮 AI 服务。
 	ragIdx, err := rag.NewIndex(cfg.Agent.CorpusDir)
 	if err != nil {
@@ -87,6 +90,33 @@ func registerRoutes(h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mc
 		KeepAliveSec:       cfg.Agent.KeepAliveIntervalSec,
 	}
 	httphandler.RegisterAI(h, deps)
+
+	// 故障案例沉淀（#7）：主库 GORM 仓储 + 可选 embedding 重排（未配置 = 纯词法）。
+	caseStore := incident.NewStore(db.GetDB())
+	caseStore.SetEmbedder(embedder)
+	httphandler.RegisterIncident(h, &httphandler.IncidentDeps{
+		Cases:  caseStore,
+		Probes: probesFromEnv(),
+		Diag:   diagClientOrNil(&cfg.Diag),
+	})
+}
+
+// probesFromEnv 管控面诊断任务客户端（导出用）：DIAG_EVIDENCE_BASE_URL 未设置
+// 时返回 nil（导出接口对该来源回明确错误，不假装可用）。env 单源在 tools 包。
+func probesFromEnv() *probes.Client {
+	base := strings.TrimSpace(os.Getenv(tools.EnvDiagEvidenceBaseURL))
+	if base == "" {
+		return nil
+	}
+	return probes.NewClient(base, strings.TrimSpace(os.Getenv(tools.EnvDiagEvidenceToken)), nil)
+}
+
+// diagClientOrNil diaglite/diagagent HTTP 客户端（自有会话/任务导出用）。
+func diagClientOrNil(cfg *conf.DiagConfig) *tools.DiagClient {
+	if cfg == nil || strings.TrimSpace(cfg.DiagagentBaseURL) == "" {
+		return nil
+	}
+	return tools.NewDiagClient(cfg)
 }
 
 // buildRegistry 组装工具注册表：memory 内置 + MCP（mcp.json）+ 技能 + 可选集成（diag/manager）。

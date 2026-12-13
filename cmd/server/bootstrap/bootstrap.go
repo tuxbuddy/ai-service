@@ -277,7 +277,7 @@ func Run() error {
 				authmw.PassEnabled(cfg.Auth.AuthMethods), nil))
 		}
 
-		registerRoutes(h, cfg, chatSvc, mcpEnabled)
+		registerRoutes(app.Context(), h, cfg, chatSvc, mcpEnabled)
 
 		// K8s / 运维探针 + 版本端点
 		health.RegisterHealthRoutes(h,

@@ -373,6 +373,10 @@ func splitChunks(body string) []string {
 	return out
 }
 
+// Tokenize 导出分词口径（中文二元词、英文/数字整词），供案例检索等
+// 外部消费方与本包索引共用同一套词表——查询与建索引同口径才可比对。
+func Tokenize(text string) []string { return tokenize(text) }
+
 // tokenize 中文取二元词、英文/数字取整词；查询与建索引共用同一口径。
 func tokenize(text string) []string {
 	text = strings.ToLower(text)

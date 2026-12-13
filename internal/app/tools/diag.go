@@ -50,6 +50,22 @@ func NewDiagClient(cfg *conf.DiagConfig) *DiagClient {
 }
 
 func (c *DiagClient) do(ctx context.Context, base, method, path string, body io.Reader) (map[string]any, error) {
+	raw, err := c.doRaw(ctx, base, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("decode diag response: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// doRaw 执行请求并返回原始 JSON 响应体（结构化消费方——incident-case 导出
+// 等——需要保留字段类型，不走 map[string]any 中转）。
+func (c *DiagClient) doRaw(ctx context.Context, base, method, path string, body io.Reader) (json.RawMessage, error) {
 	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return nil, err
@@ -74,13 +90,17 @@ func (c *DiagClient) do(ctx context.Context, base, method, path string, body io.
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("diag upstream %s%s: status %d: %s", base, path, resp.StatusCode, truncate(string(raw), 300))
 	}
-	var out map[string]any
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, fmt.Errorf("decode diag response: %w", err)
-		}
-	}
-	return out, nil
+	return json.RawMessage(raw), nil
+}
+
+// SessionJSON 按 ID 拉取 diagagent 会话原始 JSON（incident-case 导出用）。
+func (c *DiagClient) SessionJSON(ctx context.Context, id string) (json.RawMessage, error) {
+	return c.doRaw(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+}
+
+// TaskJSON 按 ID 拉取 diaglite 任务原始 JSON（incident-case 导出用）。
+func (c *DiagClient) TaskJSON(ctx context.Context, id string) (json.RawMessage, error) {
+	return c.doRaw(ctx, c.liteBase, http.MethodGet, "/v1/tasks/"+id, nil)
 }
 
 func truncate(s string, n int) string {
