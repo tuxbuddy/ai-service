@@ -133,6 +133,12 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	if tools.RegisterDiagTools(reg, &cfg.Diag) {
 		logger.Info("diag tools registered", "diagagent", cfg.Diag.DiagagentBaseURL)
 	}
+	// 内核证据/按需探针工具（#5）：诊断面已启用且 DIAG_EVIDENCE_BASE_URL
+	// 指向 manage-service 时注册（env 解析在 tools 包内，未动 conf）。
+	if tools.RegisterDiagEvidenceTools(reg, &cfg.Diag) {
+		logger.Info("diag evidence/probe tools registered",
+			"manager", os.Getenv(tools.EnvDiagEvidenceBaseURL))
+	}
 	if tools.RegisterManagerTools(reg, &cfg.Integration) {
 		logger.Info("manager tools registered", "manager", cfg.Integration.ManagerBaseURL)
 	}

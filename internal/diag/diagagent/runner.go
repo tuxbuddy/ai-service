@@ -32,6 +32,18 @@ func RunSession(ctx context.Context, cfg *Root, ip, userQuestion string, onTrace
 		{Role: "user", Content: fmt.Sprintf("目标机 IP: %s\n用户问题:\n%s", strings.TrimSpace(ip), strings.TrimSpace(userQuestion))},
 	}
 
+	// 证据阶段（#5）：汇总前把目标窗口的内核证据注入上下文——
+	// 结构化 + quality 标注，stale/unsupported/error 保留原文与 reason，
+	// 绝不静默丢弃；拉取失败也以「证据不可用」块呈现，不拖垮会话。
+	if cfg.EvidencePhase != nil {
+		if block := cfg.EvidencePhase.ContextBlock(ctx, ip); block != "" {
+			msgs = append(msgs, ChatMessage{Role: "user", Content: block})
+			if onTrace != nil {
+				onTrace("[evidence] 内核证据已注入上下文\n")
+			}
+		}
+	}
+
 	// llmCall 对 LLM Completions 做指数退避重试（concurrency/retry 单源：
 	// 退避曲线/ctx 取消/次数上限都在包内）；每档失败保留用户可见 trace。
 	llmCall := func(msgs []ChatMessage) (string, error) {
@@ -216,7 +228,13 @@ func buildSystemPrompt(ip, presetTable string) string {
 - 先窄后宽：可先 cpu_quick / mem_quick / system_quick 等，再视情况 journal_errors、dmesg_tail、network_quick。
 - full_stack_readonly 耗时较长，仅在需要广谱采集时使用。
 - 结合 rag_search 对照知识库中的类似案例或运维说明。
-- 工具失败时根据错误调整策略，仍可在 final_report 中说明限制。`, ip, presetTable)
+- 工具失败时根据错误调整策略，仍可在 final_report 中说明限制。
+
+【内核证据硬规则（防误判）】
+- 上下文/工具返回的内核证据带 quality 标记：valid=有读数；stale（采样过期）/unsupported（节点不具备该观测能力）/error（采集失败）表示「没有证据」，不得推断为「该项正常」，更不得编造读数。
+- 遇到 quality=unsupported 时，明确告知用户「当前内核不支持该项观测」并给替代排查建议。
+- 诊断结论必须引用具体 evidence_id / artifact_ref；区分「观测事实」与「推断假设」。
+- 按需内核探针（cpu_profile/sched_offcpu/blockio_slow/net_path）是限时写操作，须由用户经控制台确认后发起；在结果（含 artifact_ref）返回前不要臆测读数。`, ip, presetTable)
 }
 
 func executeToolCalls(ctx context.Context, cfg *Root, dc *DiagliteClient, ip string, calls []toolCallEntry, onTrace func(string)) []map[string]interface{} {

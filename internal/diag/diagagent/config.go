@@ -26,7 +26,10 @@ type Root struct {
 	Diaglite struct {
 		BaseURL string `yaml:"base_url"`
 	} `yaml:"diaglite"`
-	Agent struct {
+	// Evidence 内核证据阶段配置（#5）：base_url 命中（配置或 env）时，
+	// 会话开始前从 manage-service 拉取目标窗口内核证据注入 prompt。
+	Evidence EvidenceConfig `yaml:"evidence"`
+	Agent    struct {
 		MaxRounds        int           `yaml:"max_rounds"`
 		TaskPollInterval time.Duration `yaml:"task_poll_interval"`
 		TaskTimeout      time.Duration `yaml:"task_timeout"`
@@ -35,6 +38,10 @@ type Root struct {
 	Server struct {
 		DefaultSessionTimeout time.Duration `yaml:"default_session_timeout"`
 	} `yaml:"server"`
+
+	// EvidencePhase 证据阶段运行时对象（Load 时按 Evidence 配置接线；
+	// nil = 阶段关闭）。非 yaml 字段，测试可直接注入。
+	EvidencePhase *EvidencePhase `yaml:"-"`
 }
 
 func Load(path string) (*Root, error) {
@@ -85,5 +92,15 @@ func Load(path string) (*Root, error) {
 	if env := strings.TrimSpace(os.Getenv("DIAGAGENT_LLM_API_KEY")); env != "" {
 		c.LLM.APIKey = env
 	}
+	// 证据阶段 env 覆盖（与 chat 面工具同开关名）：DIAG_EVIDENCE_BASE_URL
+	// 命中即启用；DIAG_EVIDENCE_TOKEN 可选。
+	if env := strings.TrimSpace(os.Getenv("DIAG_EVIDENCE_BASE_URL")); env != "" {
+		c.Evidence.BaseURL = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_EVIDENCE_TOKEN")); env != "" {
+		c.Evidence.Token = env
+	}
+	// 证据阶段运行时接线：base_url 为空 = 阶段关闭（NewEvidencePhase 返回 nil）。
+	c.EvidencePhase = NewEvidencePhase(c.Evidence, nil)
 	return &c, nil
 }
