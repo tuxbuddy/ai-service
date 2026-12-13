@@ -166,3 +166,27 @@ func TestPermgateAlwaysAskSessionKey(t *testing.T) {
 		t.Fatalf("session key should allow after approval on AlwaysAsk path, got %v", verdict2)
 	}
 }
+
+// TestPermgateDispatchUnwrap：guardx v0.33.0 派发器解包单源——复合命令
+// （sudo/bash -c 前缀派发链 + 选项间夹裸 operand）拆段后内层段可见，
+// deny 内容规则不再对嵌套段落空（permgate #241 红利验证）。
+func TestPermgateDispatchUnwrap(t *testing.T) {
+	svc, _ := newGateFixture(t, conf.PermgateConfig{
+		Mode: "default",
+		Rules: conf.PermgateRulesConfig{
+			Deny: []conf.PermgateRuleConfig{{Tool: "shell", Content: "rm -rf:*"}},
+		},
+	})
+	sess := &session.Session{SessionID: "s1", UserID: "u1"}
+
+	// 直接调用：整段前缀命中。
+	tc1 := llmToolCall("shell", "rm -rf /var/data")
+	if v, _, _ := svc.checkConfirm(context.Background(), tc1, sess, &tools.ToolContext{}); v != verdictDeny {
+		t.Fatalf("direct rm -rf should deny, got %v", v)
+	}
+	// 复合派发：sudo bash -c 包裹——解包后内层 rm 段仍须命中 deny。
+	tc2 := llmToolCall("shell", `sudo bash -c 'rm -rf /var/data'`)
+	if v, _, dec := svc.checkConfirm(context.Background(), tc2, sess, &tools.ToolContext{}); v != verdictDeny {
+		t.Fatalf("dispatched rm -rf should deny after UnwrapDispatch, got %v (dec=%+v)", v, dec)
+	}
+}
