@@ -136,13 +136,18 @@ func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools
 	//（只写 confirm_request 的话，控制台拿不到 message/options，卡片会消失）。
 	part := UserConfirmPart(confirmID, tc.Function.Name, args, confirmScope(tc, tctx))
 	msgID := "msg_" + uuid.NewString()
-	_, _ = s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
+	if _, err := s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
 		MessageID:      msgID,
 		Role:           "assistant",
 		Content:        "等待用户确认执行 " + tc.Function.Name,
 		ConfirmRequest: mustJSON(map[string]any{"confirm_id": confirmID, "tool": tc.Function.Name}),
 		Parts:          mustJSON([]any{part}),
-	}})
+	}}); err != nil {
+		// 挂起消息落库失败=刷新后确认卡片消失（SavePending 仍在、流仍可续）——
+		// 必须可见，不能静默。
+		logx.Default().Warn("confirm pending message persist failed",
+			logx.ErrKey, err, "session", sess.SessionID, "confirm_id", confirmID)
+	}
 	// 挂起登记（ResolveConfirm 消费；TTL 600s）。写入失败必须 fail-loud
 	//（issue #2）：静默丢弃时用户点「确认」后控制面查无此单，确认流无声卡死。
 	// 这里上抛为 deny（不执行 + 回灌用户可理解的原因），工具回合能感知并终止。
