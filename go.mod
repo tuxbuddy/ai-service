@@ -14,7 +14,7 @@ require (
 	github.com/oagentkit/textx v0.16.0
 	github.com/oagentkit/toolname v0.2.1
 	github.com/oekit/bootstrap v0.9.2
-	github.com/oekit/concurrency v0.49.0
+	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/core v0.23.1
 	github.com/oekit/gormx v0.17.1
 	github.com/oekit/hertz v0.19.3
@@ -27,7 +27,7 @@ require (
 	github.com/oekit/tracing v0.7.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/yi-nology/goagent-kernel v0.99.4
-	github.com/yi-nology/goagent-runtime v0.21.0
+	github.com/yi-nology/goagent-runtime v0.21.1
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
