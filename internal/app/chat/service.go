@@ -53,6 +53,12 @@ type PendingConfirm struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// summaryRunner 摘要异步任务的实例 handler（错误/panic 进组件日志，
+// 不进全局 PanicHandler——concurrency Runner 实例隔离形态）。
+var summaryRunner = async.Runner{Handler: func(ctx context.Context, r any, stack []byte) {
+	logx.Error("session summary failed", logx.ErrKey, r, "stack", string(stack))
+}}
+
 // ConfirmResult /confirm 的处理结果。
 type ConfirmResult struct {
 	SessionID string   `json:"session_id"`
@@ -1217,11 +1223,15 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 		// 记录「拒绝」这条工具结果：历史里的工具卡据此收敛，不会永远停在「执行中」；
 		// 回放时模型也能看到这次调用是被拒绝的、副作用未施加（观察文案走
 		// guardx/toolfail 单源，与主循环的许可拒绝同措辞）。
-		_, _ = s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
+		if _, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "tool",
 			Content: toolfail.Observation(toolfail.NotAppliedApprovalDenied),
 			Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": false}),
-		}})
+		}}); err != nil {
+			// 拒绝结果落库失败=历史里的工具卡停在「执行中」——必须可见。
+			logx.Default().Warn("confirm denial persist failed",
+				logx.ErrKey, err, "session", pending.SessionID, "confirm_id", confirmID)
+		}
 		return &ConfirmResult{SessionID: pending.SessionID, Approved: false}, nil
 	}
 	// 批准执行与主循环同一执行面：鉴权透传（RawJWT 出站必需）+ 挂起时的
@@ -1280,7 +1290,11 @@ func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfi
 	if !changed {
 		return
 	}
-	_ = s.sessions.UpdateMessageParts(ctx, pending.SessionID, pending.MessageID, mustJSON(parts))
+	if err := s.sessions.UpdateMessageParts(ctx, pending.SessionID, pending.MessageID, mustJSON(parts)); err != nil {
+		// 卡片状态回写失败=刷新后按钮仍在（再点 410）——必须可见。
+		logx.Default().Warn("confirm card state write-back failed",
+			logx.ErrKey, err, "session", pending.SessionID, "confirm_id", pending.ConfirmID)
+	}
 }
 
 // ErrConfirmExpired 确认已过期/不存在（HTTP 410）。
@@ -1437,12 +1451,14 @@ func (s *Service) maybeSummarize(sessionID string) {
 	if !s.cfg.Agent.SessionSummary || s.cfg.LLM.BaseURL == "" {
 		return
 	}
-	async.GoSafe(func() {
+	// 摘要失败必须可见（concurrency Runner 形态：错误进实例 handler，
+	// 不进全局——best-effort 不等于静默丢弃）。
+	summaryRunner.GoSafeWithErr(func() error {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		msgs, err := s.sessions.ListMessages(bgCtx, sessionID)
 		if err != nil {
-			return
+			return fmt.Errorf("summary load history: %w", err)
 		}
 		text := ""
 		n := 0
@@ -1453,11 +1469,11 @@ func (s *Service) maybeSummarize(sessionID string) {
 			}
 		}
 		if text == "" {
-			return
+			return nil // 无可摘内容是正常态
 		}
 		client := s.llms.Default()
 		if client == nil {
-			return
+			return nil
 		}
 		// 摘要用 textx/compact 生产验证模板（9 段结构 + 安全约束 + no-tools
 		// 围栏——摘要请求带工具表时模型可能发起工具调用，那是失败形态）。
@@ -1466,11 +1482,14 @@ func (s *Service) maybeSummarize(sessionID string) {
 			{Role: "user", Content: text},
 		}})
 		if err != nil {
-			return
+			return fmt.Errorf("summary llm: %w", err)
 		}
 		if summary := compact.FormatSummary(resp.Content); summary != "" {
-			_ = s.sessions.UpdateSummary(bgCtx, sessionID, summary)
+			if err := s.sessions.UpdateSummary(bgCtx, sessionID, summary); err != nil {
+				return fmt.Errorf("summary persist: %w", err)
+			}
 		}
+		return nil
 	})
 }
 
