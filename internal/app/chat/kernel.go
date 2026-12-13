@@ -1,6 +1,7 @@
 // kernel.go — goagent-kernel 机制面接入：
 //   - drain.SessionTurns：在途轮注册表（停机排水/会话级强杀）；
-//   - deadline 会话墙钟锚点（首轮认领写锚点，续跑沿用余量，timed_out deny-by-default）；
+//   - deadline 会话墙钟锚点（首轮认领写锚点，续跑沿用余量，timed_out deny-by-default；
+//     存储后端见 runstore.go——Redis 装配后跨副本共享，内存实现兜底单实例）；
 //   - steer 运行中接管（协作中止 + 保产摘要 + 新输入入队续跑）。
 //
 // 判据归 kernel，本文件只做宿主接线（内核纪律：判定与处置分离）。
@@ -18,6 +19,8 @@ import (
 
 // activeTurn 一个在途对话轮。cancel 为强杀（deadline 到点时 ctx 自身已带
 // ErrSessionDeadline cause——WithCause 装饰）；steerFn 触发协作中止。
+// 这些是**本进程的执行句柄**：跨副本可观测的「在途事实」另登记在
+// TurnBackend（runstore.go），两者同生命周期增删。
 type activeTurn struct {
 	cancel  context.CancelFunc
 	steerFn context.CancelFunc
@@ -42,18 +45,16 @@ func (t *activeTurn) Steps() []steer.DoneStep {
 	return out
 }
 
-// turnRegistry 活跃轮注册表：实现 drain.SessionTurns。
+// turnRegistry 活跃轮注册表（进程内）：实现 drain.SessionTurns。
+// force 接管的新输入信箱已移至 SteerStore（steering.go/steer_store.go）——
+// 跨副本接管输入也要有地方落，进程内 map 无法承载。
 type turnRegistry struct {
-	mu     sync.RWMutex
-	turns  map[string]*activeTurn
-	steers map[string]string // sessionID → 接管新输入（steer 事件后由下一轮消费）
+	mu    sync.RWMutex
+	turns map[string]*activeTurn
 }
 
 func newTurnRegistry() *turnRegistry {
-	return &turnRegistry{
-		turns:  map[string]*activeTurn{},
-		steers: map[string]string{},
-	}
+	return &turnRegistry{turns: map[string]*activeTurn{}}
 }
 
 func (r *turnRegistry) add(sessionID string, t *activeTurn) {
@@ -70,14 +71,13 @@ func (r *turnRegistry) remove(sessionID string) {
 
 // removeTurn 仅在该会话当前登记的仍是这一轮时才注销。同会话并发两轮时，
 // 先完成的一轮若按 sessionID 无条件删除，会把后一轮的在途登记一并摘掉，
-// 导致 steer / cancel 对在途轮失灵。轮终止即清该会话的 steer 残留——
-// 没有在途轮就没有「下一轮消费」，留着只会跨轮泄漏。
+// 导致 steer / cancel 对在途轮失灵（共享注册表 TurnBackend.Deregister 的
+// turnID 条件注销与此同口径）。
 func (r *turnRegistry) removeTurn(sessionID string, t *activeTurn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.turns[sessionID]; ok && cur == t {
 		delete(r.turns, sessionID)
-		delete(r.steers, sessionID)
 	}
 }
 
@@ -108,7 +108,7 @@ func (r *turnRegistry) CancelAll(cause error) {
 	}
 }
 
-// ActiveOf 指定会话的在途轮数（无该会话返回 0）。
+// ActiveOf 指定会话的本副本在途轮数（无该会话返回 0）。
 func (r *turnRegistry) ActiveOf(sessionID string) int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -130,33 +130,16 @@ func (r *turnRegistry) CancelOf(sessionID string, cause error) {
 	}
 }
 
-// takeSteerInput 取出（并清除）该会话的接管新输入。
-func (r *turnRegistry) takeSteerInput(sessionID string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	input, ok := r.steers[sessionID]
-	if ok {
-		delete(r.steers, sessionID)
-	}
-	return input, ok
-}
-
-// setSteer 入队接管新输入（与 takeSteerInput/removeTurn 同锁互斥——
-// Steer 来自 HTTP handler goroutine，与 runLoop 的消费方并发）。
-func (r *turnRegistry) setSteer(sessionID, input string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.steers[sessionID] = input
-}
-
 // Turns 注册表自身即 drain.Turns。
 func (r *turnRegistry) Turns() drain.Turns { return r }
 
 // deadline.ErrSessionDeadline 是会话墙钟专属 cause（kernel 单源）。
 var ErrSessionDeadline = deadline.ErrSessionDeadline
 
-// DeadlineAnchor 会话墙钟锚点（deadline 语义：首轮认领写锚点、续跑沿用余量、
-// 过期锚点 deny-by-default）。单进程内存态——重启即重置（v1 口径，见 README）。
+// deadlineAnchors 会话墙钟锚点内存实现（AnchorBackend，runstore.go）：
+// 首轮认领写锚点、续跑沿用余量、过期 deny-by-default。无 Redis 时兜底
+// （单实例部署语义不变）；Redis 装配后由 redisAnchors 承担跨副本共享——
+// 重启/换副本不再丢锚点。
 type deadlineAnchors struct {
 	mu      sync.Mutex
 	anchors map[string]time.Time // sessionID → deadline_at
@@ -184,6 +167,7 @@ func (a *deadlineAnchors) Remaining(sessionID string, timeout time.Duration) tim
 }
 
 // DrainActive 停机排水：预算内等在途轮收敛，超时强杀（kernel/drain）。
+// 排水只针对**本副本**的在途轮——其他副本的轮由其自身停机流程排水。
 func (s *Service) DrainActive(ctx context.Context, budget time.Duration) {
 	drain.DrainSession(ctx, s.turns, "", drain.DrainBudget(budget))
 }

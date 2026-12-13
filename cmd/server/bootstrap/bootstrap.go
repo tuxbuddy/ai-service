@@ -190,10 +190,14 @@ func Run() error {
 		}
 		// invoke 链统一调用留痕：每次工具调用（放行/拒绝/报错/panic）恰好
 		// 一条 Record → agent_logs（审计对称——能力更强的路径审计不打折）。
+		// audit 落库的错误/panic 走实例 handler（concurrency Runner 形态）——
+		// 审计丢失必须可见，不能像包级 GoSafe 那样吞掉。
+		auditRunner := async.Runner{Handler: func(ctx context.Context, r any, stack []byte) {
+			logger.Error("tool audit record failed", logx.ErrKey, r, "stack", string(stack))
+		}}
 		registry.SetRecorder(func(rec invoke.Record) {
-			async.GoSafe(func() {
-				bg := context.Background()
-				_ = auditLog.SaveRequest(bg, logstore.RequestLog{
+			auditRunner.GoSafeWithErr(func() error {
+				return auditLog.SaveRequest(context.Background(), logstore.RequestLog{
 					SessionID:   rec.Call.Caller,
 					RequestType: "tool_invoke",
 					Type:        "record",

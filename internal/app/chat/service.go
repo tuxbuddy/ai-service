@@ -73,16 +73,21 @@ type Service struct {
 	// guardx/permgate 许可判定（allow/ask/deny 三态，配置驱动 + 工具自报融合）。
 	gate         *permgate.Service
 	permgateMode string
-	// steerQs per-session 转向队列（promptx/steering guide/queue 双投递）。
-	steerQs *steerQueues
+	// steers 转向队列 + force 接管信箱（SteerStore：内存缺省 / Redis 跨副本）。
+	steers SteerStore
 	// gateEnabled 仅当 permgate 有任何配置（白/黑名单、规则、subject_keys、
 	// 非 default 模式）时为 true。零值配置跳过判定链——permgate 兜底是
 	// ask（ZCode 交互语义），与本服务"默认放行、工具 NeedsConfirm 才问"
 	// 的原语义冲突；无策略时保持原行为。
 	gateEnabled bool
 	// goagent-kernel 机制面：活跃轮注册表（drain/steer）+ 会话墙钟锚点。
-	turns    *turnRegistry
-	anchors  *deadlineAnchors
+	// turns 是本进程执行句柄；turnStore 是跨副本可观测的在途登记
+	//（runstore.go——另一副本的 Cancel/Steer 据此路由到执行副本）。
+	turns     *turnRegistry
+	turnStore TurnBackend
+	anchors   AnchorBackend
+	// agentID 执行副本标识（登记到共享注册表，跨副本排查用）。
+	agentID  string
 	deadline time.Duration     // 会话墙钟；0 = 无时限
 	budget   roundguard.Budget // 回合/工具额度（roundguard 判据）
 	// rag 本地知识库索引（nil/空语料 = 关闭检索）。
@@ -132,15 +137,19 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		registry:     registry,
 		gate:         newPermgate(cfg.Permgate, logx.Default()),
 		permgateMode: cfg.Permgate.Mode,
-		steerQs:      newSteerQueues(),
+		steers:       newSteerQueues(),
 		gateEnabled:  permgateConfigured(cfg.Permgate),
 		confirms:     NewConfirmStore(nil, 0),
 		llms:         llms,
 		cfg:          cfg,
 		sysBlocks:    sysBlocks,
 		turns:        newTurnRegistry(),
-		anchors:      newDeadlineAnchors(),
-		deadline:     time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
+		// 执行态共享存储缺省内存实现（单实例 = v1 口径）；bootstrap 在 Redis
+		// 初始化后经 SetTurnBackend/SetAnchorBackend/SetSteerStore 升级跨副本。
+		turnStore: newMemoryTurnBackend(),
+		anchors:   newDeadlineAnchors(),
+		agentID:   agentIdentity(),
+		deadline:  time.Duration(cfg.Agent.SessionDeadlineSec) * time.Second,
 		budget: roundguard.Budget{
 			MaxRounds:    cfg.LLM.MaxToolHops,
 			MaxToolCalls: cfg.LLM.MaxToolCalls,
@@ -296,6 +305,34 @@ func (s *Service) SetConfirmBackend(b ConfirmBackend) {
 	s.confirms = b
 }
 
+// SetTurnBackend / SetAnchorBackend / SetSteerStore 替换执行态共享存储后端
+// （issue #1：bootstrap 在 Redis 初始化后调用——活跃轮登记、deadline 锚点、
+// steering 队列/接管信箱跨副本共享，副本 B 可对副本 A 的在途轮取消/接管）。
+// 旧内存后端有 sweeper goroutine 的就地收掉（同 SetConfirmBackend 惯用法）。
+func (s *Service) SetTurnBackend(b TurnBackend) {
+	if b == nil {
+		return
+	}
+	if old, ok := s.turnStore.(interface{ Stop() }); ok {
+		old.Stop()
+	}
+	s.turnStore = b
+}
+
+func (s *Service) SetAnchorBackend(b AnchorBackend) {
+	if b == nil {
+		return
+	}
+	s.anchors = b
+}
+
+func (s *Service) SetSteerStore(b SteerStore) {
+	if b == nil {
+		return
+	}
+	s.steers = b
+}
+
 // Models 模型列表（models 端点）。
 func (s *Service) Models() []llm.ModelInfo { return s.llms.List() }
 
@@ -406,22 +443,71 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	steerCtx, steerCancel := steer.Signal(ctx)
 	var llmCtx context.Context
 	var llmCancel context.CancelFunc
+	var turnRem time.Duration
 	if s.deadline > 0 {
-		rem := s.anchors.Remaining(sess.SessionID, s.deadline)
-		llmCtx, llmCancel = deadline.WithCause(steerCtx, rem)
+		turnRem = s.anchors.Remaining(sess.SessionID, s.deadline)
+		llmCtx, llmCancel = deadline.WithCause(steerCtx, turnRem)
 	} else {
 		llmCtx, llmCancel = context.WithCancel(steerCtx)
 	}
 	turn := &activeTurn{cancel: llmCancel, steerFn: steerCancel}
 	s.turns.add(sess.SessionID, turn)
 
+	// 共享注册表登记（issue #1 跨副本）：另一副本的 Cancel/Steer 查共享
+	// 注册表发现本副本的在途轮。登记失败降级单副本（本副本执行不受影响，
+	// 跨副本取消/接管不可用），告警不中断——与锚点读失败同口径。
+	turnID := "turn_" + uuid.NewString()
+	deadlineAt := time.Time{}
+	if s.deadline > 0 {
+		deadlineAt = started.Add(turnRem)
+	}
+	regErr := s.turnStore.Register(ActiveTurnRecord{
+		SessionID:  sess.SessionID,
+		Agent:      s.agentID,
+		TurnID:     turnID,
+		StartedAt:  started,
+		DeadlineAt: deadlineAt,
+		Status:     "running",
+	}, activeTurnTTL)
+	if regErr != nil {
+		logx.Default().Warn("register active turn failed, degrade to single replica",
+			"session_id", sess.SessionID, logx.ErrKey, regErr)
+	}
+
+	// 心跳续期（TTL/3）：登记过期会让其他副本误判会话空闲（取消被拒）。
+	hbStop := make(chan struct{})
+	if regErr == nil {
+		async.GoSafe(func() {
+			ticker := time.NewTicker(activeTurnHeartbeat)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbStop:
+					return
+				case <-llmCtx.Done():
+					return
+				case <-ticker.C:
+					if err := s.turnStore.Heartbeat(sess.SessionID, turnID, activeTurnTTL); err != nil {
+						logx.Default().Warn("active turn heartbeat failed",
+							"session_id", sess.SessionID, logx.ErrKey, err)
+					}
+				}
+			}
+		})
+	}
+
 	ch := make(chan struct{})
 	async.GoSafe(func() {
+		// defer LIFO（收尾次序即声明逆序）：llmCancel → releaseTurn（停心跳 +
+		// 共享注册表注销）→ removeTurn → close(ch)。close 挂最后：终端事件
+		// 下游看到「轮已结束」时，共享注册表必已注销——终态后立刻 Cancel/Steer
+		// 不会命中残留登记（跨副本观察者的次序纪律）。
 		// 活跃轮注销挂在 runLoop 结束（不能挂 Stream——Stream 启动完
 		// goroutine 即返回，挂这儿注册表瞬间就空了，steer 永远 404）。
-		defer s.turns.removeTurn(sess.SessionID, turn)
-		defer llmCancel()
 		defer close(ch)
+		defer s.turns.removeTurn(sess.SessionID, turn)
+		defer s.releaseTurn(sess.SessionID, turnID, hbStop)
+		defer llmCancel()
 		s.runLoop(llmCtx, out, req, uctx, sess, userInput, started, turn)
 	})
 
@@ -431,6 +517,26 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 		close(out)
 	})
 	return out, sess.SessionID, nil
+}
+
+// releaseTurn 轮终止：停心跳 + 条件注销共享登记（turnID 不匹配 = 已有新一轮
+// 覆盖登记，不动）。注销成功才清接管信箱残留——与 removeTurn「同轮才清」
+// 同口径：没有在途轮就没有「下一轮消费」，留着只会跨轮泄漏。
+func (s *Service) releaseTurn(sessionID, turnID string, hbStop chan struct{}) {
+	select {
+	case <-hbStop:
+	default:
+		close(hbStop)
+	}
+	removed, err := s.turnStore.Deregister(sessionID, turnID)
+	if err != nil {
+		logx.Default().Warn("deregister active turn failed",
+			"session_id", sessionID, logx.ErrKey, err)
+		return
+	}
+	if removed {
+		s.steers.ClearTakeover(sessionID)
+	}
 }
 
 // resolveSession 解析或创建会话；返回本轮用户输入文本。
@@ -537,13 +643,16 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 		}
 		emit(out, MetricsEvent(time.Since(started), usage))
 		emit(out, TerminalEvent(reason, sess.SessionID, req.QueryID))
-		_ = s.logs.SaveRequest(ctx, logstore.RequestLog{
+		if err := s.logs.SaveRequest(ctx, logstore.RequestLog{
 			SessionID: sess.SessionID, UserID: uctx.UserID,
 			RequestType: "chat_stream", Type: "response",
 			RequestTime: time.Now().UnixMilli(),
 			StartedAt:   started.UnixMilli(), EndedAt: time.Now().UnixMilli(),
 			Payload: map[string]any{"finish_reason": reason, "usage": usage, "error": errMsg},
-		})
+		}); err != nil {
+			logx.Default().Warn("chat response audit persist failed",
+				logx.ErrKey, err, "session", sess.SessionID)
+		}
 	}
 
 	// 已取消检测：会话标记。
@@ -642,26 +751,39 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 	budget := s.budget
 	guardCfg := roundguard.Config{}
 
+	// steered 收尾（kernel/steer）：保产摘要（BuildSummary 纯机械，不调 LLM）
+	// + 接管新输入入队为下一轮 user 消息（takeover：接管不落失败终态）。
+	// 本地 force（ctx 协作中止信号）与跨副本 force（接管信箱轮询）共用此出口。
+	steered := func(steerInput string, u llm.Usage) {
+		steps := steerSteps(turn)
+		steerSummaryLast = steer.BuildSummary(steps, steer.Caps{})
+		if steerSummaryLast != "" {
+			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+				MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+				Content: steerSummaryLast,
+				Extra:   mustJSON(map[string]any{"steered": true}),
+			}})
+		}
+		if steerInput != "" {
+			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
+				MessageID: "msg_" + uuid.NewString(), Role: "user", Content: steerInput,
+			}})
+		}
+		finish("steered", "", u)
+	}
+
 	for {
 		// kernel 五路收尾路由（次序纪律：steered → timed_out → cancelled → 停机）。
 		if steer.IsSteered(ctx) {
-			// 保产摘要（BuildSummary 纯机械，不调 LLM）。
-			steps := steerSteps(turn)
-			steerSummaryLast = steer.BuildSummary(steps, steer.Caps{})
-			if steerSummaryLast != "" {
-				_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-					MessageID: "msg_" + uuid.NewString(), Role: "assistant",
-					Content: steerSummaryLast,
-					Extra:   mustJSON(map[string]any{"steered": true}),
-				}})
-			}
-			// 新输入入队为下一轮 user 消息（takeover：接管不落失败终态）。
-			if steerInput, ok := s.turns.takeSteerInput(sess.SessionID); ok && steerInput != "" {
-				_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-					MessageID: "msg_" + uuid.NewString(), Role: "user", Content: steerInput,
-				}})
-			}
-			finish("steered", "", usage)
+			steerInput, _ := s.takeSteerInput(sess.SessionID)
+			steered(steerInput, usage)
+			return
+		}
+		// 跨副本接管（issue #1）：本进程无 steer 信号但接管信箱有输入 = 其他
+		// 副本发起的 force steer——ctx 信号无法跨进程，轮边界轮询信箱补齐
+		// 跨副本语义（同一协作接管出口，不落失败终态）。
+		if mailboxInput, ok := s.takeSteerInput(sess.SessionID); ok && mailboxInput != "" {
+			steered(mailboxInput, usage)
 			return
 		}
 		if cause := context.Cause(ctx); cause != nil && errors.Is(cause, ErrSessionDeadline) {
@@ -1354,15 +1476,24 @@ func (s *Service) maybeSummarize(sessionID string) {
 
 // Cancel 请求取消会话（POST /chat/cancel）。
 //
-// 取消标记落在会话行上（持久字段），只有**在途轮**会消费并清除它；
+// 取消标记落在会话行上（持久字段，天然跨副本），只有**在途轮**会消费并清除它；
 // 无在途轮时若仍写标记，该会话之后每一轮都会被判为已取消（会话被永久毒化）。
 // 故无在途轮时改为清掉可能残留的标记，与 Steer 的「无活跃轮 → NO_ACTIVE_TURN」同源。
 // 返回值表示本次是否真的发起了取消（无在途轮 = false）。
+//
+// 跨副本（issue #1）：本副本注册表查不到时查共享注册表（TurnBackend）——
+// 其他副本正在执行则同样落标记，执行副本 runLoop 的 cancelled() 轮询消费
+// （既有路径，无需跨进程信号）。
 func (s *Service) Cancel(ctx context.Context, sessionID string) (bool, error) {
-	if s.turns.ActiveOf(sessionID) == 0 {
-		return false, s.sessions.ClearCancelRequested(ctx, sessionID)
+	if s.turns.ActiveOf(sessionID) > 0 {
+		return true, s.sessions.SetCancelRequested(ctx, sessionID, time.Now())
 	}
-	return true, s.sessions.SetCancelRequested(ctx, sessionID, time.Now())
+	if s.turnStore != nil {
+		if rec, err := s.turnStore.Get(sessionID); err == nil && rec != nil {
+			return true, s.sessions.SetCancelRequested(ctx, sessionID, time.Now())
+		}
+	}
+	return false, s.sessions.ClearCancelRequested(ctx, sessionID)
 }
 
 // 工具调用摘要（消息持久化用）。

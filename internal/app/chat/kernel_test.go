@@ -106,7 +106,7 @@ func TestDeadlineCauseRouting(t *testing.T) {
 
 // TestSteerTakeover：Steer 对在途轮注入新输入 → 协作中止 → 新输入入队待下一轮。
 func TestSteerTakeover(t *testing.T) {
-	svc := &Service{turns: newTurnRegistry()}
+	svc := &Service{turns: newTurnRegistry(), steers: newSteerQueues()}
 	ctx, cancel := steer.Signal(context.Background())
 	turn := &activeTurn{cancel: func() {}, steerFn: cancel}
 	svc.turns.add("sess-1", turn)
@@ -124,7 +124,7 @@ func TestSteerTakeover(t *testing.T) {
 	if !steer.IsSteered(ctx) {
 		t.Fatal("cause should classify as steered")
 	}
-	input, ok := svc.turns.takeSteerInput("sess-1")
+	input, ok := svc.takeSteerInput("sess-1")
 	if !ok || input != "改查磁盘" {
 		t.Fatalf("steer input: %q %v", input, ok)
 	}
