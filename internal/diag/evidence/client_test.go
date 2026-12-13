@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -173,10 +175,26 @@ func TestSnapshotForIPMergesAndWarns(t *testing.T) {
 	if len(snap.Warnings) != 0 {
 		t.Fatalf("不应有警告: %v", snap.Warnings)
 	}
-	for _, want := range []string{"agent_id=7", "from=17971"} {
-		if !strings.Contains(f.histQuery, want) {
-			t.Fatalf("直方图查询串缺 %q: %s", want, f.histQuery)
-		}
+	// 查询断言走参数解析，不写死日期前缀：from/to 是秒级时间戳，硬编码
+	// 前缀跨天/跨年即碎（原断言 from=17971 在 17972 起失效）。
+	u, perr := url.ParseRequestURI(f.histQuery)
+	if perr != nil {
+		t.Fatalf("直方图查询串解析失败: %s", f.histQuery)
+	}
+	pq := u.Query()
+	if pq.Get("agent_id") != "7" {
+		t.Fatalf("直方图查询串缺 agent_id=7: %s", f.histQuery)
+	}
+	from, ferr := strconv.ParseInt(pq.Get("from"), 10, 64)
+	to, terr := strconv.ParseInt(pq.Get("to"), 10, 64)
+	if ferr != nil || terr != nil {
+		t.Fatalf("from/to 需为秒级时间戳: %s", f.histQuery)
+	}
+	if span := to - from; span != int64((15 * time.Minute).Seconds()) {
+		t.Fatalf("窗口跨度=%ds want 900: %s", span, f.histQuery)
+	}
+	if age := time.Now().Unix() - from; age < 0 || age > 20*60 {
+		t.Fatalf("from=%d 距现在 %ds，不在 15m 回看窗口附近: %s", from, age, f.histQuery)
 	}
 
 	// 部分降级：事件路 500 → Warnings 说明，分布照常返回。
