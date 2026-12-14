@@ -27,6 +27,11 @@ type echoTool struct{}
 
 func (echoTool) Name() string        { return "echo" }
 func (echoTool) Description() string { return "回显输入" }
+
+// RiskLevel 只回显输入、无副作用 → 低危（issue #10 矩阵）：零值配置下放行，
+// 回合测试不被 fail-closed 审批打断。
+func (echoTool) RiskLevel() tools.RiskLevel { return tools.RiskLow }
+
 func (echoTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)
 }

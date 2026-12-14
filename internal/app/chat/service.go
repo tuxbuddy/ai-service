@@ -85,9 +85,10 @@ type Service struct {
 	// steers 转向队列 + force 接管信箱（SteerStore：内存缺省 / Redis 跨副本）。
 	steers SteerStore
 	// gateEnabled 仅当 permgate 有任何配置（白/黑名单、规则、subject_keys、
-	// 非 default 模式）时为 true。零值配置跳过判定链——permgate 兜底是
-	// ask（ZCode 交互语义），与本服务"默认放行、工具 NeedsConfirm 才问"
-	// 的原语义冲突；无策略时保持原行为。
+	// 非 default 模式）时为 true。零值配置跳过判定链，但不再默认放行
+	//（issue #10 收敛，fail closed）——checkConfirm 按工具风险级分档：
+	// RiskLow 放行、高危/未声明走审批、NeedsConfirm 恒问；显式配置走判定链，
+	// 行为与配置前一致。
 	gateEnabled bool
 	// goagent-kernel 机制面：活跃轮注册表（drain/steer）+ 会话墙钟锚点。
 	// turns 是本进程执行句柄；turnStore 是跨副本可观测的在途登记
@@ -431,6 +432,9 @@ type ToolInfo struct {
 	Server       string `json:"server,omitempty"`
 	ReadOnly     bool   `json:"read_only"`
 	NeedsConfirm bool   `json:"needs_confirm"`
+	// Risk 风险级（issue #10 矩阵，tools.EffectiveRisk 单源）：low / high；
+	// 未声明的动态工具按高危显示（缺声明即视为高危）。
+	Risk string `json:"risk"`
 }
 
 // ToolCatalog 列出当前注册的全部工具（内置 + MCP）。
@@ -450,9 +454,10 @@ func (s *Service) ToolCatalog() []ToolInfo {
 			info.Kind = "mcp"
 			info.Server = m.MCPServer()
 		}
-		if ro, ok := t.(interface{ ReadOnly() bool }); ok {
-			info.ReadOnly = ro.ReadOnly()
-		}
+		// 只读标记与风险级收敛到风险级单源（issue #10 矩阵）：low = 只读档
+		// 放行面；未声明（MCP 等动态工具）按高危显示。
+		info.Risk = string(tools.EffectiveRisk(t))
+		info.ReadOnly = tools.IsReadOnlyRisk(t)
 		if nc, ok := t.(interface{ NeedsConfirm(json.RawMessage) bool }); ok {
 			info.NeedsConfirm = nc.NeedsConfirm(nil)
 		}

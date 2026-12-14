@@ -257,12 +257,13 @@ func TestProfilePolicyCheckConfirm(t *testing.T) {
 	if verdict != verdictDeny {
 		t.Fatalf("policy deny must deny, got %v (%+v)", verdict, dec)
 	}
-	// 未列入的工具照常走判定链（fixture 零值配置 → NeedsConfirm 才问）。
+	// 未列入的工具走零值分支（issue #10 收敛）：echo 显式低危 → 放行；
+	// 名单覆盖只裁 deny/allow，不改风险级分档。
 	verdict, _, _ = svc.checkConfirm(ctx, llm.ToolCall{
 		Function: llm.FunctionCall{Name: "echo", Arguments: "{}"},
 	}, &session.Session{SessionID: "s1"}, &tools.ToolContext{SessionID: "s1"})
 	if verdict != verdictAllow {
-		t.Fatalf("unlisted tool must pass, got %v", verdict)
+		t.Fatalf("unlisted low-risk tool must pass, got %v", verdict)
 	}
 	// 缺省（无 Profile）：确认工具照常 ask。
 	verdict, _, _ = svc.checkConfirm(context.Background(), llm.ToolCall{

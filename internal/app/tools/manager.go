@@ -174,7 +174,11 @@ type agentPathTool struct {
 	suffix string // 追加在 /api/v1/agents/{id} 之后的子路径（空 = 详情本身）
 }
 
-func (t *agentPathTool) Name() string        { return t.name }
+func (t *agentPathTool) Name() string { return t.name }
+
+// RiskLevel 表驱动实例查询（全部 GET 只读）→ 低危（issue #10 矩阵）。
+func (t *agentPathTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *agentPathTool) Description() string { return t.desc }
 func (t *agentPathTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
@@ -200,6 +204,10 @@ func (t *agentPathTool) Execute(ctx context.Context, args json.RawMessage, tctx 
 type ManagerListInstancePatchesTool struct{ Client *ManagerClient }
 
 func (t *ManagerListInstancePatchesTool) Name() string { return "manage_list_instance_patches" }
+
+// RiskLevel 只读静态说明（无后端调用）→ 低危（issue #10 矩阵）。
+func (t *ManagerListInstancePatchesTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ManagerListInstancePatchesTool) Description() string {
 	return "查询实例补丁清单。注意：当前管控面版本未暴露补丁清单接口。"
 }
@@ -220,6 +228,10 @@ func (t *ManagerListInstancePatchesTool) Execute(_ context.Context, _ json.RawMe
 type ManagerListMetricsMetaTool struct{ Client *ManagerClient }
 
 func (t *ManagerListMetricsMetaTool) Name() string { return "manage_list_metrics_meta" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *ManagerListMetricsMetaTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ManagerListMetricsMetaTool) Description() string {
 	return "列出管控面采集的指标元数据（名称/描述/标签）。"
 }
@@ -245,6 +257,10 @@ func (t *ManagerListMetricsMetaTool) Execute(ctx context.Context, args json.RawM
 type ManagerListProjectsTool struct{ Client *ManagerClient }
 
 func (t *ManagerListProjectsTool) Name() string { return "manage_list_projects" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *ManagerListProjectsTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ManagerListProjectsTool) Description() string {
 	return "列出当前用户可见的项目（部门）及其 ID。需要按项目统计或查询主机时，先用它拿到 project_id。"
 }
@@ -270,6 +286,10 @@ func (t *ManagerListProjectsTool) Execute(ctx context.Context, args json.RawMess
 type ManagerListInstancesTool struct{ Client *ManagerClient }
 
 func (t *ManagerListInstancesTool) Name() string { return "manage_list_instances" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *ManagerListInstancesTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ManagerListInstancesTool) Description() string {
 	return "分页列出受管主机（实例）：主机名、IP、状态、所属项目/环境、最后心跳。可按项目、状态、关键字过滤，" +
 		"用于统计主机总数以及在线/离线/封禁数量。未给 project_id 时返回当前用户可见的全部主机。"

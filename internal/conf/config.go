@@ -167,6 +167,13 @@ type DiagConfig struct {
 // PermgateConfig 工具调用许可判定（guardx/permgate 判据单源）：
 // 谁在什么模式下对什么输入得到 allow/ask/deny——15 段优先级状态机
 // （顺序踩坑固化，勿调换）。
+//
+// 零值语义（issue #10 收敛，fail closed）：未配置任何键（Mode 缺省
+// default 且名单/规则/subject_keys 全空）时**不再默认放行**——按工具风险级
+// 收敛（tools.EffectiveRisk 单源）：RiskLow 放行、高危/未声明走审批、
+// NeedsConfirm 恒问。想要"默认放行"必须显式配置：PERMGATE_MODE=yolo
+// （直通，压不过 NeedsConfirm 与黑名单）或 PERMGATE_ALLOWED_TOOLS 逐个
+// 加白。显式配置了名单/规则/非 default 模式的行为与收敛前一致。
 type PermgateConfig struct {
 	// Mode 会话模式：default / readonly / yolo（词表见 permgate.Mode）。
 	Mode string
@@ -433,6 +440,8 @@ func Load() (*Config, error) {
 	}
 
 	// permgate 许可判定配置（env CSV + PERMGATE_MODE；规则集走 YAML CONFIG_PATH）。
+	// 零值 = fail closed（按工具风险级放行/审批，不默认放行——issue #10）；
+	// 显式值（yolo / 白名单 / 黑名单 / 规则）按值判定，见 PermgateConfig 注释。
 	cfg.Permgate = PermgateConfig{
 		Mode:            config.GetStringWithDefault("PERMGATE_MODE", "default"),
 		AllowedTools:    csv(config.Get("PERMGATE_ALLOWED_TOOLS")),

@@ -160,6 +160,9 @@ type DiagnoseMachineTool struct{ Client *DiagClient }
 
 func (t *DiagnoseMachineTool) Name() string { return "diagnose_machine" }
 
+// RiskLevel AI 诊断会话发起（diagagent 多轮执行面）→ 高危（issue #10 矩阵）。
+func (t *DiagnoseMachineTool) RiskLevel() RiskLevel { return RiskHigh }
+
 func (t *DiagnoseMachineTool) Description() string {
 	return "对目标机器发起 AI 综合诊断：按问题自动选择只读检查项、收集证据并生成诊断报告（Markdown）。适合模糊问题，如\"机器负载高\"\"服务响应慢\"。"
 }
@@ -205,6 +208,10 @@ func (t *DiagnoseMachineTool) Execute(ctx context.Context, args json.RawMessage,
 type GetDiagnosisSessionTool struct{ Client *DiagClient }
 
 func (t *GetDiagnosisSessionTool) Name() string { return "get_diagnosis_session" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *GetDiagnosisSessionTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *GetDiagnosisSessionTool) Description() string {
 	return "按 ID 查询诊断会话状态与报告。"
 }
@@ -228,6 +235,10 @@ func (t *GetDiagnosisSessionTool) Execute(ctx context.Context, args json.RawMess
 type ListRecentDiagnosisSessionsTool struct{ Client *DiagClient }
 
 func (t *ListRecentDiagnosisSessionsTool) Name() string { return "list_recent_diagnosis_sessions" }
+
+// RiskLevel 只读列举 → 低危（issue #10 矩阵）。
+func (t *ListRecentDiagnosisSessionsTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ListRecentDiagnosisSessionsTool) Description() string {
 	return "列出最近的诊断会话（状态/问题/IP）。"
 }
@@ -254,6 +265,10 @@ func (t *ListRecentDiagnosisSessionsTool) Execute(ctx context.Context, args json
 type ListDiagnosisPresetsTool struct{ Client *DiagClient }
 
 func (t *ListDiagnosisPresetsTool) Name() string { return "list_diagnosis_presets" }
+
+// RiskLevel 只读目录 → 低危（issue #10 矩阵）。
+func (t *ListDiagnosisPresetsTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ListDiagnosisPresetsTool) Description() string {
 	return "列出可用的只读诊断检查项（preset 目录）。"
 }
@@ -269,6 +284,10 @@ func (t *ListDiagnosisPresetsTool) Execute(ctx context.Context, _ json.RawMessag
 type SearchDiagnosisKBTool struct{ Client *DiagClient }
 
 func (t *SearchDiagnosisKBTool) Name() string { return "search_diagnosis_kb" }
+
+// RiskLevel 只读检索 → 低危（issue #10 矩阵）。
+func (t *SearchDiagnosisKBTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *SearchDiagnosisKBTool) Description() string {
 	return "在诊断知识库（运维文档语料）中检索相关条目。"
 }

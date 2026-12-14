@@ -25,6 +25,9 @@ type UpdateMemoryTool struct {
 
 func (t *UpdateMemoryTool) Name() string { return "update_memory" }
 
+// RiskLevel 变更类（写入/覆盖长期记忆）→ 高危（issue #10 矩阵）。
+func (t *UpdateMemoryTool) RiskLevel() RiskLevel { return RiskHigh }
+
 func (t *UpdateMemoryTool) Description() string {
 	return "保存或更新一条长期记忆（同标题覆盖）。用于记住用户环境、偏好、机器信息等事实。"
 }
@@ -68,6 +71,9 @@ type ListMemoriesTool struct {
 }
 
 func (t *ListMemoriesTool) Name() string { return "list_memories" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *ListMemoriesTool) RiskLevel() RiskLevel { return RiskLow }
 
 func (t *ListMemoriesTool) Description() string {
 	return "列出当前用户的长期记忆；可提供 keyword 检索。"

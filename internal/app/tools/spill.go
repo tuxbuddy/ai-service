@@ -18,6 +18,9 @@ type ReadSpillTool struct {
 
 func (t *ReadSpillTool) Name() string { return "read_spill" }
 
+// RiskLevel 只读分页取回 → 低危（issue #10 矩阵）。
+func (t *ReadSpillTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ReadSpillTool) Description() string {
 	return "分页取回此前因上下文预算被截断存档的工具结果原文。" +
 		"当历史里的工具结果带「输出超预算已截断…spill:<name>」提示时，" +

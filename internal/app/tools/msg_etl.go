@@ -90,6 +90,10 @@ func normalizeRFC3339(t string) (string, error) {
 type AIMetricsOverviewTool struct{ Client *MsgETLClient }
 
 func (t *AIMetricsOverviewTool) Name() string { return "ai_metrics_overview" }
+
+// RiskLevel 只读指标查询（ListMetricsData）→ 低危（issue #10 矩阵）。
+func (t *AIMetricsOverviewTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *AIMetricsOverviewTool) Description() string {
 	return "查询目标机器近期指标总览（CPU/内存/磁盘/网络等常用指标的最新概要）。"
 }
@@ -125,6 +129,10 @@ func (t *AIMetricsOverviewTool) Execute(ctx context.Context, args json.RawMessag
 type AIMetricsQueryTool struct{ Client *MsgETLClient }
 
 func (t *AIMetricsQueryTool) Name() string { return "ai_metrics_query" }
+
+// RiskLevel 只读指标查询（ListMetricsData）→ 低危（issue #10 矩阵）。
+func (t *AIMetricsQueryTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *AIMetricsQueryTool) Description() string {
 	return "按指标名与时间窗查询机器指标数据点。时间用 RFC3339（如 2026-01-02T15:04:05Z）。"
 }
@@ -171,6 +179,10 @@ func (t *AIMetricsQueryTool) Execute(ctx context.Context, args json.RawMessage, 
 type AIMetricsSeriesTool struct{ Client *MsgETLClient }
 
 func (t *AIMetricsSeriesTool) Name() string { return "ai_metrics_series" }
+
+// RiskLevel 只读指标查询（ListMetricsSeries）→ 低危（issue #10 矩阵）。
+func (t *AIMetricsSeriesTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *AIMetricsSeriesTool) Description() string {
 	return "按时间窗查询指标聚合序列（avg/min/max，用于趋势判断）。时间用 RFC3339。"
 }

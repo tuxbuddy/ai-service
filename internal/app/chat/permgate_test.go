@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oagentkit/guardx/permgate"
 	"github.com/oekit/gormx/sqlitedrv"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
@@ -39,6 +40,32 @@ func (needConfirmTool) Parameters() json.RawMessage {
 func (needConfirmTool) NeedsConfirm(json.RawMessage) bool { return true }
 func (needConfirmTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.ToolContext) (any, error) {
 	return "confirmed", nil
+}
+
+// lowRiskTool 显式声明低危（只读）的测试工具（issue #10 矩阵）。
+type lowRiskTool struct{}
+
+func (lowRiskTool) Name() string        { return "read_thing" }
+func (lowRiskTool) Description() string { return "只读测试" }
+func (lowRiskTool) Parameters() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (lowRiskTool) RiskLevel() tools.RiskLevel { return tools.RiskLow }
+func (lowRiskTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.ToolContext) (any, error) {
+	return "read", nil
+}
+
+// highRiskTool 显式声明高危的测试工具（issue #10 矩阵）。
+type highRiskTool struct{}
+
+func (highRiskTool) Name() string        { return "mutate_thing" }
+func (highRiskTool) Description() string { return "变更测试" }
+func (highRiskTool) Parameters() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (highRiskTool) RiskLevel() tools.RiskLevel { return tools.RiskHigh }
+func (highRiskTool) Execute(_ context.Context, _ json.RawMessage, _ *tools.ToolContext) (any, error) {
+	return "mutated", nil
 }
 
 func newGateFixture(t *testing.T, pg conf.PermgateConfig) (*Service, *session.Store) {
@@ -75,18 +102,45 @@ func llmToolCall(name, args string) llm.ToolCall {
 		Function: llm.FunctionCall{Name: name, Arguments: args}}
 }
 
-// TestPermgateZeroConfigKeepsLegacySemantics：零值配置跳过判定链——
-// 普通工具默认放行，仅 NeedsConfirm 自报的工具才问（原语义保留）。
-func TestPermgateZeroConfigKeepsLegacySemantics(t *testing.T) {
+// TestPermgateZeroConfigFailClosed：零值配置不再默认放行（issue #10 收敛，
+// fail closed）。判据1：未声明风险级的工具在零值配置下走审批；显式高危
+// 同样走审批；低危（只读）放行；NeedsConfirm 恒问（逐次确认语义不变）。
+func TestPermgateZeroConfigFailClosed(t *testing.T) {
 	svc, _ := newGateFixture(t, conf.PermgateConfig{})
+	svc.registry.Register(lowRiskTool{})
+	svc.registry.Register(highRiskTool{})
 	sess := &session.Session{SessionID: "s1", UserID: "u1"}
-	tc := llmToolCall("write_thing", "{}")
-	verdict, _, _ := svc.checkConfirm(context.Background(), tc, sess, &tools.ToolContext{})
-	if verdict != verdictAllow {
-		t.Fatalf("zero-config write tool should allow, got %v", verdict)
+	call := func(name string) (confirmVerdict, string, permgate.Decision) {
+		t.Helper()
+		return svc.checkConfirm(context.Background(), llmToolCall(name, "{}"), sess, &tools.ToolContext{})
 	}
-	tc2 := llmToolCall("confirm_thing", "{}")
-	verdict, confirmID, _ := svc.checkConfirm(context.Background(), tc2, sess, &tools.ToolContext{})
+
+	// 未声明风险级 → 审批（缺声明即视为高危，不再默认放行）。
+	verdict, confirmID, dec := call("write_thing")
+	if verdict != verdictAsk || confirmID == "" {
+		t.Fatalf("undeclared tool must ask under zero config, got %v id=%q", verdict, confirmID)
+	}
+	if dec.RuleID != "risk.fail_closed" || dec.Reason == "" {
+		t.Fatalf("fail-closed ask must carry risk.fail_closed rule id + reason, got %+v", dec)
+	}
+
+	// 显式高危 → 审批。
+	verdict, _, _ = call("mutate_thing")
+	if verdict != verdictAsk {
+		t.Fatalf("declared high-risk tool must ask under zero config, got %v", verdict)
+	}
+
+	// 低危（只读）→ 放行（零值配置下唯一免审批档）。
+	verdict, _, dec = call("read_thing")
+	if verdict != verdictAllow {
+		t.Fatalf("declared low-risk tool must allow under zero config, got %v", verdict)
+	}
+	if dec.RuleID != "risk.low" {
+		t.Fatalf("low-risk allow must carry risk.low rule id, got %q", dec.RuleID)
+	}
+
+	// NeedsConfirm → 恒问（语义不变，压过低危以外的一切）。
+	verdict, confirmID, _ = call("confirm_thing")
 	if verdict != verdictAsk || confirmID == "" {
 		t.Fatalf("NeedsConfirm tool should ask, got %v id=%q", verdict, confirmID)
 	}

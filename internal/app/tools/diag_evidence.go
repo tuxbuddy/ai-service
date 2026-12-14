@@ -12,13 +12,14 @@ package tools
 //   - 环境变量 DIAG_EVIDENCE_BASE_URL 指向 manage-service（env 解析放在
 //     本文件，不动 internal/conf/config.go；DIAG_EVIDENCE_TOKEN 可选）。
 //
-// 风险分级：
-//   - 查询类只读（证据拉取/模板/详情）默认放行；
-//   - manage_start_kernel_diagnostic 是写操作，自报 NeedsConfirm=true →
-//     permgate AlwaysAsk（逐次确认，不可被模式/白名单绕过）。用户批准
-//     落库后才会执行，执行体内才对控制面带 approved=true——确认流与
-//     控制面审批一一对应，不存在 AI 自动下发无确认探针的路径。
-//   - cancel 是保护性写操作（超时/异常时必须能停探针），不要求逐次确认。
+// 风险分级（RiskLevel 显式声明见各工具方法，全覆盖矩阵在 risk_matrix_test）：
+//   - 查询类只读（证据拉取/模板/详情）RiskLevel=low——零值配置下放行；
+//   - manage_start_kernel_diagnostic 是写操作，RiskLevel=high 且自报
+//     NeedsConfirm=true → permgate AlwaysAsk（逐次确认，不可被模式/白名单
+//     绕过）。用户批准落库后才会执行，执行体内才对控制面带 approved=true——
+//     确认流与控制面审批一一对应，不存在 AI 自动下发无确认探针的路径。
+//   - cancel 是保护性写操作（超时/异常时必须能停探针），RiskLevel=low，
+//     不要求逐次确认。
 //
 // 所有调用都经 Registry 的 guardx/invoke 不可绕过链（结构保证），
 // 每次调用恰好产出一条 Record 审计（bootstrap SetRecorder 落库）。
@@ -96,6 +97,9 @@ func defaultProject(tctx *ToolContext, explicit string) uint64 {
 type CollectKernelEvidenceTool struct{ Evidence *evidence.Client }
 
 func (t *CollectKernelEvidenceTool) Name() string { return "collect_kernel_evidence" }
+
+// RiskLevel 只读证据拉取（bpf 遥测查询，无下发）→ 低危（issue #10 矩阵）。
+func (t *CollectKernelEvidenceTool) RiskLevel() RiskLevel { return RiskLow }
 
 func (t *CollectKernelEvidenceTool) Description() string {
 	return "查询目标节点时间窗内的内核层证据：调度/IO/网络延迟分布（P50/P95/P99）、OOM、进程异常退出、TCP 重传/丢包等 eBPF 观测。" +
@@ -181,6 +185,9 @@ type ListDiagnosisTemplatesTool struct{ Probes *probes.Client }
 
 func (t *ListDiagnosisTemplatesTool) Name() string { return "manage_list_diagnosis_templates" }
 
+// RiskLevel 只读模板目录 → 低危（issue #10 矩阵）。
+func (t *ListDiagnosisTemplatesTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *ListDiagnosisTemplatesTool) Description() string {
 	return "列出管控面远程诊断模板白名单（cpu_profile/sched_offcpu/blockio_slow/net_path）：风险级别、所需节点能力、时长约束与产物说明。发起按需诊断前先查此目录。"
 }
@@ -207,6 +214,10 @@ func (t *ListDiagnosisTemplatesTool) Execute(ctx context.Context, _ json.RawMess
 type StartKernelDiagnosticTool struct{ Probes *probes.Client }
 
 func (t *StartKernelDiagnosticTool) Name() string { return "manage_start_kernel_diagnostic" }
+
+// RiskLevel 探针下发（写操作，节点加载 eBPF 探针）→ 高危（issue #10 矩阵；
+// 另自报 NeedsConfirm 恒问，两道闸互不替代）。
+func (t *StartKernelDiagnosticTool) RiskLevel() RiskLevel { return RiskHigh }
 
 func (t *StartKernelDiagnosticTool) Description() string {
 	return "对目标节点发起限时内核诊断探针（写操作，需用户确认）：cpu_profile（On-CPU 火焰图）/ sched_offcpu（Off-CPU 阻塞栈）/ blockio_slow（慢 IO）/ net_path（网络路径，高危）。" +
@@ -281,6 +292,9 @@ type GetKernelDiagnosticTool struct{ Probes *probes.Client }
 
 func (t *GetKernelDiagnosticTool) Name() string { return "manage_get_kernel_diagnostic" }
 
+// RiskLevel 只读任务查询 → 低危（issue #10 矩阵）。
+func (t *GetKernelDiagnosticTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *GetKernelDiagnosticTool) Description() string {
 	return "按 ID 查询远程诊断任务：实时状态、内联结构化证据（quality 标注）、火焰图等制品引用（下载路径 + TTL）与探针卸载确认。"
 }
@@ -311,6 +325,10 @@ func (t *GetKernelDiagnosticTool) Execute(ctx context.Context, args json.RawMess
 type CancelKernelDiagnosticTool struct{ Probes *probes.Client }
 
 func (t *CancelKernelDiagnosticTool) Name() string { return "manage_cancel_kernel_diagnostic" }
+
+// RiskLevel 保护性写操作（停探针/触发卸载，副作用方向是收敛而非变更）→
+// 低危——沿用本文件头「cancel 不要求逐次确认」的既有分级约定（issue #10 矩阵）。
+func (t *CancelKernelDiagnosticTool) RiskLevel() RiskLevel { return RiskLow }
 
 func (t *CancelKernelDiagnosticTool) Description() string {
 	return "取消一次远程诊断任务（保护性操作）：控制面下发取消后，节点在下一次拉取时停止采样并卸载探针，probe_unload 回传后 unload_confirmed 落定。诊断超时或用户要求中止时调用。"

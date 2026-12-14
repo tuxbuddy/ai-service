@@ -16,6 +16,10 @@ type confirmProbeTool struct{}
 
 func (t *confirmProbeTool) Name() string { return "confirm_probe" }
 
+// RiskLevel 执行只回显、无副作用 → 低危（issue #10 矩阵）；NeedsConfirm
+// 恒真压过低危放行（零值配置下仍逐次问，演练语义不变）。
+func (t *confirmProbeTool) RiskLevel() RiskLevel { return RiskLow }
+
 func (t *confirmProbeTool) Description() string {
 	return "演练用工具：执行前必须由用户在控制台确认；执行结果只回显确认，不产生任何实际变更。"
 }

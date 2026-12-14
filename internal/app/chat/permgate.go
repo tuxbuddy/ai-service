@@ -5,6 +5,10 @@
 //   - NeedsConfirm(args) → Capability.AlwaysAsk（逐次确认，不可被模式/白名单绕过）
 //   - ReadOnly() bool    → Capability.ReadOnly（只读档放行面）
 //
+// 零值配置（判定链未启用）不默认放行（issue #10 收敛，fail closed）：按
+// 工具风险级分档（单源 tools.EffectiveRisk）——low 放行，高危/未声明走审批；
+// 显式配置走判定链，行为与配置前一致。
+//
 // 会话钥匙：Ask 挂起、用户批准后 AllowForSession——本会话同类调用不再问。
 package chat
 
@@ -84,6 +88,8 @@ func toolCapability(t tools.Tool, args json.RawMessage) permgate.Capability {
 }
 
 // permgateConfigured 判定配置是否非零值（决定是否启用判定链）。
+// 返回 false 不等于放行：零值分支在 checkConfirm 里按风险级 fail-closed 收敛
+// （issue #10），只有显式配置才走判定链。
 func permgateConfigured(cfg conf.PermgateConfig) bool {
 	return cfg.Mode != "" && cfg.Mode != "default" ||
 		len(cfg.AllowedTools) > 0 || len(cfg.DisallowedTools) > 0 ||
@@ -139,14 +145,31 @@ func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *sessi
 	// 模式覆盖激活判定链，名单覆盖走上面的直判）。
 	gate, mode, gateEnabled := s.gateFor(p)
 
-	// 零值配置：跳过判定链，保持原语义（默认放行，仅工具自报 NeedsConfirm 才问）。
+	// 零值配置（issue #10 收敛，fail closed）：跳过判定链，但不再默认放行——
+	// 按工具风险级分档（单源 tools.EffectiveRisk）：
+	//   - 工具自报 NeedsConfirm → 恒问（逐次确认语义不变，压过低危放行）；
+	//   - RiskLow（只读）→ 放行（零值配置下唯一免审批档）；
+	//   - 高危 / 未声明风险级 → 走审批（挂起落库同 ask 路径，判据：
+	//     未声明风险级的工具在零值配置下走审批）。
+	// 显式配置（白/黑名单、三档规则、非 default 模式、Profile 模式覆盖）
+	// 仍走下方判定链，行为与配置前一致。
 	if !gateEnabled {
 		if cap.AlwaysAsk {
 			return s.askConfirm(tc, sess, tctx, args, permgate.Decision{
-				Behavior: permgate.Ask, Reason: "tool requires confirmation",
+				Behavior: permgate.Ask, RuleID: "tool.alwaysAsk",
+				Reason: "tool requires confirmation",
 			})
 		}
-		return verdictAllow, "", permgate.Decision{Behavior: permgate.Allow}
+		if tools.IsReadOnlyRisk(t) {
+			return verdictAllow, "", permgate.Decision{
+				Behavior: permgate.Allow, RuleID: "risk.low",
+				Reason: "零值配置：低危（只读）工具放行",
+			}
+		}
+		return s.askConfirm(tc, sess, tctx, args, permgate.Decision{
+			Behavior: permgate.Ask, RuleID: "risk.fail_closed",
+			Reason: "零值配置 fail-closed：未声明/高危工具需审批",
+		})
 	}
 
 	dec := gate.Check(ctx, tc.Function.Name, string(args), permgate.Mode(mode), cap)
