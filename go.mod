@@ -9,7 +9,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/oagentkit/agent v0.18.3
-	github.com/oagentkit/guardx v0.33.1
+	github.com/oagentkit/guardx v0.34.0
 	github.com/oagentkit/promptx v0.12.1
 	github.com/oagentkit/textx v0.16.0
 	github.com/oagentkit/toolname v0.2.1

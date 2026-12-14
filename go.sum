@@ -119,8 +119,8 @@ github.com/ncruces/go-strftime v1.2.1/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2K
 github.com/nyaruka/phonenumbers v1.0.55/go.mod h1:sDaTZ/KPX5f8qyV9qN+hIm+4ZBARJrupC6LuhshJq1U=
 github.com/oagentkit/agent v0.18.3 h1:Y88M2ipqrpTDfs6zSrYHvA6e5YOrIqovZ83W8LKDMas=
 github.com/oagentkit/agent v0.18.3/go.mod h1:aYNrNOL+FqCHbohn3sXsZCeBc4OxSGmfAHLppmT/f1M=
-github.com/oagentkit/guardx v0.33.1 h1:b0DFBN7dqXsVbl8/gBh+09JkAa2/Byq5eoS3q3HXarM=
-github.com/oagentkit/guardx v0.33.1/go.mod h1:cKsXoolG1GN33p5XN2Yhi+rrFZ6SwyxeHtjpHd07PgM=
+github.com/oagentkit/guardx v0.34.0 h1:Rb9PpGvgG9vuK2jqeJSYwOHO37x6s12iDRrVDPGt5qw=
+github.com/oagentkit/guardx v0.34.0/go.mod h1:uevgkv1mj7zcqOOxhQITG5j8oSFPAqHM+fXfEzKNDLQ=
 github.com/oagentkit/promptx v0.12.1 h1:7+ToMQnFNWea71/eSHM9zw+QJly0u8QpHf20QRRQi8U=
 github.com/oagentkit/promptx v0.12.1/go.mod h1:+sniD2wsfSCaCFj4GlERFkmz2iK/kTol4J0/UkNuLLk=
 github.com/oagentkit/textx v0.16.0 h1:K4zzwbQ73cFOMXCcscx8VAw2Jk/56BFB+8KpJUTEtrs=
