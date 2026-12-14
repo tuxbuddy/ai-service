@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,17 +17,29 @@ import (
 )
 
 // fakeManagerForEvidence 按真实 manage-service handler 形态锚定：
-// quick-search / bpf 双路 / diagnosis-templates / 创建与查询诊断任务。
+// quick-search / bpf 双路 / diagnosis-templates / 审批发起与创建诊断任务。
 type fakeManagerForEvidence struct {
 	srv *httptest.Server
 
 	created int // 创建诊断任务计数（白名单违规不得触达控制面）
+	granted int // 审批凭证签发计数（medium/low 不得触达签发端点）
 	auth    string
+
+	// callOrder 记录上游调用顺序（grant 必须先于 create，#48 两步流）。
+	callOrder []string
+
+	grantBody   string // 签发请求体（与创建目标字段同构性断言）
+	createBody  string // 创建请求体（approval_token / approved 断言）
+	grantStatus  int    // 非 0 时签发端点按该 HTTP 状态回拒绝
+	grantMsg     string // 签发拒绝文案（approval rejected: …）
+	createStatus int    // 非 0 时创建端点按该 HTTP 状态回拒绝
+	createMsg    string // 创建拒绝文案（approval rejected: …）
 
 	quick     http.HandlerFunc
 	events    http.HandlerFunc
 	hist      http.HandlerFunc
 	templates http.HandlerFunc
+	grant     http.HandlerFunc
 	create    http.HandlerFunc
 	getTask   http.HandlerFunc
 	cancel    http.HandlerFunc
@@ -55,11 +69,38 @@ func newFakeManagerForEvidence(t *testing.T) *fakeManagerForEvidence {
 	f.templates = func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"list":[` +
 			`{"Name":"cpu_profile","Description":"On-CPU 火焰图","RiskLevel":"medium",` +
-			`"RequiredCapability":"ebpf.oncpu","DefaultDurationSec":60,"MaxDurationSec":600,"ProducesArtifact":true}]}}`))
+			`"RequiredCapability":"ebpf.oncpu","DefaultDurationSec":60,"MaxDurationSec":600,"ProducesArtifact":true},` +
+			`{"Name":"net_path","Description":"网络路径追踪","RiskLevel":"high",` +
+			`"RequiredCapability":"ebpf.net","DefaultDurationSec":30,"MaxDurationSec":120,"ProducesArtifact":false}]}}`))
+	}
+	// 一次性审批凭证签发（manage-service#48）：高危创建的两步流第一步。
+	f.grant = func(w http.ResponseWriter, r *http.Request) {
+		f.granted++
+		f.callOrder = append(f.callOrder, "grant")
+		f.auth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		f.grantBody = string(raw)
+		if f.grantStatus != 0 {
+			w.WriteHeader(f.grantStatus)
+			_, _ = w.Write([]byte(`{"code":403,"message":` + strconv.Quote(f.grantMsg) + `,"data":null}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"approval":{` +
+			`"token":"cred-e2e","action":"diagnosis.create","params_hash":"e3b0c442",` +
+			`"expires_at":"2026-12-13T00:10:00Z","agent_id":7,"template":"net_path",` +
+			`"duration_sec":30,"risk_level":"high"}}}`))
 	}
 	f.create = func(w http.ResponseWriter, r *http.Request) {
 		f.created++
+		f.callOrder = append(f.callOrder, "create")
 		f.auth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		f.createBody = string(raw)
+		if f.createStatus != 0 {
+			w.WriteHeader(f.createStatus)
+			_, _ = w.Write([]byte(`{"code":1003,"message":` + strconv.Quote(f.createMsg) + `,"data":null}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"task":{"id":12,"project_id":3,` +
 			`"agent_id":7,"template":"cpu_profile","status":"pending","duration_sec":60,` +
 			`"created_at":"2026-12-13T00:00:00Z"}}}`))
@@ -79,6 +120,7 @@ func newFakeManagerForEvidence(t *testing.T) *fakeManagerForEvidence {
 	mux.HandleFunc("/api/v1/projects/3/bpf/kernel-events", func(w http.ResponseWriter, r *http.Request) { f.events(w, r) })
 	mux.HandleFunc("/api/v1/projects/3/bpf/histograms", func(w http.ResponseWriter, r *http.Request) { f.hist(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-templates", func(w http.ResponseWriter, r *http.Request) { f.templates(w, r) })
+	mux.HandleFunc("/api/v1/projects/3/diagnosis-tasks/approvals", func(w http.ResponseWriter, r *http.Request) { f.grant(w, r) })
 	mux.HandleFunc("/api/v1/projects/3/diagnosis-tasks", func(w http.ResponseWriter, r *http.Request) { f.create(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-tasks/12", func(w http.ResponseWriter, r *http.Request) { f.getTask(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-tasks/12/cancel", func(w http.ResponseWriter, r *http.Request) { f.cancel(w, r) })
@@ -254,6 +296,105 @@ func TestStartKernelDiagnosticWhitelistAndApproved(t *testing.T) {
 	// 每次调用（放行与拒绝）各产出恰好一条审计。
 	if len(records) != 3 {
 		t.Fatalf("guardx/invoke 审计=%d want 3（含两次拒绝）", len(records))
+	}
+	// medium 模板走布尔位单步流：不触达签发端点（#48 分叉的另一半）。
+	if f.granted != 0 {
+		t.Fatalf("中低风险模板不应签发凭证: granted=%d", f.granted)
+	}
+	if !strings.Contains(f.createBody, `"approved":true`) || strings.Contains(f.createBody, "approval_token") {
+		t.Fatalf("中低风险创建体应只带 approved 布尔位: %s", f.createBody)
+	}
+}
+
+// 高危模板两步流（manage-service#48）：grant → create 顺序、创建携带
+// approval_token 且与签发入参同参数（params 哈希绑定的前提）。
+func TestStartKernelDiagnosticHighRiskCredentialFlow(t *testing.T) {
+	f := newFakeManagerForEvidence(t)
+	var records []invoke.Record
+	reg := evidenceRegistry(t, f, &records)
+
+	out, err := reg.Execute(context.Background(), "manage_start_kernel_diagnostic",
+		json.RawMessage(`{"template":"net_path","ip":"10.0.0.7","duration_sec":30,"params":{"iface":"eth0"}}`),
+		&ToolContext{RawJWT: "user-jwt", ProjectID: "3"})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	// 顺序：先签发凭证再创建（凭证先于消费）。
+	if len(f.callOrder) != 2 || f.callOrder[0] != "grant" || f.callOrder[1] != "create" {
+		t.Fatalf("上游调用顺序=%v want [grant create]", f.callOrder)
+	}
+	if f.granted != 1 || f.created != 1 {
+		t.Fatalf("granted=%d created=%d want 1/1", f.granted, f.created)
+	}
+	// 签发与创建的目标/参数字段同构（同参数才过消费处 params 哈希校验）。
+	for _, want := range []string{`"agent_id":7`, `"template":"net_path"`,
+		`"duration_sec":30`, `"params":{"iface":"eth0"}`} {
+		if !strings.Contains(f.grantBody, want) {
+			t.Fatalf("签发体缺 %q: %s", want, f.grantBody)
+		}
+		if !strings.Contains(f.createBody, want) {
+			t.Fatalf("创建体缺 %q: %s", want, f.createBody)
+		}
+	}
+	if !strings.Contains(f.createBody, `"approval_token":"cred-e2e"`) {
+		t.Fatalf("高危创建体必须携带 approval_token: %s", f.createBody)
+	}
+	if f.auth != "Bearer user-jwt" {
+		t.Fatalf("用户 JWT 未转发: %q", f.auth)
+	}
+	if !strings.Contains(out, `"status":"pending"`) {
+		t.Fatalf("回包缺任务视图: %s", out)
+	}
+	// 每次调用恰好一条审计。
+	if len(records) != 1 {
+		t.Fatalf("guardx/invoke 审计=%d want 1", len(records))
+	}
+}
+
+// 签发被拒（非超管等）：create 不被调用（不烧凭证也不盲发创建），原因如实回模型。
+func TestStartKernelDiagnosticGrantRejectStopsFlow(t *testing.T) {
+	f := newFakeManagerForEvidence(t)
+	reg := evidenceRegistry(t, f, nil)
+
+	f.grantStatus = http.StatusForbidden
+	f.grantMsg = "high-risk diagnosis template requires super admin approval"
+	_, err := reg.Execute(context.Background(), "manage_start_kernel_diagnostic",
+		json.RawMessage(`{"template":"net_path","ip":"10.0.0.7","duration_sec":30}`),
+		&ToolContext{RawJWT: "user-jwt", ProjectID: "3"})
+	if err == nil {
+		t.Fatal("签发被拒必须以工具错误返回")
+	}
+	for _, want := range []string{"签发高危诊断审批凭证失败", "403", "super admin"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误缺 %q: %v", want, err)
+		}
+	}
+	if f.created != 0 {
+		t.Fatalf("签发失败不得继续创建: created=%d", f.created)
+	}
+}
+
+// 创建侧消费被拒（params_mismatch 等 reason）：原样作为工具错误回给模型。
+func TestStartKernelDiagnosticCreateRejectReasonPropagates(t *testing.T) {
+	f := newFakeManagerForEvidence(t)
+	reg := evidenceRegistry(t, f, nil)
+
+	f.createStatus = http.StatusForbidden
+	f.createMsg = "approval rejected: params_mismatch: execution params differ from the approved params hash"
+	_, err := reg.Execute(context.Background(), "manage_start_kernel_diagnostic",
+		json.RawMessage(`{"template":"net_path","ip":"10.0.0.7","duration_sec":30}`),
+		&ToolContext{RawJWT: "user-jwt", ProjectID: "3"})
+	if err == nil {
+		t.Fatal("创建被拒必须以工具错误返回")
+	}
+	for _, want := range []string{"approval rejected", "params_mismatch"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误缺 %q: %v", want, err)
+		}
+	}
+	// 两步都已发出（grant 成功、create 被消费处拒绝）。
+	if f.granted != 1 || f.created != 1 {
+		t.Fatalf("granted=%d created=%d want 1/1", f.granted, f.created)
 	}
 }
 

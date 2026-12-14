@@ -16,8 +16,12 @@ package tools
 //   - 查询类只读（证据拉取/模板/详情）RiskLevel=low——零值配置下放行；
 //   - manage_start_kernel_diagnostic 是写操作，RiskLevel=high 且自报
 //     NeedsConfirm=true → permgate AlwaysAsk（逐次确认，不可被模式/白名单
-//     绕过）。用户批准落库后才会执行，执行体内才对控制面带 approved=true——
-//     确认流与控制面审批一一对应，不存在 AI 自动下发无确认探针的路径。
+//     绕过）。用户批准落库后才会执行——确认流是执行链的唯一入口，不存在
+//     AI 自动下发无确认探针的路径。执行体内的控制面审批载体按模板风险级
+//     分叉（manage-service#48）：medium/low 带 approved=true；high 先
+//     GrantApproval 签发一次性凭证（绑定执行参数哈希）再携带 approval_token
+//     创建——两步上游调用，拒绝 reason（params_mismatch/consumed/expired/…）
+//     作为工具错误如实回给模型。
 //   - cancel 是保护性写操作（超时/异常时必须能停探针），RiskLevel=low，
 //     不要求逐次确认。
 //
@@ -264,16 +268,32 @@ func (t *StartKernelDiagnosticTool) Execute(ctx context.Context, args json.RawMe
 	if len(in.Params) == 0 || string(in.Params) == "null" {
 		in.Params = nil
 	}
-	// approved=true 的依据：本工具 NeedsConfirm=true，用户在控制台批准且
-	// 确认记录持久化成功后，执行链才会到达这里（验收第 2 条的落点）。
-	task, err := client.CreateTask(ctx, probes.CreateInput{
+	// approved=true / 凭证的共同依据：本工具 NeedsConfirm=true，用户在控制台
+	// 批准且确认记录持久化成功后，执行链才会到达这里（验收第 2 条的落点）。
+	create := probes.CreateInput{
 		ProjectID:   projectID,
 		AgentID:     agentID,
 		Template:    in.Template,
 		DurationSec: in.DurationSec,
 		Params:      in.Params,
 		Approved:    true,
-	})
+	}
+	// 归一时长缺省/params 空对象：grant 与 create 必须发出同一组参数
+	//（凭证绑定 params 哈希，换参数在消费处被拒）。
+	if err := probes.ValidateTarget(&create); err != nil {
+		return nil, err
+	}
+	if probes.RequiresCredential(create.Template) {
+		// 高危两步流（manage-service#48）：先签发绑定执行参数哈希的一次性
+		// 凭证，再携带 approval_token 创建。签发/消费的拒绝（超管/角色/
+		// params_mismatch/consumed/expired/…）都以工具错误如实回给模型。
+		grant, gerr := client.GrantApproval(ctx, create)
+		if gerr != nil {
+			return nil, fmt.Errorf("签发高危诊断审批凭证失败: %w", gerr)
+		}
+		create.ApprovalToken = grant.Token
+	}
+	task, err := client.CreateTask(ctx, create)
 	if err != nil {
 		return nil, err
 	}

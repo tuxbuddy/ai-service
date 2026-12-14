@@ -25,6 +25,7 @@ type fakeManage struct {
 
 	quick       http.HandlerFunc
 	templates   http.HandlerFunc
+	grantTask   http.HandlerFunc // 一次性审批凭证签发（#48）
 	createTask  http.HandlerFunc
 	getTask     http.HandlerFunc
 	cancelTask  http.HandlerFunc
@@ -59,6 +60,13 @@ func newFakeManage(t *testing.T) *fakeManage {
 		f.createPath = r.URL.RequestURI()
 		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":` + f.taskEnvelop + `}`))
 	}
+	f.grantTask = func(w http.ResponseWriter, r *http.Request) {
+		f.auth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"approval":{` +
+			`"token":"cred-abc","action":"diagnosis.create","params_hash":"e3b0c442",` +
+			`"expires_at":"2026-12-14T00:10:00Z","agent_id":7,"template":"cpu_profile",` +
+			`"duration_sec":60,"risk_level":"medium"}}}`))
+	}
 	f.getTask = func(w http.ResponseWriter, r *http.Request) {
 		f.auth = r.Header.Get("Authorization")
 		f.taskPath = r.URL.RequestURI()
@@ -77,6 +85,7 @@ func newFakeManage(t *testing.T) *fakeManage {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/instances/quick-search", func(w http.ResponseWriter, r *http.Request) { f.quick(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-templates", func(w http.ResponseWriter, r *http.Request) { f.templates(w, r) })
+	mux.HandleFunc("/api/v1/projects/3/diagnosis-tasks/approvals", func(w http.ResponseWriter, r *http.Request) { f.grantTask(w, r) })
 	mux.HandleFunc("/api/v1/projects/3/diagnosis-tasks", func(w http.ResponseWriter, r *http.Request) { f.createTask(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-tasks/12", func(w http.ResponseWriter, r *http.Request) { f.getTask(w, r) })
 	mux.HandleFunc("/api/v1/diagnosis-tasks/12/cancel", func(w http.ResponseWriter, r *http.Request) { f.cancelTask(w, r) })
@@ -219,6 +228,10 @@ func TestValidateCreate(t *testing.T) {
 	if in.DurationSec != DefaultDurationSec {
 		t.Fatalf("缺省时长=%d want %d", in.DurationSec, DefaultDurationSec)
 	}
+	// 空 params 归一为 {}（grant 与 create 同参数的前提）。
+	if string(in.Params) != "{}" {
+		t.Fatalf("空 params=%q want {}", in.Params)
+	}
 	if err := ok(CreateInput{ProjectID: 3, AgentID: 7, Template: "cpu_profile", Approved: true,
 		Params: json.RawMessage(`[1,2]`)}); err == nil {
 		t.Fatal("params 数组必须拒绝（仅对象）")
@@ -226,6 +239,116 @@ func TestValidateCreate(t *testing.T) {
 	if err := ok(CreateInput{ProjectID: 3, AgentID: 7, Template: "cpu_profile", Approved: true,
 		Params: json.RawMessage(`{"pid":`)}); err == nil {
 		t.Fatal("params 非法 JSON 必须拒绝")
+	}
+}
+
+// 高危模板（Risk=high）审批载体是一次性凭证：布尔位无效，必须 approval_token。
+func TestValidateCreateHighRiskRequiresCredential(t *testing.T) {
+	if !RequiresCredential(TemplateNetPath) || RequiresCredential(TemplateCPUProfile) {
+		t.Fatalf("RequiresCredential 判定错误（net_path=high, cpu_profile=medium）")
+	}
+	in := CreateInput{ProjectID: 3, AgentID: 7, Template: TemplateNetPath, Approved: true}
+	if err := ValidateCreate(&in); err == nil {
+		t.Fatal("高危模板缺 approval_token 必须拒绝（布尔位对高危无效）")
+	} else if !strings.Contains(err.Error(), "approval_token") {
+		t.Fatalf("拒绝文案应指向凭证流: %v", err)
+	}
+	// 携带凭证即通过（无需 approved 布尔位）。
+	in.ApprovalToken = "cred-abc"
+	if err := ValidateCreate(&in); err != nil {
+		t.Fatalf("高危带凭证被拒: %v", err)
+	}
+}
+
+// GrantApproval：路径 / 请求体（与创建目标字段同构）/ 信封解包 / JWT 转发。
+func TestGrantApproval(t *testing.T) {
+	f := newFakeManage(t)
+	var grantPath, grantAuth, grantBody string
+	f.grantTask = func(w http.ResponseWriter, r *http.Request) {
+		grantPath = r.URL.RequestURI()
+		grantAuth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		grantBody = string(raw)
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"approval":{` +
+			`"token":"cred-abc","action":"diagnosis.create","params_hash":"e3b0c442",` +
+			`"expires_at":"2026-12-14T00:10:00Z","agent_id":7,"template":"net_path",` +
+			`"duration_sec":30,"risk_level":"high"}}}`))
+	}
+	c := NewClient(f.srv.URL, "", f.srv.Client())
+	grant, err := c.WithToken("user-jwt").GrantApproval(context.Background(), CreateInput{
+		ProjectID: 3, AgentID: 7, Template: "NET_PATH", DurationSec: 30,
+		Params: json.RawMessage(`{"iface":"eth0"}`),
+	})
+	if err != nil {
+		t.Fatalf("GrantApproval: %v", err)
+	}
+	if grantPath != "/api/v1/projects/3/diagnosis-tasks/approvals" {
+		t.Fatalf("grant path=%q", grantPath)
+	}
+	if grantAuth != "Bearer user-jwt" {
+		t.Fatalf("用户 JWT 未转发: %q", grantAuth)
+	}
+	// 入参与创建目标字段同构（#48：同参数才过消费处 params 哈希校验）。
+	for _, want := range []string{`"agent_id":7`, `"template":"net_path"`,
+		`"duration_sec":30`, `"params":{"iface":"eth0"}`} {
+		if !strings.Contains(grantBody, want) {
+			t.Fatalf("签发请求体缺 %q: %s", want, grantBody)
+		}
+	}
+	// 签发请求不携带审批位（签发即审批动作本身）。
+	if strings.Contains(grantBody, "approved") || strings.Contains(grantBody, "approval_token") {
+		t.Fatalf("签发请求不应携带审批位: %s", grantBody)
+	}
+	if grant.Token != "cred-abc" || grant.Action != "diagnosis.create" ||
+		grant.ParamsHash != "e3b0c442" || grant.RiskLevel != "high" {
+		t.Fatalf("凭证契约错误: %+v", grant)
+	}
+}
+
+// CreateTask 携带 approval_token（高危凭证流创建体，#48）。
+func TestCreateTaskWithApprovalToken(t *testing.T) {
+	f := newFakeManage(t)
+	var body string
+	f.createTask = func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":` + f.taskEnvelop + `}`))
+	}
+	c := NewClient(f.srv.URL, "", f.srv.Client())
+	if _, err := c.CreateTask(context.Background(), CreateInput{
+		ProjectID: 3, AgentID: 7, Template: TemplateCPUProfile, DurationSec: 60,
+		Params: json.RawMessage(`{"pid":1234}`), Approved: true, ApprovalToken: "cred-abc",
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	for _, want := range []string{`"approval_token":"cred-abc"`, `"approved":true`,
+		`"duration_sec":60`, `"params":{"pid":1234}`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("创建请求体缺 %q: %s", want, body)
+		}
+	}
+}
+
+// 创建侧拒绝 reason（approval rejected: …）原样到达调用方（工具层如实回模型）。
+func TestCreateTaskApprovalRejectReasonPropagates(t *testing.T) {
+	f := newFakeManage(t)
+	f.createTask = func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":1003,"message":"approval rejected: params_mismatch: ` +
+			`execution params differ from the approved params hash","data":null}`))
+	}
+	c := NewClient(f.srv.URL, "", f.srv.Client())
+	_, err := c.CreateTask(context.Background(), CreateInput{
+		ProjectID: 3, AgentID: 7, Template: TemplateNetPath, DurationSec: 30,
+		Approved: true, ApprovalToken: "cred-abc",
+	})
+	if err == nil {
+		t.Fatal("控制面拒绝必须以错误返回")
+	}
+	for _, want := range []string{"403", "approval rejected", "params_mismatch"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误缺 %q: %v", want, err)
+		}
 	}
 }
 
@@ -238,6 +361,7 @@ func TestCreateTaskEnvelopeError(t *testing.T) {
 	c := NewClient(f.srv.URL, "", f.srv.Client())
 	_, err := c.CreateTask(context.Background(), CreateInput{
 		ProjectID: 3, AgentID: 7, Template: TemplateNetPath, Approved: true,
+		ApprovalToken: "cred-abc",
 	})
 	var envErr *EnvelopeError
 	if !errors.As(err, &envErr) {

@@ -2,13 +2,18 @@
 // 对接 manage-service 远程诊断任务 REST（docs/DIAGNOSIS.md 节点契约的控制面半边）：
 //
 //	GET  /api/v1/diagnosis-templates                    白名单模板目录
-//	POST /api/v1/projects/:pid/diagnosis-tasks          创建（approved 必须显式 true）
+//	POST /api/v1/projects/:pid/diagnosis-tasks/approvals 签发一次性审批凭证（#48）
+//	POST /api/v1/projects/:pid/diagnosis-tasks          创建（medium/low: approved=true；
+//	                                                     high: approval_token 取代布尔位）
 //	GET  /api/v1/diagnosis-tasks/:id                    详情（状态/内联证据/制品引用）
 //	POST /api/v1/diagnosis-tasks/:id/cancel             取消（触发节点探针卸载闭环）
 //	POST /api/v1/diagnosis-tasks/:id/reconcile          显式对账
 //
 // 白名单与时长上限在客户端预校验（提前给 AI 可读错误），控制面仍是最终权威：
 // 非白名单模板 / 缺审批 / 高危模板越权都会被 manage-service 拒绝并记审计。
+// 高危（Risk=high）模板的审批载体是一次性凭证（manage-service#48）：客户端
+// 预检（RequiresCredential）→ GrantApproval 签发 → 创建携带 approval_token；
+// 凭证绑定执行参数哈希，grant 与 create 必须发送同一组 duration/params。
 // 探针的实际挂载/卸载在节点侧（manage-agent）执行，本包只编排意图。
 package probes
 
@@ -27,12 +32,13 @@ import (
 
 // manage-service REST 路径。
 const (
-	endpointTemplates      = "api/v1/diagnosis-templates"
-	endpointProjectTasks   = "api/v1/projects/%d/diagnosis-tasks"
-	endpointTaskByID       = "api/v1/diagnosis-tasks/%d"
-	endpointTaskCancel     = "api/v1/diagnosis-tasks/%d/cancel"
-	endpointTaskReconcile  = "api/v1/diagnosis-tasks/%d/reconcile"
-	endpointQuickSearchFmt = "api/v1/instances/quick-search?keyword=%s"
+	endpointTemplates         = "api/v1/diagnosis-templates"
+	endpointProjectTasks      = "api/v1/projects/%d/diagnosis-tasks"
+	endpointProjectApprovals  = "api/v1/projects/%d/diagnosis-tasks/approvals"
+	endpointTaskByID          = "api/v1/diagnosis-tasks/%d"
+	endpointTaskCancel        = "api/v1/diagnosis-tasks/%d/cancel"
+	endpointTaskReconcile     = "api/v1/diagnosis-tasks/%d/reconcile"
+	endpointQuickSearchFmt    = "api/v1/instances/quick-search?keyword=%s"
 )
 
 // 白名单模板（对齐 manage-service internal/app/diagnosis 与 docs/DIAGNOSIS.md）。
@@ -62,6 +68,14 @@ var whitelist = map[string]struct{ Risk, Capability string }{
 func IsWhitelisted(template string) bool {
 	_, ok := whitelist[strings.ToLower(strings.TrimSpace(template))]
 	return ok
+}
+
+// RequiresCredential 模板是否必须携带一次性审批凭证（Risk=high，manage-service#48）。
+// 风险级取自客户端白名单镜像（与 manage-service diagnosis.templates 同步维护），
+// 控制面仍是最终权威——镜像漂移时创建会以 403 approval rejected 拒绝。
+func RequiresCredential(template string) bool {
+	w, ok := whitelist[strings.ToLower(strings.TrimSpace(template))]
+	return ok && w.Risk == "high"
 }
 
 // WhitelistNames 白名单模板名（稳定顺序）。
@@ -162,14 +176,18 @@ type CreateInput struct {
 	// Params 目标过滤（pid/cgroup/container/iface/sample_rate_hz 等），
 	// 仅接受 JSON 对象；键集由节点侧按模板能力解释，不认识的键被忽略。
 	Params json.RawMessage
-	// Approved 必须显式 true：chat 面该标记在用户确认卡片批准后才置位
-	//（NeedsConfirm → 确认落库 → 执行链），本包不做隐式放行。
+	// Approved 必须显式 true（medium/low 路径）：chat 面该标记在用户确认卡片
+	// 批准后才置位（NeedsConfirm → 确认落库 → 执行链），本包不做隐式放行。
 	Approved bool
+	// ApprovalToken 一次性审批凭证（GrantApproval 签发，manage-service#48）：
+	// 高危模板创建必带，绑定执行参数哈希、至多消费一次；携带时取代 Approved。
+	ApprovalToken string
 }
 
-// ValidateCreate 创建前的客户端预校验：白名单模板 / 显式审批 / 时长封顶 /
-// params 必须是 JSON 对象。与 manage-service 的拒绝顺序保持同构。
-func ValidateCreate(in *CreateInput) error {
+// ValidateTarget 创建/签发共用的目标预校验：项目/节点/白名单/时长封顶 /
+// params 必须是 JSON 对象，并原地归一时长缺省与 params 空对象——
+// grant 与 create 必须发出同一组 duration/params（凭证绑定 params 哈希）。
+func ValidateTarget(in *CreateInput) error {
 	if in.ProjectID == 0 {
 		return errors.New("project_id 为空（诊断任务按项目隔离）")
 	}
@@ -181,9 +199,7 @@ func ValidateCreate(in *CreateInput) error {
 		return fmt.Errorf("template %q 不在诊断白名单内（允许：%s）",
 			in.Template, strings.Join(WhitelistNames(), "/"))
 	}
-	if !in.Approved {
-		return errors.New("诊断任务需要显式用户确认（approved=true）；请在控制台批准后再发起")
-	}
+	in.Template = tpl
 	if in.DurationSec <= 0 {
 		in.DurationSec = DefaultDurationSec
 	}
@@ -192,13 +208,36 @@ func ValidateCreate(in *CreateInput) error {
 			in.DurationSec, MaxDurationSec)
 	}
 	raw := bytes.TrimSpace(in.Params)
-	if len(raw) > 0 {
-		if raw[0] != '{' || raw[len(raw)-1] != '}' {
-			return errors.New("params 必须是 JSON 对象（目标过滤键值，不是数组/标量）")
+	if len(raw) == 0 {
+		in.Params = json.RawMessage(`{}`)
+		return nil
+	}
+	if raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return errors.New("params 必须是 JSON 对象（目标过滤键值，不是数组/标量）")
+	}
+	if !json.Valid(raw) {
+		return errors.New("params 不是合法 JSON")
+	}
+	return nil
+}
+
+// ValidateCreate 创建前的客户端预校验：目标/参数（ValidateTarget）+ 审批载体。
+// 与 manage-service 的拒绝顺序保持同构：medium/low 要求 approved=true；
+// high（RequiresCredential）要求 approval_token——布尔位对高危无效。
+func ValidateCreate(in *CreateInput) error {
+	if err := ValidateTarget(in); err != nil {
+		return err
+	}
+	if RequiresCredential(in.Template) {
+		if strings.TrimSpace(in.ApprovalToken) == "" {
+			return errors.New("高危模板需要一次性审批凭证（manage-service#48）：" +
+				"先经 POST /api/v1/projects/{project_id}/diagnosis-tasks/approvals 签发，" +
+				"再携带 approval_token 创建")
 		}
-		if !json.Valid(raw) {
-			return errors.New("params 不是合法 JSON")
-		}
+		return nil
+	}
+	if !in.Approved {
+		return errors.New("诊断任务需要显式用户确认（approved=true）；请在控制台批准后再发起")
 	}
 	return nil
 }
@@ -280,22 +319,73 @@ func (c *Client) ListTemplates(ctx context.Context) ([]*Template, error) {
 	return wrapped.List, nil
 }
 
-// CreateTask 创建一次限时诊断任务。先本地预校验（白名单/审批/时长/params），
-// 再交控制面（最终权威：角色/归属/高危超管审批在服务端复核）。
+// ApprovalGrant 签发结果（data.approval；token 原文只在签发响应出现一次，
+// 库内仅存 SHA-256——对齐 manage-service diagnosis.ApprovalGrant）。
+type ApprovalGrant struct {
+	Token       string    `json:"token"`
+	Action      string    `json:"action"`
+	ParamsHash  string    `json:"params_hash"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	AgentID     uint64    `json:"agent_id"`
+	Template    string    `json:"template"`
+	DurationSec int       `json:"duration_sec"`
+	RiskLevel   string    `json:"risk_level"`
+}
+
+// GrantApproval 签发一次性审批凭证（POST .../diagnosis-tasks/approvals，
+// manage-service#48）：高危模板创建的两步流第一步。入参与创建的目标/参数
+// 字段同构并共用 ValidateTarget 归一——同参数才能通过消费处的 params 哈希
+// 校验（换参数/重放/过期在创建时被拒）。
+func (c *Client) GrantApproval(ctx context.Context, in CreateInput) (*ApprovalGrant, error) {
+	// 签发即审批动作本身：只校验目标/参数，不要求 approved/approval_token。
+	if err := ValidateTarget(&in); err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string]any{
+		"agent_id":     in.AgentID,
+		"template":     in.Template,
+		"duration_sec": in.DurationSec,
+		"params":       in.Params,
+	})
+	if err != nil {
+		return nil, err
+	}
+	data, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf(endpointProjectApprovals, in.ProjectID), body)
+	if err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Approval *ApprovalGrant `json:"approval"`
+	}
+	if err := json.Unmarshal(data, &wrapped); err != nil {
+		return nil, fmt.Errorf("approvals: 解析响应失败: %w", err)
+	}
+	if wrapped.Approval == nil || strings.TrimSpace(wrapped.Approval.Token) == "" {
+		return nil, errors.New("approvals: 响应缺少 approval.token")
+	}
+	return wrapped.Approval, nil
+}
+
+// CreateTask 创建一次限时诊断任务。先本地预校验（白名单/审批载体/时长/params），
+// 再交控制面（最终权威：角色/归属/高危超管审批在服务端复核）。高危模板
+// 必须先 GrantApproval 拿到凭证再携带 approval_token 调用（#48）。
 func (c *Client) CreateTask(ctx context.Context, in CreateInput) (*TaskView, error) {
 	if err := ValidateCreate(&in); err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(in.Params)) == 0 {
-		in.Params = json.RawMessage(`{}`)
-	}
-	body, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"agent_id":     in.AgentID,
-		"template":     strings.ToLower(strings.TrimSpace(in.Template)),
+		"template":     in.Template,
 		"duration_sec": in.DurationSec,
 		"params":       in.Params,
 		"approved":     in.Approved,
-	})
+	}
+	if token := strings.TrimSpace(in.ApprovalToken); token != "" {
+		// 凭证即审批：取代 approved 布尔位（服务端携带时忽略布尔位）。
+		payload["approval_token"] = token
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
