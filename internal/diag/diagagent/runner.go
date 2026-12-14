@@ -11,14 +11,18 @@ import (
 	"github.com/oekit/concurrency/retry"
 
 	"github.com/tuxbuddy/ai-service/internal/app/incident"
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
-// RunOutcome 一次诊断会话的完整产出：报告 + 归档所需的证据/工具/失败语义。
+// RunOutcome 一次诊断会话的完整产出：报告 + 结构化结论 + 归档所需的证据/工具/失败语义。
 type RunOutcome struct {
 	Report      string
 	EvidenceIDs []string
 	TaskIDs     []string
 	ToolCalls   []incident.ToolCall
+	// Conclusion 结构化诊断结论（#8 权威块；final_report 定稿时 Seal，
+	// 不合格（无 evidence_id 引用等）→ Valid=false + InvalidReason 如实标注）。
+	Conclusion *model.DiagnosisConclusion
 	// LLMFallback LLM 不可用时的降级提示已返回（诊断未真正完成 → 按失败归档）。
 	LLMFallback bool
 	// Err 会话级错误（max_rounds 未收敛 / ctx 取消）。
@@ -147,7 +151,7 @@ func runSessionCore(ctx context.Context, cfg *Root, sessionID, ip, userQuestion 
 			msgs = append(msgs, ChatMessage{Role: "assistant", Content: content})
 			msgs = append(msgs, ChatMessage{
 				Role:    "user",
-				Content: fmt.Sprintf("系统: 你上一轮输出无法解析为 JSON。请只输出一个 JSON 对象，键为 reasoning, tool_calls, final_report（见 system 说明）。解析错误: %v", perr),
+				Content: fmt.Sprintf("系统: 你上一轮输出无法解析为 JSON。请只输出一个 JSON 对象，键为 reasoning, tool_calls, final_report, conclusion（见 system 说明）。解析错误: %v", perr),
 			})
 			continue
 		}
@@ -155,13 +159,16 @@ func runSessionCore(ctx context.Context, cfg *Root, sessionID, ip, userQuestion 
 
 		if strings.TrimSpace(turn.FinalReport) != "" {
 			out.Report = strings.TrimSpace(turn.FinalReport)
+			// 结构化结论定稿（#8）：权威块与报告同轮产出，强制校验落
+			// Valid/InvalidReason，并计入可追溯率。
+			finalizeConclusion(turn.Conclusion, out, userQuestion, onTrace)
 			return out
 		}
 
 		if len(turn.ToolCalls) == 0 {
 			msgs = append(msgs, ChatMessage{
 				Role:    "user",
-				Content: "系统: 尚未给出 final_report，且 tool_calls 为空。请继续调用 run_preset 或 rag_search 收集证据，或在证据充分时填写 final_report（Markdown）。",
+				Content: "系统: 尚未给出 final_report，且 tool_calls 为空。请继续调用 run_preset 或 rag_search 收集证据，或在证据充分时填写 final_report（Markdown）并附带 conclusion（结构化结论，evidence_ids 必填）。",
 			})
 			continue
 		}
@@ -177,7 +184,7 @@ func runSessionCore(ctx context.Context, cfg *Root, sessionID, ip, userQuestion 
 		rb, _ := json.MarshalIndent(results, "", "  ")
 		msgs = append(msgs, ChatMessage{
 			Role:    "user",
-			Content: "以下为工具执行结果（JSON）。请结合结果继续分析；若已足够请在本轮输出中给出非空的 final_report（Markdown 完整报告）。\n" + string(rb),
+			Content: "以下为工具执行结果（JSON）。请结合结果继续分析；若已足够请在本轮输出中给出非空的 final_report（Markdown 完整报告）与 conclusion（结构化结论，evidence_ids 必填）。\n" + string(rb),
 		})
 	}
 	out.Err = fmt.Errorf("已达 max_rounds=%d，模型仍未输出 final_report", cfg.Agent.MaxRounds)
@@ -214,11 +221,45 @@ type agentTurn struct {
 	Reasoning   string          `json:"reasoning"`
 	ToolCalls   []toolCallEntry `json:"tool_calls"`
 	FinalReport string          `json:"final_report"`
+	// Conclusion 结构化诊断结论（#8 权威块；与 final_report 同轮给出）。
+	Conclusion *model.DiagnosisConclusion `json:"conclusion"`
 }
 
 type toolCallEntry struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+}
+
+// finalizeConclusion 结构化结论定稿（#8）：
+//   - 模型给出 conclusion → Normalize + 强制校验（会话证据集内引用），
+//     不合格落 Valid=false + InvalidReason（拒收为权威块，但仍如实回传，
+//     供 API/归档侧看到「不合格」而不是静默当成合格结论）；
+//   - 模型未给出 → 诚实占位（不编造根因，标 root_cause 未打通）。
+//
+// 两种情形都计入可追溯率（traceability.go）。
+func finalizeConclusion(c *model.DiagnosisConclusion, out *RunOutcome, question string, onTrace func(string)) {
+	if c == nil {
+		// 占位结论自带「模型未输出」的不合格原因，不再走 Seal 覆盖。
+		c = model.NewMissingConclusion(question, out.EvidenceIDs)
+		recordTraceability(c, false)
+		out.Conclusion = c
+		if onTrace != nil {
+			onTrace("[conclusion] 模型未输出结构化 conclusion，结论标为不合格（root_cause 未打通）\n")
+		}
+		return
+	}
+	err := c.Seal(out.EvidenceIDs)
+	recordTraceability(c, true)
+	out.Conclusion = c
+	if err != nil {
+		if onTrace != nil {
+			onTrace(fmt.Sprintf("[conclusion] 结构化结论不合格（不作为权威块）: %v\n", err))
+		}
+		return
+	}
+	if onTrace != nil {
+		onTrace(fmt.Sprintf("[conclusion] 结构化结论已校验（evidence_ids=%d）\n", len(c.EvidenceIDs)))
+	}
 }
 
 func parseAgentTurn(assistantContent string) (agentTurn, string, error) {
@@ -312,6 +353,14 @@ func buildSystemPrompt(ip, presetTable string) string {
 - reasoning: string，简要思考。
 - tool_calls: array，元素为 { "name": "<工具名>", "arguments": { ... } }。可为空数组。
 - final_report: string。若证据已足够，写**完整**的 Markdown 诊断总结（现象、证据要点、可能根因、建议操作与风险）；若仍需收集数据则写空字符串 ""。
+- conclusion: object。给出 final_report 的同一轮**必须**附带结构化诊断结论（权威块，系统会强制校验），字段：
+  - phenomenon: string，现象（对应用户问题）。
+  - evidence_ids: array of string，**必填**：至少 1 个本会话证据块中的 [ev_###] 编号（只允许引用出现过的编号，禁止编造）。
+  - root_cause: string，根因（区分观测事实与推断假设）。
+  - confidence: "high" | "medium" | "low"。
+  - suggested_actions: array of string，建议动作（按优先级排序）。
+  - status: "verified"（已验证）| "unverified"（待验证）| "blocked"（证据不足未打通）。
+  - missing_stages: array of string，未打通阶段（如 evidence/root_cause/verification；全部打通则省略）。
 
 【原则】
 - 先窄后宽：可先 cpu_quick / mem_quick / system_quick 等，再视情况 journal_errors、dmesg_tail、network_quick。
@@ -323,6 +372,7 @@ func buildSystemPrompt(ip, presetTable string) string {
 - 上下文/工具返回的内核证据带 quality 标记：valid=有读数；stale（采样过期）/unsupported（节点不具备该观测能力）/error（采集失败）表示「没有证据」，不得推断为「该项正常」，更不得编造读数。
 - 遇到 quality=unsupported 时，明确告知用户「当前内核不支持该项观测」并给替代排查建议。
 - 诊断结论必须引用具体 evidence_id / artifact_ref；区分「观测事实」与「推断假设」。
+- conclusion.evidence_ids 为空或引用未出现过的编号会被系统拒收（结论判不合格）——证据不足时把 status 写 blocked 并在 missing_stages 里如实标注，不要编造编号。
 - 按需内核探针（cpu_profile/sched_offcpu/blockio_slow/net_path）是限时写操作，须由用户经控制台确认后发起；在结果（含 artifact_ref）返回前不要臆测读数。`, ip, presetTable)
 }
 

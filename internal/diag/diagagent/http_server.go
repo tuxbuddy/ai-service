@@ -119,6 +119,8 @@ func (s *HTTPServer) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/agent/sessions", s.authMiddleware(s.handleCreateSession))
 	mux.HandleFunc("GET /v1/agent/sessions/{id}", s.authMiddleware(s.handleGetSession))
 	mux.HandleFunc("GET /v1/agent/sessions", s.authMiddleware(s.handleListSessions))
+	// 结论可追溯率（#8 判据 2）：进程级计数快照，供报告/看板消费。
+	mux.HandleFunc("GET /v1/agent/traceability", s.authMiddleware(handleTraceability))
 	// 对齐 open 网关命名习惯
 	mux.HandleFunc("POST /open/v1/agent/sessions", s.authMiddleware(s.handleCreateSession))
 	mux.HandleFunc("GET /open/v1/agent/sessions/{id}", s.authMiddleware(s.handleGetSession))
@@ -213,10 +215,14 @@ func (s *HTTPServer) runSession(ctx context.Context, id, ip, q string, sessionTi
 	defer cancel()
 
 	// RunSessionByID：会话 id 透传给归档（source_id 幂等键同源），
-	// outcome 回写 evidence/task 元数据供案例导出端到端携带。
+	// outcome 回写 evidence/task 元数据供案例导出端到端携带；
+	// 结构化结论（#8）随会话结果一并写入，GET 会话时与 report 并列返回。
 	out, err := RunSessionByID(runCtx, s.cfg, id, ip, q, onTrace)
 	if out != nil {
 		s.store.SetArchiveMeta(id, out.EvidenceIDs, out.TaskIDs)
+		if out.Conclusion != nil {
+			s.store.SetConclusion(id, out.Conclusion)
+		}
 	}
 	if err != nil {
 		s.store.FinishFailed(id, err.Error())
@@ -253,6 +259,15 @@ func (s *HTTPServer) handleListSessions(w http.ResponseWriter, r *http.Request) 
 	}
 	list := s.store.ListRecent(limit)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": list})
+}
+
+// handleTraceability GET /v1/agent/traceability：结论可追溯率快照（#8）。
+func handleTraceability(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, TraceabilitySnapshot())
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

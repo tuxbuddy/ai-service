@@ -48,6 +48,10 @@ type IncidentCase struct {
 	Tags string `gorm:"column:tags;type:text"`
 	// StagesCompleted JSON 数组字符串（已打通阶段，见包级 Stage* 常量）。
 	StagesCompleted string `gorm:"column:stages_completed;type:text"`
+	// Conclusion 结构化诊断结论 JSON（ai-service #8 权威块：现象/证据引用/
+	// 根因/建议动作/状态 + Valid/InvalidReason）。空 = 该来源无结构化结论
+	// （不编造）。AutoMigrate 增列，存量行读侧按空处理。
+	Conclusion string `gorm:"column:conclusion_json;type:text"`
 	// Partial 未打通全链的诚实标记（失败案例/草稿恒为 true）。
 	Partial bool `gorm:"column:partial;default:false"`
 	// CreatedAt 留存计龄基准：保留期清扫按 created_at 计龄（≥180 天，

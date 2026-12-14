@@ -181,6 +181,29 @@ func AssignEvidenceIDs(records []*Record) {
 	}
 }
 
+// ValidateRecords 逐条过 Evidence Contract 硬规则（生产路径校验入口，
+// ai-service #8：Validate 不再只活在测试里）。返回违规说明列表
+// （形如 "ev_003: resource_id 不能为空…"），空 = 全部合规。
+//
+// 调用方（Client.Snapshot）把违规写入 Warnings 而不是静默丢弃——
+// 违规记录保留原文，但必须让下游（prompt 注入 / 工具回包）看到它不合格。
+func (s *Snapshot) ValidateRecords() []string {
+	if s == nil || len(s.Records) == 0 {
+		return nil
+	}
+	var out []string
+	for _, r := range s.Records {
+		if err := r.Validate(); err != nil {
+			id := ""
+			if r != nil {
+				id = r.EvidenceID
+			}
+			out = append(out, fmt.Sprintf("%s: %v", id, err))
+		}
+	}
+	return out
+}
+
 // ResourceSummary 证据按资源聚合后的计数视图（多主机不串味）。
 type ResourceSummary struct {
 	ResourceID  string   `json:"resource_id"`

@@ -51,6 +51,9 @@ func (r *Root) archiveRun(sessionID, ip, question string, out *RunOutcome) {
 		EvidenceIDs: out.EvidenceIDs,
 		TaskIDs:     out.TaskIDs,
 		ToolCalls:   out.ToolCalls,
+		// 结构化结论（#8 权威块）：合格才允许其根因/建议动作进入案例字段，
+		// 不合格结论仅随案留痕（InvalidReason 可见），不冒充已沉淀根因。
+		Conclusion: out.Conclusion,
 	}
 	// tags 带来源标记，便于检索面按来源过滤（skill/runbook 互引由人工补全）。
 	c, err := incident.NewFromDiagSession(view, incident.ExportInput{

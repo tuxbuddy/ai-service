@@ -89,6 +89,10 @@ type Case struct {
 	StagesCompleted []string `json:"stages_completed"`
 	// Partial 未打通全链（len(StagesCompleted) < 6 时为 true）。
 	Partial bool `json:"partial"`
+	// Conclusion 结构化诊断结论（#8 权威块；来源为 diagagent 会话时携带，
+	// 合格结论的根因/建议动作已并入 RootCause/Plan 字段——此处原样留痕
+	// 供审计与可追溯率计量，不合格结论的 InvalidReason 可见）。
+	Conclusion *model.DiagnosisConclusion `json:"conclusion,omitempty"`
 	// Score 检索排序分（仅检索结果携带，不落库）。
 	Score     float64   `json:"score,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -111,8 +115,11 @@ func newCaseID() string { return "case_" + uuid.NewString() }
 // 创建/更新/导出/归档都走这里，阶段标注不会与字段内容脱节）。
 //
 // 阶段判定口径：
-//   - phenomenon/root_cause/plan/execution：对应字段非空即算打通；
+//   - phenomenon/plan/execution：对应字段非空即算打通；
 //   - evidence：至少沉淀 1 条 evidence_id；
+//   - root_cause：与 evidence_ids **强绑定**（#8）——根因文本非空且
+//     至少引用 1 条证据才算打通；只有文本没有证据引用的根因不算数
+//     （可追溯率 100% 的门槛在阶段侧的落点），如实保持 partial；
 //   - verification：仅 verified 算打通——unverified 是「待复核」、failed 是
 //     「没打通」，两者都不得计入完整链。
 func (c *Case) RefreshStages() {
@@ -124,7 +131,7 @@ func (c *Case) RefreshStages() {
 	}
 	add(strings.TrimSpace(c.Phenomenon) != "", StagePhenomenon)
 	add(len(c.EvidenceIDs) > 0, StageEvidence)
-	add(strings.TrimSpace(c.RootCause) != "", StageRootCause)
+	add(strings.TrimSpace(c.RootCause) != "" && len(c.EvidenceIDs) > 0, StageRootCause)
 	add(strings.TrimSpace(c.Plan) != "", StagePlan)
 	add(strings.TrimSpace(c.ExecutionRecord) != "", StageExecution)
 	add(c.Verification.Status == VerifyVerified, StageVerification)
@@ -248,6 +255,9 @@ type DiagSessionView struct {
 	EvidenceIDs []string   `json:"evidence_ids,omitempty"`
 	TaskIDs     []string   `json:"task_ids,omitempty"`
 	ToolCalls   []ToolCall `json:"tool_calls,omitempty"`
+	// Conclusion 结构化诊断结论（#8 权威块；会话 JSON 的 conclusion 字段
+	// 原样映射——合格结论驱动案例根因/计划，不合格结论仅留痕）。
+	Conclusion *model.DiagnosisConclusion `json:"conclusion,omitempty"`
 }
 
 // NewFromManageTask 由 manage-service 诊断任务导出案例（判据 1：整链 + 全部
@@ -328,6 +338,24 @@ func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
 		SessionID:    v.ID,
 		SourceType:   SourceDiagSession,
 		SourceID:     v.ID,
+		Conclusion:   v.Conclusion,
+	}
+	// 结构化结论并入案例字段（#8 导出接缝）：
+	//   - evidence_ids 取并集（会话快照 ∪ 结论引用，normalize 去重）；
+	//   - 仅**合格**结论的根因/建议动作可写入 RootCause/Plan（人工入参优先），
+	//     不合格结论（无 evidence_id 引用等）被拒收为权威块——只留痕不冒充。
+	if v.Conclusion != nil {
+		c.EvidenceIDs = append(append([]string{}, c.EvidenceIDs...), v.Conclusion.EvidenceIDs...)
+		if v.Conclusion.Valid {
+			if r := strings.TrimSpace(in.RootCause); r == "" {
+				if rc := strings.TrimSpace(v.Conclusion.RootCause); rc != "" {
+					c.RootCause = rc
+				}
+			}
+			if p := strings.TrimSpace(in.Plan); p == "" && len(v.Conclusion.SuggestedActions) > 0 {
+				c.Plan = strings.Join(v.Conclusion.SuggestedActions, "\n")
+			}
+		}
 	}
 	// 执行记录：状态 + 报告（或错误）+ 工具调用留痕。报告截断防单行过大。
 	exec := map[string]any{

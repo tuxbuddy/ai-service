@@ -349,6 +349,11 @@ func (c *Client) Snapshot(ctx context.Context, sc Scope) (*Snapshot, error) {
 		snap.Warnings = append(snap.Warnings,
 			"内核事件查询失败（本路无证据，不代表无事件）："+eventErr.Error())
 	}
+	// 契约校验接入生产路径（#8）：归一化记录逐条过硬规则，违规写入
+	// Warnings（不静默、不丢弃——渲染进 prompt / 工具回包让下游可见）。
+	for _, v := range snap.ValidateRecords() {
+		snap.Warnings = append(snap.Warnings, "证据契约校验失败（"+v+"）")
+	}
 	snap.Distributions, histErr = c.FetchHistograms(ctx, sc, from, to)
 	if histErr != nil {
 		snap.Warnings = append(snap.Warnings,
@@ -389,9 +394,11 @@ func (c *Client) SnapshotForIP(ctx context.Context, ip string, sc Scope) (*Snaps
 func NormalizeEvents(rows []upstreamEvent, window string) []*Record {
 	deduped := DedupByEventIDRaw(rows)
 	out := make([]*Record, 0, len(deduped))
-	for i, row := range deduped {
-		out = append(out, normalizeEvent(row, window, fmt.Sprintf("ev_%03d", i+1)))
+	for _, row := range deduped {
+		out = append(out, normalizeEvent(row, window))
 	}
+	// 编号分配走契约单源函数（#8：AssignEvidenceIDs 上线到生产路径）。
+	AssignEvidenceIDs(out)
 	return out
 }
 
@@ -411,9 +418,9 @@ func DedupByEventIDRaw(rows []upstreamEvent) []upstreamEvent {
 	return out
 }
 
-func normalizeEvent(row upstreamEvent, window, evidenceID string) *Record {
+// normalizeEvent 单行归一化（evidence_id 由 NormalizeEvents 统一按序分配）。
+func normalizeEvent(row upstreamEvent, window string) *Record {
 	rec := &Record{
-		EvidenceID:  evidenceID,
 		EventID:     row.EventID,
 		AgentID:     row.AgentID,
 		ResourceID:  strings.TrimSpace(row.ResourceID),

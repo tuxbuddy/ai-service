@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // SessionStatus 综合诊断会话状态。
@@ -41,10 +43,13 @@ type Session struct {
 	// EvidenceIDs 会话内核证据编号集（#7 归档元数据）：导出案例时端到端携带。
 	EvidenceIDs []string `json:"evidence_ids,omitempty"`
 	// TaskIDs 会话内执行过的诊断任务 id 集（案例互引用）。
-	TaskIDs    []string   `json:"task_ids,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	TaskIDs []string `json:"task_ids,omitempty"`
+	// Conclusion 结构化诊断结论（#8 权威块；与 report 并列返回，
+	// Valid=false 表示未通过 evidence_id 强制校验——不合格也如实回传）。
+	Conclusion *model.DiagnosisConclusion `json:"conclusion,omitempty"`
+	CreatedAt  time.Time                  `json:"created_at"`
+	StartedAt  *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt *time.Time                 `json:"finished_at,omitempty"`
 }
 
 type sessionRecord struct {
@@ -241,6 +246,18 @@ func (st *SessionStore) SetArchiveMeta(id string, evidenceIDs, taskIDs []string)
 	defer rec.mu.Unlock()
 	rec.EvidenceIDs = append([]string{}, evidenceIDs...)
 	rec.TaskIDs = append([]string{}, taskIDs...)
+}
+
+// SetConclusion 写入结构化诊断结论（#8）：会话结果与 report 并列返回，
+// 导出案例时作为权威块携带。幂等覆盖（仅终态前写入有意义）。
+func (st *SessionStore) SetConclusion(id string, c *model.DiagnosisConclusion) {
+	rec, ok := st.getRec(id)
+	if !ok {
+		return
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.Conclusion = c
 }
 
 // ListRecent 按 created_at 倒序返回最近会话（不含 trace 以减小体积）。

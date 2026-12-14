@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
+	diagmodel "github.com/tuxbuddy/ai-service/internal/diag/model"
 	"github.com/tuxbuddy/ai-service/internal/pkg/sqlitedsn"
 	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
@@ -587,6 +588,7 @@ func toRow(c *Case) *model.IncidentCase {
 		Tags:                   marshalIDs(c.Tags),
 		StagesCompleted:        marshalIDs(c.StagesCompleted),
 		Partial:                c.Partial,
+		Conclusion:             marshalConclusion(c.Conclusion),
 		CreatedAt:              c.CreatedAt,
 		UpdatedAt:              c.UpdatedAt,
 	}
@@ -614,6 +616,7 @@ func fromRow(r *model.IncidentCase) *Case {
 		Tags:            unmarshalIDs(r.Tags),
 		StagesCompleted: unmarshalIDs(r.StagesCompleted),
 		Partial:         r.Partial,
+		Conclusion:      unmarshalConclusion(r.Conclusion),
 		CreatedAt:       r.CreatedAt,
 		UpdatedAt:       r.UpdatedAt,
 	}
@@ -648,4 +651,30 @@ func unmarshalIDs(s string) []string {
 		return nil
 	}
 	return ids
+}
+
+// marshalConclusion 结构化结论 → JSON 列（nil 存 ""：读侧按「无结论」处理，
+// 不把空对象伪装成结论）。序列化失败同样回 ""（字段固定，失败不可能）。
+func marshalConclusion(c *diagmodel.DiagnosisConclusion) string {
+	if c == nil {
+		return ""
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// unmarshalConclusion JSON 列 → 结构化结论（空/坏 JSON 返回 nil——
+// 坏数据不阻塞案例读取，但也绝不当成合格结论）。
+func unmarshalConclusion(s string) *diagmodel.DiagnosisConclusion {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var c diagmodel.DiagnosisConclusion
+	if err := json.Unmarshal([]byte(s), &c); err != nil {
+		return nil
+	}
+	return &c
 }

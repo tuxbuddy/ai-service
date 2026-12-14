@@ -188,6 +188,31 @@ func TestRecordValidate(t *testing.T) {
 	}
 }
 
+// 快照级校验（#8 生产路径入口）：违规记录逐条给出说明（带 evidence_id），
+// 全合规 / 空快照返回 nil。
+func TestSnapshotValidateRecords(t *testing.T) {
+	good := &Record{EvidenceID: "ev_001", ResourceID: "res_a", Kind: "memory.oom",
+		ObservedAt: "2026-12-13T00:00:05Z", Quality: QualityValid, Value: 2}
+	bad := &Record{EvidenceID: "ev_002", ResourceID: "", Kind: "memory.oom",
+		ObservedAt: "2026-12-13T00:00:05Z", Quality: QualityValid, Value: 1}
+	snap := &Snapshot{Records: []*Record{good, bad}}
+	viol := snap.ValidateRecords()
+	if len(viol) != 1 {
+		t.Fatalf("violations=%v want 1 条", viol)
+	}
+	if !strings.Contains(viol[0], "ev_002") || !strings.Contains(viol[0], "resource_id") {
+		t.Fatalf("违规说明应带编号与原因: %q", viol[0])
+	}
+	ok := &Snapshot{Records: []*Record{good}}
+	if got := ok.ValidateRecords(); got != nil {
+		t.Fatalf("全合规应返回 nil: %v", got)
+	}
+	var empty *Snapshot
+	if got := empty.ValidateRecords(); got != nil {
+		t.Fatalf("空快照应返回 nil: %v", got)
+	}
+}
+
 // 渲染：quality 全程显式；unsupported/stale 带原因出现（绝不静默丢弃）；
 // 聚合视图按资源分组；分布带非 valid 样本提示。
 func TestSnapshotRenderPrompt(t *testing.T) {
