@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -42,7 +43,8 @@ func TestListInstancesToolPathAndUnwrap(t *testing.T) {
 	if gotAuth != "Bearer user-jwt" {
 		t.Fatalf("user JWT should be forwarded, got %q", gotAuth)
 	}
-	if gotPath != "/api/v1/agents?page=1&page_size=500&status=allowed&keyword=node+a" {
+	// page_size 超上限按服务端钳制值发出（issue #15：maxPageSize=100）。
+	if gotPath != "/api/v1/agents?page=1&page_size=100&status=allowed&keyword=node+a" {
 		t.Fatalf("unexpected all-instances path: %s", gotPath)
 	}
 
@@ -105,5 +107,36 @@ func TestClampInt(t *testing.T) {
 		if got := clampInt(tc.raw, 50, 1, 500); got != tc.want {
 			t.Fatalf("clampInt(%q)=%d want %d", tc.raw, got, tc.want)
 		}
+	}
+}
+
+// issue #15 契约：page_size 描述必须与服务端真实钳制一致——manage-service
+// maxPageSize=100（internal/app/agent/service.go normalizePaging；/api/v1/agents
+// 与 /api/v1/projects/:id/instances 两路同源）。manage-service 是独立 Go 模块、
+// 不可从本模块导入常量，故按其源码字面断言；服务端若改上限，本测试失败即提醒
+// 同步描述（防手写漂移）。
+func TestListInstancesPageSizeDescriptionMatchesServerClamp(t *testing.T) {
+	tool := &ManagerListInstancesTool{}
+	// SchemaObject 形态：{"type":"object","properties":{"page_size":{...}}}。
+	var params struct {
+		Properties struct {
+			PageSize struct {
+				Type        string `json:"type"`
+				Description string `json:"description"`
+			} `json:"page_size"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.Parameters(), &params); err != nil {
+		t.Fatalf("parse parameters: %v", err)
+	}
+	desc := params.Properties.PageSize.Description
+	if !strings.Contains(desc, "默认 50") {
+		t.Fatalf("page_size 描述应保留工具侧默认 50: %q", desc)
+	}
+	if !strings.Contains(desc, "最大 100") {
+		t.Fatalf("page_size 描述必须写服务端钳制上限 100（issue #15）: %q", desc)
+	}
+	if strings.Contains(desc, "500") {
+		t.Fatalf("page_size 描述不应再写已废弃的 500: %q", desc)
 	}
 }

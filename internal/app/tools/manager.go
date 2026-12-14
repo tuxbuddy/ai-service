@@ -300,7 +300,7 @@ func (t *ManagerListInstancesTool) Parameters() json.RawMessage {
 		"status":     map[string]any{"type": "string", "description": "状态过滤：allowed（准入）/blocked（封禁）"},
 		"keyword":    map[string]any{"type": "string", "description": "按主机名/IP 关键字过滤"},
 		"page":       map[string]any{"type": "string", "description": "页码，默认 1"},
-		"page_size":  map[string]any{"type": "string", "description": "每页条数，默认 50、最大 500"},
+		"page_size":  map[string]any{"type": "string", "description": "每页条数，默认 50、最大 100"},
 	})
 }
 
@@ -314,7 +314,11 @@ func (t *ManagerListInstancesTool) Execute(ctx context.Context, args json.RawMes
 	}
 	_ = json.Unmarshal(args, &in)
 	page := clampInt(strings.TrimSpace(in.Page), 1, 1, 1000)
-	size := clampInt(strings.TrimSpace(in.PageSize), 50, 1, 500)
+	// page_size 钳到服务端真实上限（issue #15）：manage-service
+	// normalizePaging 的 maxPageSize=100（internal/app/agent/service.go，
+	// /api/v1/agents 与 /projects/:id/instances 同源），超限会被服务端改写，
+	// 提前钳制让描述「最大 100」与实际发出的请求一致。
+	size := clampInt(strings.TrimSpace(in.PageSize), 50, 1, 100)
 	query := "?page=" + strconv.Itoa(page) + "&page_size=" + strconv.Itoa(size)
 	if status := strings.TrimSpace(in.Status); status != "" {
 		query += "&status=" + url.QueryEscape(status)
