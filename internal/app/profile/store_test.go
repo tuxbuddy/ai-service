@@ -34,7 +34,7 @@ func TestProfileCRUD(t *testing.T) {
 	// 三类 Profile 配置定义（Linux / Kubernetes / Network——验收至少 3 类）。
 	linux := &Profile{
 		Name: "linux", DisplayName: "Linux Agent",
-		Description: "CPU、内存、磁盘、进程诊断",
+		Description:  "CPU、内存、磁盘、进程诊断",
 		SystemPrompt: "你是 Linux 运维诊断专家。",
 		Skills:       []string{"disk-cleanup"},
 		ToolsetAllow: []string{"echo", "memory_search"},

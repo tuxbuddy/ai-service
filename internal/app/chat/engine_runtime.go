@@ -10,7 +10,8 @@
 //	/ Control=取消标记+guide 队列+跨副本接管信箱；
 //	收尾（五路 cause 路由，与 legacy chatErr 路径同序）：steered →
 //	timed_out(deadline) → cancel(标记/ctx) → error；成功路径按 Result.Status
-//收敛（user_confirm / budget_exhausted / stop / forced_final）。
+//
+// 收敛（user_confirm / budget_exhausted / stop / forced_final）。
 package chat
 
 import (
@@ -22,9 +23,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/oekit/logx"
 	"github.com/oagentkit/guardx/fence"
 	"github.com/oagentkit/guardx/toolfail"
+	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/profile"
@@ -38,7 +39,7 @@ import (
 )
 
 // budgetDeniedObservation 额度截停时 agentloop 回填的「未施加」观察
-//（判据单源 guardx/toolfail；投影面据此识别占位、不落库）。
+// （判据单源 guardx/toolfail；投影面据此识别占位、不落库）。
 func budgetDeniedObservation() string {
 	return toolfail.Observation(toolfail.NotAppliedBudgetDenied)
 }
@@ -274,19 +275,19 @@ func (s *Service) newRuntimeLoop(t *rtTurn, p *profile.Profile, model rtchat.Mod
 		return nil, err
 	}
 	return agentloop.New(agentloop.Config{
-		Model:           model,
-		Tools:           pipe,
-		Store:           s.rtCP,
-		Emitter:         rtEmitter{t: t},
-		DeltaSink:       t.onDelta,
-		Budget:          s.budgetFor(p),
-		System:          s.systemPromptText(s.sysBlocksFor(p)),
+		Model:            model,
+		Tools:            pipe,
+		Store:            s.rtCP,
+		Emitter:          rtEmitter{t: t},
+		DeltaSink:        t.onDelta,
+		Budget:           s.budgetFor(p),
+		System:           s.systemPromptText(s.sysBlocksFor(p)),
 		ForceFinalPrompt: s.forceFinalPrompt(),
 		OnEmitError: func(err error) {
 			logx.Default().Warn("runtime engine emit failed", logx.ErrKey, err)
 		},
 		ApprovalGate: s.runtimeApprovalGate(t, sess, uctx),
-		Control:     rtControl{t: t},
+		Control:      rtControl{t: t},
 	})
 }
 

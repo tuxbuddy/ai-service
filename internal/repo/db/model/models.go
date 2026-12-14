@@ -22,9 +22,9 @@ type V2Session struct {
 	// CancelRequestedAt 请求取消时间；非空 = 会话流需尽快终止。
 	CancelRequestedAt *time.Time `gorm:"column:cancel_requested_at"`
 	// ProfileName 绑定的 Agent Profile（issue #4；空 = 缺省行为）。
-	ProfileName string `gorm:"column:profile_name;size:64"`
-	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime"`
-	UpdatedAt         time.Time  `gorm:"column:updated_at;autoUpdateTime;index"`
+	ProfileName string    `gorm:"column:profile_name;size:64"`
+	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt   time.Time `gorm:"column:updated_at;autoUpdateTime;index"`
 }
 
 func (V2Session) TableName() string { return "v2_sessions" }
@@ -150,9 +150,9 @@ type AgentProfile struct {
 	// Model 模型提示（空 = 沿用请求/缺省选择）。
 	Model string `gorm:"column:model;size:128"`
 	// 预算/时限缺省（0 = 沿用服务配置）。
-	MaxToolHops        int `gorm:"column:max_tool_hops"`
-	MaxToolCalls       int `gorm:"column:max_tool_calls"`
-	SessionDeadlineSec int `gorm:"column:session_deadline_sec"`
+	MaxToolHops        int       `gorm:"column:max_tool_hops"`
+	MaxToolCalls       int       `gorm:"column:max_tool_calls"`
+	SessionDeadlineSec int       `gorm:"column:session_deadline_sec"`
 	CreatedAt          time.Time `gorm:"column:created_at;autoCreateTime"`
 	UpdatedAt          time.Time `gorm:"column:updated_at;autoUpdateTime"`
 }

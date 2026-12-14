@@ -76,16 +76,16 @@ type rtEffectStore struct {
 
 // rtKeyState Key 级状态（做过/未知/意图/对账/身份）。
 type rtKeyState struct {
-	identSet      bool
-	resource      string
-	safety        sideeffect.RetrySafety
-	payloadHash   string
-	done          bool
-	result        sideeffect.Result
-	uncertain     bool
-	uncertainWhy  string
-	intent        *rtIntent
-	recon         *rtReconcile
+	identSet     bool
+	resource     string
+	safety       sideeffect.RetrySafety
+	payloadHash  string
+	done         bool
+	result       sideeffect.Result
+	uncertain    bool
+	uncertainWhy string
+	intent       *rtIntent
+	recon        *rtReconcile
 }
 
 // rtIntent 执行意图（本次尝试的凭据锚点）。

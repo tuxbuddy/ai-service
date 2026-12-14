@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,7 +61,7 @@ func newFixtureEngine(t *testing.T, engine string, chunks []string) (*Service, *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
-	g, err := sqlitedrv.Open("file:"+filepath.Join(tmp, "t.db")+"?_pragma=busy_timeout(5000)")
+	g, err := sqlitedrv.Open("file:" + filepath.Join(tmp, "t.db") + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

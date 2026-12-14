@@ -22,13 +22,13 @@ var ErrSessionNotFound = errors.New("session not found")
 
 // Session 领域视图（表模型 + 解析后的 JSON 字段）。
 type Session struct {
-	SessionID       string    `json:"session_id"`
-	UserID          string    `json:"user_id"`
-	UserFullName    string    `json:"user_full_name"`
-	Title           string    `json:"title"`
-	Summary         string    `json:"summary"`
-	Status          int       `json:"status"`
-	EnabledMCPTools []string  `json:"enabled_mcp_tools,omitempty"`
+	SessionID       string     `json:"session_id"`
+	UserID          string     `json:"user_id"`
+	UserFullName    string     `json:"user_full_name"`
+	Title           string     `json:"title"`
+	Summary         string     `json:"summary"`
+	Status          int        `json:"status"`
+	EnabledMCPTools []string   `json:"enabled_mcp_tools,omitempty"`
 	Pinned          bool       `json:"pinned"`
 	PinnedAt        *time.Time `json:"pinned_at,omitempty"`
 	CancelRequested bool       `json:"cancel_requested"`

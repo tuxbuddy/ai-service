@@ -126,7 +126,7 @@ type Service struct {
 	skills []*skills.Skill
 	// identityPrompt / alwaysSkillsPrompt 系统提示的可覆盖原料（Profile
 	// 覆盖面按原料重组，缺省面走 buildSysBlocks 同一段代码保证逐字节不变）。
-	identityPrompt    string
+	identityPrompt     string
 	alwaysSkillsPrompt string
 }
 
@@ -148,21 +148,21 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 	always := strings.TrimSpace(alwaysSkills)
 	sysBlocks := buildSysBlocks(identity, always)
 	svc := &Service{
-		sessions:     sessions,
-		logs:         logs,
-		registry:     registry,
-		gate:         newPermgate(cfg.Permgate, logx.Default()),
-		permgateMode: cfg.Permgate.Mode,
-		steers:       newSteerQueues(),
-		gateEnabled:  permgateConfigured(cfg.Permgate),
-		confirms:     NewConfirmStore(nil, 0),
-		llms:         llms,
-		cfg:          cfg,
-		sysBlocks:    sysBlocks,
-		profiles:     profile.NewStore(),
-		identityPrompt:    identity,
+		sessions:           sessions,
+		logs:               logs,
+		registry:           registry,
+		gate:               newPermgate(cfg.Permgate, logx.Default()),
+		permgateMode:       cfg.Permgate.Mode,
+		steers:             newSteerQueues(),
+		gateEnabled:        permgateConfigured(cfg.Permgate),
+		confirms:           NewConfirmStore(nil, 0),
+		llms:               llms,
+		cfg:                cfg,
+		sysBlocks:          sysBlocks,
+		profiles:           profile.NewStore(),
+		identityPrompt:     identity,
 		alwaysSkillsPrompt: always,
-		turns:        newTurnRegistry(),
+		turns:              newTurnRegistry(),
 		// 执行态共享存储缺省内存实现（单实例 = v1 口径）；bootstrap 在 Redis
 		// 初始化后经 SetTurnBackend/SetAnchorBackend/SetSteerStore 升级跨副本。
 		turnStore: newMemoryTurnBackend(),

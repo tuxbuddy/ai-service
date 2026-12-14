@@ -8,8 +8,8 @@ package chat
 import (
 	"context"
 	"net/http"
-	"os"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"

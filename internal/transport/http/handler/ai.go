@@ -37,14 +37,14 @@ type AiDeps struct {
 	// Attachments 附件仓储；nil = 附件接口返回 503（能力关闭，不伪装成功）。
 	Attachments *attachment.Store
 	// RAG 本地知识库索引；nil/空语料 = retrieval 关闭。
-	RAG                *rag.Index
+	RAG *rag.Index
 	// Embedding 向量化客户端（nil = 只走 BM25）。
 	Embedding interface {
 		Enabled() bool
 		Model() string
 	}
 	// Profiles Agent Profile 仓储（#4 配置化定义；nil/db 未装配 = 503）。
-	Profiles          *profile.Store
+	Profiles           *profile.Store
 	SuggestedQuestions []string
 	Version            string
 	// BuildCommit/BuildDate 来自 ldflags；发布守护用 commit 判断线上是否为期望版本。

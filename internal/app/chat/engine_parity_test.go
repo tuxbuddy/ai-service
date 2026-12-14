@@ -7,9 +7,9 @@ package chat
 import (
 	"context"
 	"fmt"
-	"os"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -172,7 +172,7 @@ func TestEngineParityToolRoundTrip(t *testing.T) {
 }
 
 // TestEngineParityConfirmFlow 对等：NeedsConfirm 工具在两引擎都挂起确认
-//（user_confirm 终态 + 卡片落库），批准后执行并落工具结果。
+// （user_confirm 终态 + 卡片落库），批准后执行并落工具结果。
 func TestEngineParityConfirmFlow(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, engine string) {
 		svc, _ := newFixtureEngine(t, engine, []string{
@@ -418,7 +418,7 @@ func TestEngineParityMultiTurnHistory(t *testing.T) {
 }
 
 // TestEngineUsageParity 对等：用量指标在两引擎都从上游 usage 上报
-//（last-wins 单源，metrics 事件不为 0）。
+// （last-wins 单源，metrics 事件不为 0）。
 func TestEngineUsageParity(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, engine string) {
 		svc, _ := newFixtureEngine(t, engine, []string{
