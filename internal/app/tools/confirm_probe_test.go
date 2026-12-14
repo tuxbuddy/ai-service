@@ -11,7 +11,7 @@ func TestRegisterConfirmProbeGated(t *testing.T) {
 	if RegisterConfirmProbe(reg) {
 		t.Fatal("probe must stay off when env is not 1")
 	}
-	if _, ok := reg.Get("confirm_probe"); ok {
+	if _, ok := reg.Get("manage_confirm_probe"); ok {
 		t.Fatal("tool registered without env")
 	}
 
@@ -19,7 +19,7 @@ func TestRegisterConfirmProbeGated(t *testing.T) {
 	if !RegisterConfirmProbe(reg) {
 		t.Fatal("probe should register when env is 1")
 	}
-	tool, ok := reg.Get("confirm_probe")
+	tool, ok := reg.Get("manage_confirm_probe")
 	if !ok {
 		t.Fatal("tool missing after register")
 	}

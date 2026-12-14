@@ -23,7 +23,7 @@ type UpdateMemoryTool struct {
 	Store *memory.Store
 }
 
-func (t *UpdateMemoryTool) Name() string { return "update_memory" }
+func (t *UpdateMemoryTool) Name() string { return "manage_update_memory" }
 
 // RiskLevel 变更类（写入/覆盖长期记忆）→ 高危（issue #10 矩阵）。
 func (t *UpdateMemoryTool) RiskLevel() RiskLevel { return RiskHigh }
@@ -70,7 +70,7 @@ type ListMemoriesTool struct {
 	Store *memory.Store
 }
 
-func (t *ListMemoriesTool) Name() string { return "list_memories" }
+func (t *ListMemoriesTool) Name() string { return "manage_list_memories" }
 
 // RiskLevel 只读查询 → 低危（issue #10 矩阵）。
 func (t *ListMemoriesTool) RiskLevel() RiskLevel { return RiskLow }
@@ -110,6 +110,14 @@ func (t *ListMemoriesTool) Execute(ctx context.Context, args json.RawMessage, tc
 	}
 	if err != nil {
 		return nil, err
+	}
+	// 存量记忆里可能写着改名前的工具词形（ocm_* / 裸名 / ai_*）：读取面做
+	// 一次迁移（issue #11 判据4），模型照抄旧名时不会又撞一次「未注册」。
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		e.Content = RewriteLegacyNames(e.Content)
 	}
 	return entries, nil
 }

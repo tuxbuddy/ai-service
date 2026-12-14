@@ -441,7 +441,7 @@ func (e rtEmitter) Publish(ctx context.Context, _, _ string, _ *uint64, typ, _ s
 			// Profile 工具集隐藏的工具不在管线注册表（模型面已过滤）——脚本/
 			// 幻觉仍请求时按「profile 拒绝」收口（与 legacy checkConfirm 的
 			// 拒绝面同词形；未注册即拒是 pipeline 判据，这里补领域语义）。
-			if t.p != nil && !t.p.ToolAllowed(name) {
+			if t.p != nil && !t.s.toolAllowedByProfile(t.p, name) {
 				data = DeniedToolResultData(callID, name, content, "",
 					"profile toolset: "+name+" not allowed by agent profile")
 				break

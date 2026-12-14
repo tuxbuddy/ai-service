@@ -5,8 +5,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/oagentkit/guardx/invoke"
@@ -104,6 +106,59 @@ func (r *Registry) lookup(name string) (Tool, bool) {
 	return t, ok
 }
 
+// Resolve 工具名归一（issue #11 判据2）：现名原样命中；旧词形按前缀规则
+// 归一到现名——
+//
+//   - 裸名（list_projects / list_memories …）→ 补 NamePrefix；
+//   - 历史前缀（ocm_* / ai_*）→ 剥旧前缀再补 NamePrefix；
+//   - 带 NamePrefix 但查无此名 → 试剥前缀（反向词形，兼容未来裸名工具）。
+//
+// 归一失败返回 ("", false) = 真正的未注册名（调用方据此出纠正建议）。
+// 模型目录里只见现名（Names/ToOpenAIFormat 不含别名），本方法只在执行面、
+// 许可判定面与模型回执归一面上生效。
+func (r *Registry) Resolve(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	if _, ok := r.lookup(name); ok {
+		return name, true
+	}
+	if !strings.HasPrefix(name, NamePrefix) {
+		// 裸名：补现前缀（模型最常见的错法——目录里前缀线索曾经不稳）。
+		if _, ok := r.lookup(NamePrefix + name); ok {
+			return NamePrefix + name, true
+		}
+		// 历史前缀（ocm_ / ai_）：剥旧前缀再补现前缀。
+		for _, p := range legacyPrefixes {
+			if !strings.HasPrefix(name, p) {
+				continue
+			}
+			cand := NamePrefix + strings.TrimPrefix(name, p)
+			if _, ok := r.lookup(cand); ok {
+				return cand, true
+			}
+		}
+		return "", false
+	}
+	// 带现前缀但查无此名：试剥前缀（反向词形，兼容未来裸名工具）。
+	if cand := strings.TrimPrefix(name, NamePrefix); cand != name {
+		if _, ok := r.lookup(cand); ok {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+// ResolveName 与 Resolve 同义但失败时返回原名（模型回执归一等「失败也要
+// 有个名字」的调用面）。
+func (r *Registry) ResolveName(name string) string {
+	if canon, ok := r.Resolve(name); ok {
+		return canon
+	}
+	return name
+}
+
 // executeTool 链的执行体：经 ctx 取 ToolContext，动态查工具执行。
 // 存在性已由 tool-exists 环保证；此处查不到是注册表并发注销的竞态兜底。
 func (r *Registry) executeTool(ctx context.Context, c invoke.Call) (invoke.Result, error) {
@@ -140,11 +195,15 @@ func (r *Registry) Unregister(name string) {
 	delete(r.tools, name)
 }
 
-// Get 按名取工具。
+// Get 按名取工具（旧词形/裸名经 Resolve 归一后命中，issue #11）。
 func (r *Registry) Get(name string) (Tool, bool) {
+	canon, ok := r.Resolve(name)
+	if !ok {
+		return nil, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	t, ok := r.tools[name]
+	t, ok := r.tools[canon]
 	return t, ok
 }
 
@@ -191,16 +250,28 @@ func (r *Registry) ToOpenAIFormat() []llm.ToolDef {
 // Execute 经不可绕过链调用工具并返回 JSON 化结果字符串。
 // 拒绝时返回 *invoke.DenyError（Stage/Reason/Retryable 可读）；
 // 每次调用经 WithRecorder 恰好产出一条 Record 审计。
+//
+// 名字先经 Resolve 归一（旧词形/裸名 → 现名，issue #11 判据2）；真正查无
+// 此名时不返回裸中文错误，而是回结构化纠正建议 {"error":"unknown_tool",
+// "candidates":[...]}（tool-exists 环的拒绝审计照常产出，只是回执换了词面）。
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage, tctx *ToolContext) (string, error) {
 	if tctx != nil {
 		ctx = context.WithValue(ctx, toolCtxKey{}, tctx)
 	}
+	callName := name
+	if canon, ok := r.Resolve(name); ok {
+		callName = canon
+	}
 	res, err := r.chain.Do(ctx, invoke.Call{
-		Name:   name,
+		Name:   callName,
 		Args:   string(args),
 		Caller: callerOf(tctx),
 	})
 	if err != nil {
+		var de *invoke.DenyError
+		if errors.As(err, &de) && de.Stage == "tool-exists" {
+			return UnknownToolResult(name, SuggestCandidates(name, r.Names(), 3)), nil
+		}
 		return "", err
 	}
 	return res.Text, nil

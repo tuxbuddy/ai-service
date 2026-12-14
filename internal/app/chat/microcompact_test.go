@@ -117,7 +117,8 @@ func TestMicrocompactSpillsClearedResults(t *testing.T) {
 		t.Fatal("threshold should be crossed by fixture tool results")
 	}
 	for hIdx, text := range cleared {
-		if !strings.Contains(text, "read_spill") {
+		// hint 依赖库写的是旧词形 read_spill，读出面归一到现名（issue #11）。
+		if !strings.Contains(text, "manage_read_spill") {
 			t.Fatalf("cleared entry %d must carry retrievable spill hint, got %q", hIdx, text[:min(60, len(text))])
 		}
 		locator, trunc := spill.ParseHint(text)

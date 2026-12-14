@@ -14,7 +14,7 @@ const ConfirmProbeEnv = "AI_CONFIRM_PROBE"
 // confirmProbeTool 演练工具：声明 NeedsConfirm，执行只回显，不改任何数据。
 type confirmProbeTool struct{}
 
-func (t *confirmProbeTool) Name() string { return "confirm_probe" }
+func (t *confirmProbeTool) Name() string { return "manage_confirm_probe" }
 
 // RiskLevel 执行只回显、无副作用 → 低危（issue #10 矩阵）；NeedsConfirm
 // 恒真压过低危放行（零值配置下仍逐次问，演练语义不变）。

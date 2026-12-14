@@ -31,7 +31,7 @@ func TestAIMetricsSeries(t *testing.T) {
 	if !ok {
 		t.Fatal("tools should register")
 	}
-	out, err := reg.Execute(context.Background(), "ai_metrics_series",
+	out, err := reg.Execute(context.Background(), "manage_metrics_series",
 		json.RawMessage(`{"ip":"1.2.3.4","metric":"cpu_usage","start":"2026-01-02T23:00:00+08:00","end":"2026-01-02T23:05:00+08:00"}`),
 		&ToolContext{RawJWT: "user-jwt"})
 	if err != nil {

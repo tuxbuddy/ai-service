@@ -36,7 +36,7 @@ func TestDiagnoseMachineWaitTerminal(t *testing.T) {
 
 	reg := NewRegistry()
 	reg.Register(&DiagnoseMachineTool{Client: client})
-	out, err := reg.Execute(context.Background(), "diagnose_machine",
+	out, err := reg.Execute(context.Background(), "manage_diagnose_machine",
 		json.RawMessage(`{"ip":"1.2.3.4","question":"load high"}`), &ToolContext{})
 	if err != nil {
 		t.Fatalf("execute: %v", err)
@@ -60,7 +60,7 @@ func TestSearchDiagnosisKB(t *testing.T) {
 	client := NewDiagClient(pollConfig(srv.URL))
 	reg := NewRegistry()
 	reg.Register(&SearchDiagnosisKBTool{Client: client})
-	out, err := reg.Execute(context.Background(), "search_diagnosis_kb",
+	out, err := reg.Execute(context.Background(), "manage_search_diagnosis_kb",
 		json.RawMessage(`{"query":"swap 高"}`), &ToolContext{})
 	if err != nil {
 		t.Fatalf("execute: %v", err)

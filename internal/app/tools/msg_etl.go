@@ -89,7 +89,7 @@ func normalizeRFC3339(t string) (string, error) {
 // AIMetricsOverviewTool 指标总览。
 type AIMetricsOverviewTool struct{ Client *MsgETLClient }
 
-func (t *AIMetricsOverviewTool) Name() string { return "ai_metrics_overview" }
+func (t *AIMetricsOverviewTool) Name() string { return "manage_metrics_overview" }
 
 // RiskLevel 只读指标查询（ListMetricsData）→ 低危（issue #10 矩阵）。
 func (t *AIMetricsOverviewTool) RiskLevel() RiskLevel { return RiskLow }
@@ -128,7 +128,7 @@ func (t *AIMetricsOverviewTool) Execute(ctx context.Context, args json.RawMessag
 // AIMetricsQueryTool 指标点查。
 type AIMetricsQueryTool struct{ Client *MsgETLClient }
 
-func (t *AIMetricsQueryTool) Name() string { return "ai_metrics_query" }
+func (t *AIMetricsQueryTool) Name() string { return "manage_metrics_query" }
 
 // RiskLevel 只读指标查询（ListMetricsData）→ 低危（issue #10 矩阵）。
 func (t *AIMetricsQueryTool) RiskLevel() RiskLevel { return RiskLow }
@@ -178,7 +178,7 @@ func (t *AIMetricsQueryTool) Execute(ctx context.Context, args json.RawMessage, 
 // AIMetricsSeriesTool 指标时间序列。
 type AIMetricsSeriesTool struct{ Client *MsgETLClient }
 
-func (t *AIMetricsSeriesTool) Name() string { return "ai_metrics_series" }
+func (t *AIMetricsSeriesTool) Name() string { return "manage_metrics_series" }
 
 // RiskLevel 只读指标查询（ListMetricsSeries）→ 低危（issue #10 矩阵）。
 func (t *AIMetricsSeriesTool) RiskLevel() RiskLevel { return RiskLow }

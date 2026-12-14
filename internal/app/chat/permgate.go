@@ -37,6 +37,10 @@ const (
 	verdictDeny                        // 拒绝：不执行，回灌模型
 )
 
+// ruleUnknownTool 未注册工具的拒绝规则位：Reason 里放的是结构化纠正建议
+// （{"error":"unknown_tool","candidates":[...]}），回喂时原样透出。
+const ruleUnknownTool = "tool.unknown"
+
 // newPermgate 从配置构造许可判定服务。
 // OnConfigWarn 走 logx（fail-loud：清单外字段的内容级规则静默失配是
 // deny 规则最坏的失效形态，必须有告警出口）。
@@ -104,17 +108,23 @@ func permgateConfigured(cfg conf.PermgateConfig) bool {
 //
 // Ask 分支保留挂起落库（confirmID + parts 片段，控制台回放可重建卡片）。
 func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext) (confirmVerdict, string, permgate.Decision) {
+	// 工具名归一（issue #11）：旧词形/裸名先落到现名，判定、挂起卡片与
+	// 执行面拿到的恒是注册表里的名字。
+	tc.Function.Name = s.resolveToolName(tc.Function.Name)
 	t, ok := s.registry.Get(tc.Function.Name)
 	if !ok {
+		// 未注册：回结构化纠正建议（issue #11 判据2），不是一句裸中文。
 		return verdictDeny, "", permgate.Decision{
-			Behavior: permgate.Deny, Reason: "unknown tool: " + tc.Function.Name,
+			Behavior: permgate.Deny, RuleID: ruleUnknownTool,
+			Reason: tools.UnknownToolResult(tc.Function.Name,
+				tools.SuggestCandidates(tc.Function.Name, s.registry.Names(), 3)),
 		}
 	}
 	p := profileFrom(ctx)
 	// Profile 工具集（issue #4，执行面兜底）：模型请求了 Profile 不开放的
 	// 工具 → 拒绝（与模型面过滤同源 ToolAllowed；模型面只是不展示，这里
 	// 才是不可执行的硬边界）。
-	if p != nil && !p.ToolAllowed(tc.Function.Name) {
+	if p != nil && !s.toolAllowedByProfile(p, tc.Function.Name) {
 		return verdictDeny, "", permgate.Decision{
 			Behavior: permgate.Deny,
 			Reason:   "profile toolset: " + tc.Function.Name + " not allowed by agent profile",
@@ -125,13 +135,17 @@ func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *sessi
 	// 收紧（只收窄不放行的口径见 docs：profile policy 只裁名单与模式）。
 	if p != nil && p.Policy.Configured() {
 		name := tc.Function.Name
-		if slices.Contains(p.Policy.Deny, name) {
+		if slices.ContainsFunc(p.Policy.Deny, func(v string) bool {
+			return s.resolveToolName(v) == name
+		}) {
 			return verdictDeny, "", permgate.Decision{
 				Behavior: permgate.Deny,
 				Reason:   "profile policy: " + name + " denied by agent profile",
 			}
 		}
-		if len(p.Policy.Allow) > 0 && !slices.Contains(p.Policy.Allow, name) {
+		if len(p.Policy.Allow) > 0 && !slices.ContainsFunc(p.Policy.Allow, func(v string) bool {
+			return s.resolveToolName(v) == name
+		}) {
 			return verdictDeny, "", permgate.Decision{
 				Behavior: permgate.Deny,
 				Reason:   "profile policy: " + name + " not in agent profile allowlist",

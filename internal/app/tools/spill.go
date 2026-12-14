@@ -16,7 +16,7 @@ type ReadSpillTool struct {
 	Store *spillstore.Store
 }
 
-func (t *ReadSpillTool) Name() string { return "read_spill" }
+func (t *ReadSpillTool) Name() string { return "manage_read_spill" }
 
 // RiskLevel 只读分页取回 → 低危（issue #10 矩阵）。
 func (t *ReadSpillTool) RiskLevel() RiskLevel { return RiskLow }

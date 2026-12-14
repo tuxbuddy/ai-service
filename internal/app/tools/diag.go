@@ -158,7 +158,7 @@ func (c *DiagClient) waitSession(ctx context.Context, id string) (map[string]any
 // DiagnoseMachineTool 发起多轮 LLM 诊断并等待最终报告。
 type DiagnoseMachineTool struct{ Client *DiagClient }
 
-func (t *DiagnoseMachineTool) Name() string { return "diagnose_machine" }
+func (t *DiagnoseMachineTool) Name() string { return "manage_diagnose_machine" }
 
 // RiskLevel AI 诊断会话发起（diagagent 多轮执行面）→ 高危（issue #10 矩阵）。
 func (t *DiagnoseMachineTool) RiskLevel() RiskLevel { return RiskHigh }
@@ -207,7 +207,7 @@ func (t *DiagnoseMachineTool) Execute(ctx context.Context, args json.RawMessage,
 // GetDiagnosisSessionTool 查询诊断会话详情。
 type GetDiagnosisSessionTool struct{ Client *DiagClient }
 
-func (t *GetDiagnosisSessionTool) Name() string { return "get_diagnosis_session" }
+func (t *GetDiagnosisSessionTool) Name() string { return "manage_get_diagnosis_session" }
 
 // RiskLevel 只读查询 → 低危（issue #10 矩阵）。
 func (t *GetDiagnosisSessionTool) RiskLevel() RiskLevel { return RiskLow }
@@ -234,7 +234,9 @@ func (t *GetDiagnosisSessionTool) Execute(ctx context.Context, args json.RawMess
 // ListRecentDiagnosisSessionsTool 最近诊断会话列表。
 type ListRecentDiagnosisSessionsTool struct{ Client *DiagClient }
 
-func (t *ListRecentDiagnosisSessionsTool) Name() string { return "list_recent_diagnosis_sessions" }
+func (t *ListRecentDiagnosisSessionsTool) Name() string {
+	return "manage_list_recent_diagnosis_sessions"
+}
 
 // RiskLevel 只读列举 → 低危（issue #10 矩阵）。
 func (t *ListRecentDiagnosisSessionsTool) RiskLevel() RiskLevel { return RiskLow }
@@ -264,7 +266,7 @@ func (t *ListRecentDiagnosisSessionsTool) Execute(ctx context.Context, args json
 // ListDiagnosisPresetsTool 诊断检查项目录。
 type ListDiagnosisPresetsTool struct{ Client *DiagClient }
 
-func (t *ListDiagnosisPresetsTool) Name() string { return "list_diagnosis_presets" }
+func (t *ListDiagnosisPresetsTool) Name() string { return "manage_list_diagnosis_presets" }
 
 // RiskLevel 只读目录 → 低危（issue #10 矩阵）。
 func (t *ListDiagnosisPresetsTool) RiskLevel() RiskLevel { return RiskLow }
@@ -283,7 +285,7 @@ func (t *ListDiagnosisPresetsTool) Execute(ctx context.Context, _ json.RawMessag
 // SearchDiagnosisKBTool 诊断知识库检索（diaglite 内置 RAG）。
 type SearchDiagnosisKBTool struct{ Client *DiagClient }
 
-func (t *SearchDiagnosisKBTool) Name() string { return "search_diagnosis_kb" }
+func (t *SearchDiagnosisKBTool) Name() string { return "manage_search_diagnosis_kb" }
 
 // RiskLevel 只读检索 → 低危（issue #10 矩阵）。
 func (t *SearchDiagnosisKBTool) RiskLevel() RiskLevel { return RiskLow }

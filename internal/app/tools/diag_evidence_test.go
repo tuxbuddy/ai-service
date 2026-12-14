@@ -28,8 +28,8 @@ type fakeManagerForEvidence struct {
 	// callOrder 记录上游调用顺序（grant 必须先于 create，#48 两步流）。
 	callOrder []string
 
-	grantBody   string // 签发请求体（与创建目标字段同构性断言）
-	createBody  string // 创建请求体（approval_token / approved 断言）
+	grantBody    string // 签发请求体（与创建目标字段同构性断言）
+	createBody   string // 创建请求体（approval_token / approved 断言）
 	grantStatus  int    // 非 0 时签发端点按该 HTTP 状态回拒绝
 	grantMsg     string // 签发拒绝文案（approval rejected: …）
 	createStatus int    // 非 0 时创建端点按该 HTTP 状态回拒绝
@@ -168,7 +168,7 @@ func TestCollectKernelEvidenceToolViaRegistry(t *testing.T) {
 	var records []invoke.Record
 	reg := evidenceRegistry(t, f, &records)
 
-	out, err := reg.Execute(context.Background(), "collect_kernel_evidence",
+	out, err := reg.Execute(context.Background(), "manage_collect_kernel_evidence",
 		json.RawMessage(`{"ip":"10.0.0.7","window_minutes":15}`),
 		&ToolContext{RawJWT: "user-jwt", ProjectID: "3"})
 	if err != nil {
@@ -190,7 +190,7 @@ func TestCollectKernelEvidenceToolViaRegistry(t *testing.T) {
 		t.Fatalf("guardx/invoke 审计=%d want 1", len(records))
 	}
 	rec := records[0]
-	if rec.Call.Name != "collect_kernel_evidence" || !rec.Allowed {
+	if rec.Call.Name != "manage_collect_kernel_evidence" || !rec.Allowed {
 		t.Fatalf("审计记录错误: %+v", rec)
 	}
 }
@@ -200,7 +200,7 @@ func TestDiagEvidenceToolCatalog(t *testing.T) {
 	f := newFakeManagerForEvidence(t)
 	reg := evidenceRegistry(t, f, nil)
 	want := []string{
-		"collect_kernel_evidence",
+		"manage_collect_kernel_evidence",
 		"manage_list_diagnosis_templates",
 		"manage_start_kernel_diagnostic",
 		"manage_get_kernel_diagnostic",
@@ -243,7 +243,7 @@ func TestStartKernelDiagnosticNeedsConfirm(t *testing.T) {
 	if !nc.NeedsConfirm(nil) {
 		t.Fatal("发起探针必须要求用户确认")
 	}
-	for _, name := range []string{"collect_kernel_evidence", "manage_get_kernel_diagnostic",
+	for _, name := range []string{"manage_collect_kernel_evidence", "manage_get_kernel_diagnostic",
 		"manage_cancel_kernel_diagnostic", "manage_list_diagnosis_templates"} {
 		if t2, ok := reg.Get(name); ok {
 			if nc2, ok := t2.(interface{ NeedsConfirm(json.RawMessage) bool }); ok && nc2.NeedsConfirm(nil) {
@@ -457,7 +457,7 @@ func TestCollectKernelEvidencePartialDegradation(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":500,"message":"down"}`))
 	}
 	reg := evidenceRegistry(t, f, nil)
-	out, err := reg.Execute(context.Background(), "collect_kernel_evidence",
+	out, err := reg.Execute(context.Background(), "manage_collect_kernel_evidence",
 		json.RawMessage(`{"ip":"10.0.0.7"}`), &ToolContext{RawJWT: "user-jwt", ProjectID: "3"})
 	if err != nil {
 		t.Fatalf("部分降级不应整体失败: %v", err)

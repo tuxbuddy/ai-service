@@ -327,6 +327,40 @@ func (s *Service) budgetFor(p *profile.Profile) roundguard.Budget {
 	return b
 }
 
+// resolveToolName 工具名归一（issue #11）：旧词形/裸名 → 注册表现名；
+// 查无此名时返回原名（调用方据此判未注册）。
+func (s *Service) resolveToolName(name string) string {
+	if s.registry == nil {
+		return name
+	}
+	return s.registry.ResolveName(name)
+}
+
+// toolAllowedByProfile Profile 工具集判定的归一包装：存量 profile 里存的
+// 可能是改名前的旧词形（issue #11），两边都归一到现名再比——否则改名后
+// 老 profile 的白名单会静默失配，把工具全挡掉。
+func (s *Service) toolAllowedByProfile(p *profile.Profile, name string) bool {
+	if p == nil {
+		return true
+	}
+	canon := s.resolveToolName(name)
+	norm := func(list []string) bool {
+		for _, v := range list {
+			if s.resolveToolName(v) == canon {
+				return true
+			}
+		}
+		return false
+	}
+	if norm(p.ToolsetDeny) {
+		return false
+	}
+	if len(p.ToolsetAllow) == 0 {
+		return true
+	}
+	return norm(p.ToolsetAllow)
+}
+
 // toolDefsFor 模型可见工具面（Profile toolset 过滤；缺省 = 全量注册表）。
 func (s *Service) toolDefsFor(p *profile.Profile) []llm.ToolDef {
 	defs := s.registry.ToOpenAIFormat()
@@ -335,7 +369,7 @@ func (s *Service) toolDefsFor(p *profile.Profile) []llm.ToolDef {
 	}
 	out := make([]llm.ToolDef, 0, len(defs))
 	for _, d := range defs {
-		if p.ToolAllowed(d.Function.Name) {
+		if s.toolAllowedByProfile(p, d.Function.Name) {
 			out = append(out, d)
 		}
 	}
@@ -358,12 +392,12 @@ func (s *Service) gateFor(p *profile.Profile) (*permgate.Service, string, bool) 
 	if p.Policy.Mode != "" {
 		mode = p.Policy.Mode
 	}
-	allowed, denied := s.gate.AllowedTools, s.gate.DisallowedTools
+	allowed, denied := s.resolveSet(s.gate.AllowedTools), s.resolveSet(s.gate.DisallowedTools)
 	if len(p.Policy.Allow) > 0 {
-		allowed = strSet(p.Policy.Allow)
+		allowed = s.resolveSet(strSet(p.Policy.Allow))
 	}
 	if len(p.Policy.Deny) > 0 {
-		denied = strSet(p.Policy.Deny)
+		denied = s.resolveSet(strSet(p.Policy.Deny))
 	}
 	return &permgate.Service{
 		AllowedTools:    allowed,
@@ -379,6 +413,20 @@ func strSet(in []string) map[string]bool {
 	out := make(map[string]bool, len(in))
 	for _, v := range in {
 		out[v] = true
+	}
+	return out
+}
+
+// resolveSet 名单里每个工具名归一到现名（issue #11：存量 permgate/profile
+// 配置写的是改名前的词形，不归一会静默失配）。归一失败的原样保留（未知名
+// 继续按原词参与判定）。
+func (s *Service) resolveSet(in map[string]bool) map[string]bool {
+	if s.registry == nil || len(in) == 0 {
+		return in
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[s.registry.ResolveName(k)] = v
 	}
 	return out
 }
@@ -402,7 +450,8 @@ func (s *Service) llmClientFor(req *ChatRequest, p *profile.Profile) (rtchat.Mod
 	if c == nil {
 		return nil, fmt.Errorf("no LLM registered")
 	}
-	return c.AsRuntimeModel(req.Temperature, 0, ""), nil
+	// normalizeName：模型回执里的工具名先归一（issue #11）再进引擎。
+	return c.AsRuntimeModel(req.Temperature, 0, "", s.resolveToolName), nil
 }
 
 // Embedder 把文本转成向量；embed.Client 满足该接口。

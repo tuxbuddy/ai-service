@@ -146,9 +146,9 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	reg := tools.NewRegistry()
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
-	// textx/spill 取回面：microcompact 清除的工具结果落档，read_spill 分页取回。
+	// textx/spill 取回面：microcompact 清除的工具结果落档，manage_read_spill 分页取回。
 	if tools.RegisterReadSpill(reg, spillstore.New(cfg.Agent.SpillDir)) {
-		logger.Info("read_spill registered", "dir", cfg.Agent.SpillDir)
+		logger.Info("manage_read_spill registered", "dir", cfg.Agent.SpillDir)
 	}
 
 	// MCP：配置文件默认 ~/.ai_agent/mcp.json，可用 AGENT_MCP_CONFIG_FILE 覆盖。
@@ -178,7 +178,7 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	discovered := skills.Discover(skillDirs)
 	always := skills.AlwaysPrompt(discovered)
 	if skills.RegisterUseSkill(reg, discovered) {
-		logger.Info("use_skill registered", "skills", len(discovered))
+		logger.Info("manage_use_skill registered", "skills", len(discovered))
 	}
 
 	if tools.RegisterDiagTools(reg, &cfg.Diag) {

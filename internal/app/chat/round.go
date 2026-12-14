@@ -69,6 +69,11 @@ const (
 // 规则/原因作为审计后缀保留。策略拒绝是准入闸判「不获准」的确定性结果，
 // 不是执行失败。
 func deniedObservation(ruleID, reason string) string {
+	// 未注册工具的结构化纠正建议原样回喂（issue #11 判据2）：再包一层
+	// 「未施加」观察会把 JSON 淹掉，模型就读不出 candidates 了。
+	if ruleID == ruleUnknownTool {
+		return reason
+	}
 	obs := toolfail.Observation(toolfail.NotAppliedApprovalDenied)
 	detail := strings.Trim(strings.TrimSpace(ruleID+"："+reason), "：")
 	if detail == "" {

@@ -25,6 +25,7 @@ import (
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 )
 
 // outputReserve 输出预留 token（生成长度先占位，防下一轮生成即截断）。
@@ -337,12 +338,15 @@ func (s *Service) microcompactToolResults(history []*session.Message, kept map[i
 		// 清除幂等覆盖）。落档失败/未装配时回退 compact 占位。
 		if name, ok := spillName(history[hIdx]); ok &&
 			s.spill.Put(sessionID, name, msgs[j].Text) == nil {
-			cleared[hIdx] = spill.TruncHint(spill.TruncNote{
+			// textx/spill 的 hint 文案写死了旧词形 read_spill（依赖库侧），
+			// 读出时归一到现名（issue #11）——目录里只见 manage_read_spill，
+			// 提示必须与目录同词形，模型才不用猜。
+			cleared[hIdx] = tools.RewriteLegacyNames(spill.TruncHint(spill.TruncNote{
 				Omit:        len(msgs[j].Text),
 				Total:       len(msgs[j].Text),
 				Retrievable: true,
 				Name:        name,
-			})
+			}))
 			continue
 		}
 		cleared[hIdx] = cm.Text

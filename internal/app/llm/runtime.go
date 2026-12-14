@@ -16,11 +16,17 @@ type RuntimeModel struct {
 	temperature *float64
 	maxTokens   int
 	user        string
+	// normalizeName 工具名归一（可选）：模型回执里的工具调用名先过这道
+	// 钩子再交给引擎——旧词形/裸名在这一层归一到现名，下游（审批闸、
+	// 副作用管线）拿到的恒是注册表里的名字。nil = 不归一。
+	normalizeName func(string) string
 }
 
-// AsRuntimeModel 构造 chat.Model 视图。
-func (c *Client) AsRuntimeModel(temperature *float64, maxTokens int, user string) rtchat.Model {
-	return RuntimeModel{c: c, temperature: temperature, maxTokens: maxTokens, user: user}
+// AsRuntimeModel 构造 chat.Model 视图。normalizeName 可为 nil（不归一）。
+func (c *Client) AsRuntimeModel(temperature *float64, maxTokens int, user string,
+	normalizeName func(string) string) rtchat.Model {
+	return RuntimeModel{c: c, temperature: temperature, maxTokens: maxTokens,
+		user: user, normalizeName: normalizeName}
 }
 
 // runtimeModel 断言实现窄接口。
@@ -132,6 +138,14 @@ func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.
 		}
 	}
 	resp := agg.Response()
+	// 工具名归一（issue #11）：模型可能照着旧词形/裸名猜（目录里前缀线索
+	// 曾经不稳），这里归一到注册表现名——否则名字会以「未注册」撞上副作用
+	// 管线，白跑一个往返。
+	for i := range resp.ToolCalls {
+		if m.normalizeName != nil {
+			resp.ToolCalls[i].Name = m.normalizeName(resp.ToolCalls[i].Name)
+		}
+	}
 	// usage 恒走 OnDelta（last-wins 单源，见上）；未上报时保持 nil。
 	resp.Usage = func() *rtchat.Usage {
 		u := agg.Usage()

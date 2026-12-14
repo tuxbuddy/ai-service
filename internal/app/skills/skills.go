@@ -131,7 +131,7 @@ type UseSkillTool struct {
 	Skills []*Skill
 }
 
-func (t *UseSkillTool) Name() string { return "use_skill" }
+func (t *UseSkillTool) Name() string { return "manage_use_skill" }
 
 // RiskLevel 只回读技能内容（不落任何变更；技能内脚本经其他工具执行）→
 // 低危（issue #10 矩阵，单源 tools.RiskLevel）。

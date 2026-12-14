@@ -100,7 +100,7 @@ func defaultProject(tctx *ToolContext, explicit string) uint64 {
 // CollectKernelEvidenceTool 拉取窗口内内核证据（事件 + 延迟分布）。
 type CollectKernelEvidenceTool struct{ Evidence *evidence.Client }
 
-func (t *CollectKernelEvidenceTool) Name() string { return "collect_kernel_evidence" }
+func (t *CollectKernelEvidenceTool) Name() string { return "manage_collect_kernel_evidence" }
 
 // RiskLevel 只读证据拉取（bpf 遥测查询，无下发）→ 低危（issue #10 矩阵）。
 func (t *CollectKernelEvidenceTool) RiskLevel() RiskLevel { return RiskLow }

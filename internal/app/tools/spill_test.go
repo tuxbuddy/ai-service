@@ -55,13 +55,13 @@ func TestRegisterReadSpillSkipsDisabled(t *testing.T) {
 	if RegisterReadSpill(reg, nil) {
 		t.Fatal("nil store must not register")
 	}
-	if _, ok := reg.lookup("read_spill"); ok {
-		t.Fatal("read_spill must not exist before enabled registration")
+	if _, ok := reg.lookup("manage_read_spill"); ok {
+		t.Fatal("manage_read_spill must not exist before enabled registration")
 	}
 	if !RegisterReadSpill(reg, spillstore.New(t.TempDir())) {
 		t.Fatal("enabled store must register")
 	}
-	if _, ok := reg.lookup("read_spill"); !ok {
-		t.Fatal("read_spill missing after registration")
+	if _, ok := reg.lookup("manage_read_spill"); !ok {
+		t.Fatal("manage_read_spill missing after registration")
 	}
 }

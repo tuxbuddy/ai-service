@@ -339,7 +339,7 @@ func (s *Snapshot) RenderPrompt(maxChars int) string {
 
 	out := b.String()
 	if maxChars > 0 && len(out) > maxChars {
-		out = out[:maxChars] + fmt.Sprintf("\n...（证据块截断，原始 %d 字符；完整记录可通过 collect_kernel_evidence 工具按 kind/severity 过滤拉取）", len(out))
+		out = out[:maxChars] + fmt.Sprintf("\n...（证据块截断，原始 %d 字符；完整记录可通过 manage_collect_kernel_evidence 工具按 kind/severity 过滤拉取）", len(out))
 	}
 	return out
 }

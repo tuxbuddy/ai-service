@@ -18,9 +18,10 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 | 聊天 | `POST /api/v2/ai/chat` SSE 流式（thinking/text/tool_call/tool_result/user_confirm/cancel/metrics/done，data prelude 开场） |
 | LLM | OpenAI 兼容 `/chat/completions`（流式增量 + tool_calls 合并），temperature/max_tokens 可配 |
 | 工具编排 | ReAct 循环（max_tool_hops 上限、观察截断 16k）、工具确认流（user_confirm + POST /confirm，TTL 600s） |
-| 内置工具 | `update_memory` / `list_memories`（机器记忆）、`use_skill`（技能） |
-| diag 工具 | `diagnose_machine` / `get_diagnosis_session` / `list_recent_diagnosis_sessions` / `list_diagnosis_presets` / `search_diagnosis_kb`（需 DIAGAGENT_BASE_URL） |
-| manager 工具 | `manage_list_instance_ips` / `manage_describe_instance` / `manage_list_instance_packages` / `manage_list_instance_system_args` / `manage_list_instance_patches` / `manage_list_metrics_meta`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
+| 内置工具 | `manage_update_memory` / `manage_list_memories`（机器记忆）、`manage_use_skill`（技能）、`manage_read_spill`（溢出取回）、`manage_confirm_probe`（确认演练） |
+| diag 工具 | `manage_diagnose_machine` / `manage_get_diagnosis_session` / `manage_list_recent_diagnosis_sessions` / `manage_list_diagnosis_presets` / `manage_search_diagnosis_kb`（需 DIAGAGENT_BASE_URL） |
+| manager 工具 | `manage_list_instance_ips` / `manage_describe_instance` / `manage_list_instance_packages` / `manage_list_instance_system_args` / `manage_list_instance_patches` / `manage_list_metrics_meta` / `manage_list_projects` / `manage_list_instances`（对齐 manage-service REST，需 MANAGER_BASE_URL；ip→agent_id 经 quick-search 解析） |
+| 命名词形 | 内置工具统一 `manage_` 前缀（MCP 工具为 `{server}_{tool}` 动态名）；改名前的裸名 / `ocm_*` / `ai_*` 在执行面自动归一，`GET /tools` 只列现名 |
 | MCP | Claude Desktop 兼容 `mcp.json`（stdio 传输），工具以 `{server}_{tool}` 注册；`GET /tools` 输出工具目录（kind/read_only/needs_confirm） |
 | 知识库检索 | 语料目录 → 分块 → BM25（中文二元词）；`enable_retrieval` 命中时回传 `retrieval`/`citation` 事件并把检索结果注入本轮输入（不落用户消息） |
 | 附件 | `POST /api/v2/ai/attachments`（multipart，≤10MB）：文本类解析原文、图片/二进制只标记；`attachment_ids` 随对话提交，正文只进本轮 LLM 输入 |
@@ -52,7 +53,7 @@ make run              # 本地运行（默认 sqlite：data/ai-service.db，端�
 | `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
 | `AGENT_CORPUS_DIR` | 本地知识库语料目录（.md/.txt/.yaml） | `corpus`（不存在则关闭检索） |
 | `AGENT_ATTACHMENT_DIR` | 聊天附件落盘目录 | `data/attachments` |
-| `AGENT_SPILL_DIR` | 超预算工具结果溢出存档目录（read_spill 分页取回） | `data/spill` |
+| `AGENT_SPILL_DIR` | 超预算工具结果溢出存档目录（manage_read_spill 分页取回） | `data/spill` |
 | `REDIS_ADDR` + `ENABLE_REDIS=true` | 可选 Redis | 关闭 |
 
 ## 布局

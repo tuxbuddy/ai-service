@@ -36,22 +36,22 @@ import (
 //nolint:gochecknoglobals // 矩阵基准是只读常量表。
 var wantRiskMatrix = map[string]tools.RiskLevel{
 	// memory
-	"update_memory": tools.RiskHigh, // 写入/覆盖长期记忆（变更类）
-	"list_memories": tools.RiskLow,
+	"manage_update_memory": tools.RiskHigh, // 写入/覆盖长期记忆（变更类）
+	"manage_list_memories": tools.RiskLow,
 
 	// spill / skills
-	"read_spill": tools.RiskLow, // 分页取回存档
-	"use_skill":  tools.RiskLow, // 只回读技能内容
+	"manage_read_spill": tools.RiskLow, // 分页取回存档
+	"manage_use_skill":  tools.RiskLow, // 只回读技能内容
 
 	// diag（diagagent 会话面）
-	"diagnose_machine":               tools.RiskHigh, // AI 诊断会话发起
-	"get_diagnosis_session":          tools.RiskLow,
-	"list_recent_diagnosis_sessions": tools.RiskLow,
-	"list_diagnosis_presets":         tools.RiskLow,
-	"search_diagnosis_kb":            tools.RiskLow,
+	"manage_diagnose_machine":               tools.RiskHigh, // AI 诊断会话发起
+	"manage_get_diagnosis_session":          tools.RiskLow,
+	"manage_list_recent_diagnosis_sessions": tools.RiskLow,
+	"manage_list_diagnosis_presets":         tools.RiskLow,
+	"manage_search_diagnosis_kb":            tools.RiskLow,
 
 	// diag evidence / 按需探针（manage-service 控制面）
-	"collect_kernel_evidence":         tools.RiskLow,  // 被动证据拉取（只读）
+	"manage_collect_kernel_evidence":  tools.RiskLow,  // 被动证据拉取（只读）
 	"manage_list_diagnosis_templates": tools.RiskLow,  // 模板目录
 	"manage_start_kernel_diagnostic":  tools.RiskHigh, // 探针下发（另 NeedsConfirm 恒问）
 	"manage_get_kernel_diagnostic":    tools.RiskLow,  // 任务查询
@@ -68,12 +68,12 @@ var wantRiskMatrix = map[string]tools.RiskLevel{
 	"manage_list_instances":            tools.RiskLow,
 
 	// msg_etl（ListMetrics* 只读查询）
-	"ai_metrics_overview": tools.RiskLow,
-	"ai_metrics_query":    tools.RiskLow,
-	"ai_metrics_series":   tools.RiskLow,
+	"manage_metrics_overview": tools.RiskLow,
+	"manage_metrics_query":    tools.RiskLow,
+	"manage_metrics_series":   tools.RiskLow,
 
 	// 演练工具（回显无副作用；NeedsConfirm 恒问压过低危放行）
-	"confirm_probe": tools.RiskLow,
+	"manage_confirm_probe": tools.RiskLow,
 }
 
 // fullRegistry 组装全部静态注册工具（与 cmd/server/bootstrap buildRegistry
