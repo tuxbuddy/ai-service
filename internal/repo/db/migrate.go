@@ -13,5 +13,6 @@ func AutoMigrate() error {
 		&model.AgentMemory{},
 		&model.V2AIAttachment{},
 		&model.IncidentCase{},
+		&model.AgentProfile{},
 	)
 }

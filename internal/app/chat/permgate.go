@@ -11,6 +11,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,11 +104,43 @@ func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *sessi
 			Behavior: permgate.Deny, Reason: "unknown tool: " + tc.Function.Name,
 		}
 	}
+	p := profileFrom(ctx)
+	// Profile 工具集（issue #4，执行面兜底）：模型请求了 Profile 不开放的
+	// 工具 → 拒绝（与模型面过滤同源 ToolAllowed；模型面只是不展示，这里
+	// 才是不可执行的硬边界）。
+	if p != nil && !p.ToolAllowed(tc.Function.Name) {
+		return verdictDeny, "", permgate.Decision{
+			Behavior: permgate.Deny,
+			Reason:   "profile toolset: " + tc.Function.Name + " not allowed by agent profile",
+		}
+	}
+	// Profile 策略名单直判（deny 压过一切；allow 非空必须在册）。名单覆盖
+	// **不**激活整条判定链——否则缺省「放行」会被 permgate 的兜底 ask 意外
+	// 收紧（只收窄不放行的口径见 docs：profile policy 只裁名单与模式）。
+	if p != nil && p.Policy.Configured() {
+		name := tc.Function.Name
+		if slices.Contains(p.Policy.Deny, name) {
+			return verdictDeny, "", permgate.Decision{
+				Behavior: permgate.Deny,
+				Reason:   "profile policy: " + name + " denied by agent profile",
+			}
+		}
+		if len(p.Policy.Allow) > 0 && !slices.Contains(p.Policy.Allow, name) {
+			return verdictDeny, "", permgate.Decision{
+				Behavior: permgate.Deny,
+				Reason:   "profile policy: " + name + " not in agent profile allowlist",
+			}
+		}
+	}
 	args := json.RawMessage(tc.Function.Arguments)
 	cap := toolCapability(t, args)
 
+	// 判定服务与模式（Profile 策略覆盖：空字段沿用配置——只收窄不放行；
+	// 模式覆盖激活判定链，名单覆盖走上面的直判）。
+	gate, mode, gateEnabled := s.gateFor(p)
+
 	// 零值配置：跳过判定链，保持原语义（默认放行，仅工具自报 NeedsConfirm 才问）。
-	if !s.gateEnabled {
+	if !gateEnabled {
 		if cap.AlwaysAsk {
 			return s.askConfirm(tc, sess, tctx, args, permgate.Decision{
 				Behavior: permgate.Ask, Reason: "tool requires confirmation",
@@ -116,7 +149,7 @@ func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *sessi
 		return verdictAllow, "", permgate.Decision{Behavior: permgate.Allow}
 	}
 
-	dec := s.gate.Check(ctx, tc.Function.Name, string(args), permgate.Mode(s.permgateMode), cap)
+	dec := gate.Check(ctx, tc.Function.Name, string(args), permgate.Mode(mode), cap)
 	switch dec.Behavior {
 	case permgate.Allow:
 		return verdictAllow, "", dec

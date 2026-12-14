@@ -27,6 +27,7 @@ import (
 	"github.com/oagentkit/guardx/toolfail"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
+	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/yi-nology/goagent-kernel/contract"
@@ -50,6 +51,8 @@ var errTurnAborted = errors.New("chat: turn aborted by cancel request")
 func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext,
 	sess *session.Session, userInput string, started time.Time, turn *activeTurn,
 ) {
+	// 本轮激活 Profile（issue #4）：系统提示/工具面/预算/模型选择同源。
+	p := profileFrom(ctx)
 	var steerSummaryLast string
 	finish := func(reason, errMsg string, usage llm.Usage) {
 		s.finishTurn(ctx, out, reason, errMsg, steerSummaryLast, "", sess, req, uctx, started, usage)
@@ -128,7 +131,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 
 	emit(out, Event{Type: EventTurnStart, Data: map[string]any{
 		"session_id":     sess.SessionID,
-		"context_budget": s.ContextReport(history, userInput),
+		"context_budget": s.contextReport(s.sysBlocksFor(p), history, userInput),
 	}})
 	// 检索过程与来源（legacy 同位：命中才发，无命中不发空卡）。
 	if req.EnableRetrieval && s.rag != nil && s.rag.Enabled() && len(ragHits) > 0 {
@@ -142,7 +145,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 		}
 	}
 
-	model, err := s.llmClient(req)
+	model, err := s.llmClientFor(req, p)
 	if err != nil {
 		finish("error", err.Error(), llm.Usage{})
 		return
@@ -162,6 +165,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 	})
 	t.turnRaw = userInput
 	t.llmInput = llmInput
+	t.p = p
 	t.steerFn = turn.steerFn
 	// guide 预排空：持有到 Ack（幂等重投——preflight 吞掉的信号在安全点
 	// 重投，不丢输入）。轮中新到的 guide 由安全点 Poll 补排空。
@@ -177,7 +181,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 		s.clearRTTurn(sess.SessionID)
 	}()
 
-	loop, err := s.newRuntimeLoop(t, model, sess, uctx, req)
+	loop, err := s.newRuntimeLoop(t, p, model, sess, uctx, req)
 	if err != nil {
 		finish("error", err.Error(), llm.Usage{})
 		return
@@ -232,7 +236,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 		reason := "stop"
 		// 强制收尾识别：agentloop 在回合额度耗尽后多跑的收尾轮使 Rounds
 		// 超过 MaxRounds（缺省 MaxRounds=0 即不限，永不触发）。
-		if s.budget.MaxRounds > 0 && res.Rounds > s.budget.MaxRounds {
+		if budget := s.budgetFor(p); budget.MaxRounds > 0 && res.Rounds > budget.MaxRounds {
 			reason = "forced_final"
 		}
 		finish(reason, "", t.usage)
@@ -260,11 +264,12 @@ func (t *rtTurn) unackedGuides() []rtGuide {
 	return out
 }
 
-// newRuntimeLoop 装配 agentloop.Loop（每轮一 Loop：闭包携带本轮请求态）。
-func (s *Service) newRuntimeLoop(t *rtTurn, model rtchat.Model, sess *session.Session,
+// newRuntimeLoop 装配 agentloop.Loop（每轮一 Loop：闭包携带本轮请求态与
+// 激活 Profile）。
+func (s *Service) newRuntimeLoop(t *rtTurn, p *profile.Profile, model rtchat.Model, sess *session.Session,
 	uctx *UserContext, req *ChatRequest,
 ) (*agentloop.Loop, error) {
-	pipe, err := s.buildRuntimePipeline(t)
+	pipe, err := s.buildRuntimePipeline(t, p)
 	if err != nil {
 		return nil, err
 	}
@@ -274,8 +279,8 @@ func (s *Service) newRuntimeLoop(t *rtTurn, model rtchat.Model, sess *session.Se
 		Store:           s.rtCP,
 		Emitter:         rtEmitter{t: t},
 		DeltaSink:       t.onDelta,
-		Budget:          s.budget,
-		System:          s.systemPromptText(),
+		Budget:          s.budgetFor(p),
+		System:          s.systemPromptText(s.sysBlocksFor(p)),
 		ForceFinalPrompt: s.forceFinalPrompt(),
 		OnEmitError: func(err error) {
 			logx.Default().Warn("runtime engine emit failed", logx.ErrKey, err)
@@ -287,9 +292,9 @@ func (s *Service) newRuntimeLoop(t *rtTurn, model rtchat.Model, sess *session.Se
 
 // systemPromptText 系统提示拼接（agentloop.Config.System 单串形态；
 // legacy 按块分条发送——两引擎的分块差异见 docs/round-ownership.md）。
-func (s *Service) systemPromptText() string {
-	parts := make([]string, 0, len(s.sysBlocks))
-	for _, b := range s.sysBlocks {
+func (s *Service) systemPromptText(blocks []llm.Message) string {
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
 		if strings.TrimSpace(b.Content) != "" {
 			parts = append(parts, b.Content)
 		}
@@ -298,9 +303,10 @@ func (s *Service) systemPromptText() string {
 }
 
 // buildRuntimePipeline 注册表 → 工具施加管线（每轮构建：注册表快照 +
-// Handler 闭包携带本轮 ToolContext）。
-func (s *Service) buildRuntimePipeline(t *rtTurn) (*pipeline.Pipeline, error) {
-	defs := s.registry.ToOpenAIFormat()
+// Handler 闭包携带本轮 ToolContext；Profile toolset 过滤模型面——执行面
+// 的硬边界在 checkConfirm 兜底）。
+func (s *Service) buildRuntimePipeline(t *rtTurn, p *profile.Profile) (*pipeline.Pipeline, error) {
+	defs := s.toolDefsFor(p)
 	pts := make([]pipeline.Tool, 0, len(defs))
 	for _, d := range defs {
 		name := d.Function.Name
@@ -430,6 +436,16 @@ func (e rtEmitter) Publish(ctx context.Context, _, _ string, _ *uint64, typ, _ s
 			data = DeniedToolResultData(callID, name, content, d.ruleID, d.reason)
 		case "budget_denied":
 			data = DeniedToolResultData(callID, name, content, "budget", "回合额度已用尽")
+		case "refused":
+			// Profile 工具集隐藏的工具不在管线注册表（模型面已过滤）——脚本/
+			// 幻觉仍请求时按「profile 拒绝」收口（与 legacy checkConfirm 的
+			// 拒绝面同词形；未注册即拒是 pipeline 判据，这里补领域语义）。
+			if t.p != nil && !t.p.ToolAllowed(name) {
+				data = DeniedToolResultData(callID, name, content, "",
+					"profile toolset: "+name+" not allowed by agent profile")
+				break
+			}
+			fallthrough
 		default:
 			if meta, ok := t.meta[callID]; ok {
 				data = ToolResultData(callID, name, meta.result, meta.execErr, meta.duration.Milliseconds())

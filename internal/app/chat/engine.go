@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
+	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 )
 
@@ -92,6 +93,8 @@ type rtTurn struct {
 	// 判取消——正文不进历史，只留取消标记）。
 	skipFinal bool
 
+	// p 本轮激活 Profile（issue #4）：拒绝面词形与工具集判定同源。
+	p *profile.Profile
 	// steerFn 协作中止信号（跨副本接管在安全点触发，收敛 steered 终态）。
 	steerFn context.CancelFunc
 	// guides 待投递的 guide（持有至 Ack 幂等重投，不丢输入）。

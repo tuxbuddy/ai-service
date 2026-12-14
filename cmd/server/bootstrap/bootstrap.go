@@ -170,7 +170,7 @@ func Run() error {
 
 		// --- 领域服务 ---
 		auditLog := logstore.NewStore()
-		registry, alwaysPrompt, mcpEnabled := buildRegistry(cfg, logger)
+		registry, alwaysPrompt, mcpEnabled, discoveredSkills := buildRegistry(cfg, logger)
 		// spill 存档定期收敛（textx/spill.Prune：按龄 + 按数双护栏，逐会话
 		// 目录执行）。启动先收敛一次，之后每小时；停机随 app.Context 取消。
 		if spillSt := spillstore.New(cfg.Agent.SpillDir); spillSt.Enabled() {
@@ -219,6 +219,8 @@ func Run() error {
 			chatSvc = nil
 		}
 		if chatSvc != nil {
+			// 技能清单注入（#4）：Profile 技能子集按 Discover 结果收窄。
+			chatSvc.SetSkills(discoveredSkills)
 			if cfg.Redis != nil {
 				// confirm 存储走 Redis（TTL 600s，对齐上游 ai:user_confirm:{id}）。
 				chatSvc.SetConfirmBackend(chat.NewConfirmStore(redis.GetClient(), 0))

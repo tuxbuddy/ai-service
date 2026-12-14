@@ -1,6 +1,6 @@
 {
   "summary": {
-    "total": 34,
+    "total": 39,
     "by_domain": {
       "attachments": 3,
       "buildVersion": 1,
@@ -13,6 +13,7 @@
       "models": 1,
       "ping": 1,
       "preferences": 2,
+      "profiles": 5,
       "rag": 2,
       "sessions": 7,
       "suggested-questions": 1,
@@ -20,11 +21,11 @@
     },
     "by_auth": {
       "public": 4,
-      "user": 30
+      "user": 35
     },
     "by_risk": {
-      "read": 21,
-      "write": 13
+      "read": 23,
+      "write": 16
     }
   },
   "routes": [
@@ -179,6 +180,46 @@
       "auth": "user",
       "risk": "write",
       "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.setPreferences.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/profiles",
+      "domain": "profiles",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.listProfiles.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/profiles",
+      "domain": "profiles",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.createProfile.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/profiles/:name",
+      "domain": "profiles",
+      "auth": "user",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.getProfile.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/profiles/delete",
+      "domain": "profiles",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.deleteProfile.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/profiles/update",
+      "domain": "profiles",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.updateProfile.func1"
     },
     {
       "method": "GET",

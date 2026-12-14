@@ -32,8 +32,11 @@ type Session struct {
 	Pinned          bool       `json:"pinned"`
 	PinnedAt        *time.Time `json:"pinned_at,omitempty"`
 	CancelRequested bool       `json:"cancel_requested"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	// ProfileName 绑定的 Agent Profile（issue #4；空 = 缺省行为——
+	// 工具集/技能/策略/预算全部沿用服务配置）。
+	ProfileName string    `json:"profile_name,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Message 领域视图。
@@ -73,6 +76,7 @@ func toModel(s *Session) *model.V2Session {
 		Pinned:          s.Pinned,
 		PinnedAt:        s.PinnedAt,
 		EnabledMCPTools: string(raw),
+		ProfileName:     s.ProfileName,
 	}
 }
 
@@ -89,6 +93,7 @@ func fromModel(m *model.V2Session) *Session {
 		Pinned:          m.Pinned,
 		PinnedAt:        m.PinnedAt,
 		EnabledMCPTools: tools,
+		ProfileName:     m.ProfileName,
 		CancelRequested: m.CancelRequestedAt != nil,
 		CreatedAt:       m.CreatedAt,
 		UpdatedAt:       m.UpdatedAt,
@@ -303,6 +308,13 @@ func (s *Store) UpdateTitle(ctx context.Context, sessionID, title string) error 
 	return s.db.WithContext(ctx).Model(&model.V2Session{}).
 		Where("session_id = ?", sessionID).
 		Updates(map[string]any{"title": title, "updated_at": time.Now()}).Error
+}
+
+// UpdateProfileName 绑定/改绑会话的 Agent Profile（issue #4；空串 = 解绑回缺省）。
+func (s *Store) UpdateProfileName(ctx context.Context, sessionID, name string) error {
+	return s.db.WithContext(ctx).Model(&model.V2Session{}).
+		Where("session_id = ?", sessionID).
+		Updates(map[string]any{"profile_name": name, "updated_at": time.Now()}).Error
 }
 
 // backfillTitles 给缺标题的会话按"最早一条 user 消息"回填标题。

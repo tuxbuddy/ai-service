@@ -5,6 +5,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
@@ -41,6 +43,8 @@ type AiDeps struct {
 		Enabled() bool
 		Model() string
 	}
+	// Profiles Agent Profile 仓储（#4 配置化定义；nil/db 未装配 = 503）。
+	Profiles          *profile.Store
 	SuggestedQuestions []string
 	Version            string
 	// BuildCommit/BuildDate 来自 ldflags；发布守护用 commit 判断线上是否为期望版本。
@@ -106,6 +110,13 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	g.DELETE("/attachments", deleteAttachment(deps))
 
 	// 能力 / 健康 / 指标域。
+	// Agent Profile 域（#4 配置化定义：增删不改二进制，审计可查看工具集/策略）。
+	g.GET("/profiles", listProfiles(deps))
+	g.GET("/profiles/:name", getProfile(deps))
+	g.POST("/profiles", createProfile(deps))
+	g.POST("/profiles/update", updateProfile(deps))
+	g.POST("/profiles/delete", deleteProfile(deps))
+
 	g.GET("/tools", aiTools(deps))
 	g.GET("/rag/documents", ragDocuments(deps))
 	g.GET("/rag/chunk", ragChunk(deps))
@@ -714,4 +725,98 @@ func defaultStr(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// ---------- Agent Profile 域（issue #4） ----------
+
+// profileStoreErr 错误 → HTTP 信封（词表错误归一，方言错误兜底 500）。
+func profileStoreErr(ctx context.Context, c *app.RequestContext, err error, op string) {
+	switch {
+	case errors.Is(err, profile.ErrNotFound):
+		respError(ctx, c, http.StatusNotFound, "PROFILE_NOT_FOUND", err.Error())
+	case errors.Is(err, profile.ErrInvalidName):
+		respError(ctx, c, http.StatusBadRequest, "INVALID_PROFILE_NAME", err.Error())
+	case errors.Is(err, profile.ErrDuplicate):
+		respError(ctx, c, http.StatusConflict, "PROFILE_EXISTS", err.Error())
+	case errors.Is(err, profile.ErrUnavailable):
+		respError(ctx, c, http.StatusServiceUnavailable, "PROFILE_DISABLED", "profile store is not configured")
+	default:
+		respError(ctx, c, http.StatusInternalServerError, op+"_FAILED", err.Error())
+	}
+}
+
+// listProfiles 全量 Profile（审计面：工具集/策略/预算声明可查看）。
+func listProfiles(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		list, err := d.Profiles.List(ctx)
+		if err != nil {
+			profileStoreErr(ctx, c, err, "LIST")
+			return
+		}
+		respOK(c, map[string]any{"profiles": list})
+	}
+}
+
+// getProfile 单个 Profile（:name 路由）。
+func getProfile(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		name := strings.TrimSpace(c.Param("name"))
+		p, err := d.Profiles.Get(ctx, name)
+		if err != nil {
+			profileStoreErr(ctx, c, err, "GET")
+			return
+		}
+		respOK(c, map[string]any{"profile": p})
+	}
+}
+
+// createProfile 新建 Profile（词形/查重 fail-fast）。
+func createProfile(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var p profile.Profile
+		if err := json.Unmarshal(c.Request.Body(), &p); err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "invalid profile json: "+err.Error())
+			return
+		}
+		if err := d.Profiles.Create(ctx, &p); err != nil {
+			profileStoreErr(ctx, c, err, "CREATE")
+			return
+		}
+		respOK(c, map[string]any{"profile": p})
+	}
+}
+
+// updateProfile 更新 Profile（按 name 定位）。
+func updateProfile(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var p profile.Profile
+		if err := json.Unmarshal(c.Request.Body(), &p); err != nil {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "invalid profile json: "+err.Error())
+			return
+		}
+		if err := d.Profiles.Update(ctx, &p); err != nil {
+			profileStoreErr(ctx, c, err, "UPDATE")
+			return
+		}
+		respOK(c, map[string]any{"profile": p})
+	}
+}
+
+// deleteProfile 删除 Profile（绑定它的会话自动回落缺省行为——activeProfile
+// 对 ErrNotFound 静默回落，不阻断对话）。
+func deleteProfile(d *AiDeps) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || strings.TrimSpace(body.Name) == "" {
+			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "name is required")
+			return
+		}
+		if err := d.Profiles.Delete(ctx, strings.TrimSpace(body.Name)); err != nil {
+			profileStoreErr(ctx, c, err, "DELETE")
+			return
+		}
+		respOK(c, map[string]any{"deleted": true})
+	}
 }

@@ -126,6 +126,9 @@ type ChatRequest struct {
 	// PageName / PageData 页面技能上下文（前端当前页注入）。
 	PageName string          `json:"page_name,omitempty"`
 	PageData json.RawMessage `json:"page_data,omitempty"`
+	// Profile Agent Profile 绑定/改绑（issue #4；空 = 沿用会话现绑定）。
+	// 首问携带即绑定到会话；后续携带即改绑。不存在的 Profile 拒收（fail-fast）。
+	Profile string `json:"profile,omitempty"`
 	// EnableRetrieval 是否检索本地知识库（命中会以 retrieval/citation 事件回传并注入本轮输入）。
 	EnableRetrieval bool `json:"enable_retrieval,omitempty"`
 	// AttachmentIDs 本轮引用的附件 ID（/attachments 上传后返回）；正文只进 LLM 输入。

@@ -24,10 +24,12 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
+	"github.com/tuxbuddy/ai-service/internal/app/skills"
 	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 
 	"github.com/oagentkit/guardx/injectband"
 	"github.com/oagentkit/promptx/sysprompt"
+	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -115,6 +117,16 @@ type Service struct {
 	// rtMu 保护 rtTurns（多会话并发各自一条执行簿记）。
 	rtMu    sync.Mutex
 	rtTurns map[string]*rtTurn
+
+	// profiles Agent Profile 仓储（issue #4；nil/db 未装配 = Profile 能力关闭，
+	// 一切回落缺省行为）。
+	profiles *profile.Store
+	// skills 技能清单（bootstrap Discover 结果；Profile 技能子集的引用面）。
+	skills []*skills.Skill
+	// identityPrompt / alwaysSkillsPrompt 系统提示的可覆盖原料（Profile
+	// 覆盖面按原料重组，缺省面走 buildSysBlocks 同一段代码保证逐字节不变）。
+	identityPrompt    string
+	alwaysSkillsPrompt string
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -127,27 +139,13 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 	if err != nil {
 		return nil, err
 	}
-	// system prompt 分块组装（promptx/sysprompt）：stable 段（配置身份/行为约束）
+	// system prompt 分块组装（promptx/sysprompt，单源 buildSysBlocks——
+	// 缺省面与 Profile 覆盖面共用同一段代码）：stable 段（配置身份/行为约束）
 	// 在前且字节不变 → provider 前缀缓存持续命中；dynamic 段（always 技能）
 	// 隔离在后，热更不击穿前面的缓存。
-	b := &sysprompt.Builder{}
-	if p := strings.TrimSpace(cfg.LLM.SystemPrompt); p != "" {
-		b.Add(sysprompt.IdentitySection(p))
-	}
-	// 语言段放 stable：内容恒定，前缀缓存不被打断；模型默认会用英文推理，
-	// 这里显式要求中文，避免"答案中文、思考英文"的割裂。
-	b.Add(sysprompt.NewSection("language", sysprompt.TargetSystem, sysprompt.Stable,
-		"思考过程与最终回答一律使用简体中文；命令、路径、代码、专有名词保持原文。"))
-	if p := strings.TrimSpace(alwaysSkills); p != "" {
-		b.Add(sysprompt.NewSection("skills", sysprompt.TargetSystem, sysprompt.Dynamic, p))
-	}
-	res := b.Build()
-	var sysBlocks []llm.Message
-	for _, blk := range res.System {
-		if strings.TrimSpace(blk.Content) != "" {
-			sysBlocks = append(sysBlocks, llm.Message{Role: "system", Content: blk.Content})
-		}
-	}
+	identity := strings.TrimSpace(cfg.LLM.SystemPrompt)
+	always := strings.TrimSpace(alwaysSkills)
+	sysBlocks := buildSysBlocks(identity, always)
 	svc := &Service{
 		sessions:     sessions,
 		logs:         logs,
@@ -160,6 +158,9 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 		llms:         llms,
 		cfg:          cfg,
 		sysBlocks:    sysBlocks,
+		profiles:     profile.NewStore(),
+		identityPrompt:    identity,
+		alwaysSkillsPrompt: always,
 		turns:        newTurnRegistry(),
 		// 执行态共享存储缺省内存实现（单实例 = v1 口径）；bootstrap 在 Redis
 		// 初始化后经 SetTurnBackend/SetAnchorBackend/SetSteerStore 升级跨副本。
@@ -192,6 +193,215 @@ func normalizeEngine(engine string) string {
 		return EngineLegacy
 	}
 	return EngineRuntime
+}
+
+// buildSysBlocks 系统提示分块组装（NewService 缺省面与 Profile 覆盖面的
+// 唯一实现——同一段代码保证缺省行为逐字节不变）。
+func buildSysBlocks(identity, always string) []llm.Message {
+	b := &sysprompt.Builder{}
+	if identity != "" {
+		b.Add(sysprompt.IdentitySection(identity))
+	}
+	// 语言段放 stable：内容恒定，前缀缓存不被打断；模型默认会用英文推理，
+	// 这里显式要求中文，避免"答案中文、思考英文"的割裂。
+	b.Add(sysprompt.NewSection("language", sysprompt.TargetSystem, sysprompt.Stable,
+		"思考过程与最终回答一律使用简体中文；命令、路径、代码、专有名词保持原文。"))
+	if always != "" {
+		b.Add(sysprompt.NewSection("skills", sysprompt.TargetSystem, sysprompt.Dynamic, always))
+	}
+	res := b.Build()
+	var blocks []llm.Message
+	for _, blk := range res.System {
+		if strings.TrimSpace(blk.Content) != "" {
+			blocks = append(blocks, llm.Message{Role: "system", Content: blk.Content})
+		}
+	}
+	return blocks
+}
+
+// SetSkills 注入技能清单（bootstrap Discover 结果——Profile 技能子集的
+// 引用面；nil = 子集不生效，回落缺省 always 注入面）。
+func (s *Service) SetSkills(list []*skills.Skill) { s.skills = list }
+
+// SetProfiles 替换 Profile 仓储（测试/装配注入；nil = Profile 能力关闭）。
+func (s *Service) SetProfiles(st *profile.Store) { s.profiles = st }
+
+type profileCtxKey struct{}
+
+// withProfile 把本轮激活的 Profile 挂进 ctx（Stream 轮首解析一次，系统提示/
+// 工具面/预算/许可判定全链路同源消费）。
+func withProfile(ctx context.Context, p *profile.Profile) context.Context {
+	if p == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, profileCtxKey{}, p)
+}
+
+// profileFrom 取本轮激活 Profile（nil = 缺省行为）。
+func profileFrom(ctx context.Context) *profile.Profile {
+	p, _ := ctx.Value(profileCtxKey{}).(*profile.Profile)
+	return p
+}
+
+// activeProfile 解析会话绑定的 Profile。绑定的 Profile 已被删除或读取失败
+// 时回落缺省（不阻断对话——Profile 是增强面，不是准入面）。
+func (s *Service) activeProfile(ctx context.Context, sess *session.Session) *profile.Profile {
+	if s.profiles == nil || !s.profiles.Available() || sess == nil || sess.ProfileName == "" {
+		return nil
+	}
+	p, err := s.profiles.Get(ctx, sess.ProfileName)
+	if err != nil {
+		if !errors.Is(err, profile.ErrNotFound) {
+			logx.Default().Warn("load session profile failed, fallback to default",
+				logx.ErrKey, err, "profile", sess.ProfileName, "session", sess.SessionID)
+		}
+		return nil
+	}
+	return p
+}
+
+// sysBlocksFor 按激活 Profile 重组系统提示（nil profile = 缺省 sysBlocks
+// 逐字节原样返回）。
+func (s *Service) sysBlocksFor(p *profile.Profile) []llm.Message {
+	if p == nil {
+		return s.sysBlocks
+	}
+	identity := s.identityPrompt
+	if sp := strings.TrimSpace(p.SystemPrompt); sp != "" {
+		identity = sp
+	}
+	always := s.alwaysSkillsPrompt
+	if len(p.Skills) > 0 {
+		// 技能清单未装配（bootstrap 未 SetSkills）时不收窄——宁可多注入也不
+		// 静默丢技能；装配了则按声明子集（未安装的名字跳过，可审计）。
+		if s.skills != nil {
+			always = s.skillsPromptFor(p.Skills)
+		}
+	}
+	return buildSysBlocks(identity, always)
+}
+
+// skillsPromptFor 选定技能子集的注入段（格式与 skills.AlwaysPrompt 同词面；
+// 按声明顺序，未安装的名字跳过）。
+func (s *Service) skillsPromptFor(names []string) string {
+	byName := make(map[string]*skills.Skill, len(s.skills))
+	for _, sk := range s.skills {
+		byName[sk.Name] = sk
+	}
+	var b strings.Builder
+	for _, name := range names {
+		sk, ok := byName[name]
+		if !ok {
+			continue
+		}
+		b.WriteString("### Skill: " + sk.Name + "\n")
+		if sk.Description != "" {
+			b.WriteString(sk.Description + "\n")
+		}
+		b.WriteString(sk.Content + "\n\n")
+	}
+	return b.String()
+}
+
+// deadlineFor 会话墙钟（Profile 覆盖优先；0/未声明沿用配置）。
+func (s *Service) deadlineFor(p *profile.Profile) time.Duration {
+	if p != nil && p.SessionDeadlineSec > 0 {
+		return time.Duration(p.SessionDeadlineSec) * time.Second
+	}
+	return s.deadline
+}
+
+// budgetFor 回合预算（Profile 覆盖优先；0/未声明沿用配置）。
+func (s *Service) budgetFor(p *profile.Profile) roundguard.Budget {
+	b := s.budget
+	if p == nil {
+		return b
+	}
+	if p.MaxToolHops > 0 {
+		b.MaxRounds = p.MaxToolHops
+	}
+	if p.MaxToolCalls > 0 {
+		b.MaxToolCalls = p.MaxToolCalls
+	}
+	return b
+}
+
+// toolDefsFor 模型可见工具面（Profile toolset 过滤；缺省 = 全量注册表）。
+func (s *Service) toolDefsFor(p *profile.Profile) []llm.ToolDef {
+	defs := s.registry.ToOpenAIFormat()
+	if p == nil || (len(p.ToolsetAllow) == 0 && len(p.ToolsetDeny) == 0) {
+		return defs
+	}
+	out := make([]llm.ToolDef, 0, len(defs))
+	for _, d := range defs {
+		if p.ToolAllowed(d.Function.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// gateFor 许可判定服务与模式（Profile 策略覆盖：空字段沿用配置——profile
+// 只收窄不放行）。返回 (gate, mode, enabled)。名单覆盖走 checkConfirm 的
+// 直判，只有**模式覆盖**才激活整条判定链（避免缺省放行被 permgate 兜底
+// ask 意外收紧）。
+func (s *Service) gateFor(p *profile.Profile) (*permgate.Service, string, bool) {
+	enabled := s.gateEnabled
+	if p == nil || !p.Policy.Configured() {
+		return s.gate, s.permgateMode, enabled
+	}
+	if p.Policy.Mode != "" {
+		enabled = true
+	}
+	mode := s.permgateMode
+	if p.Policy.Mode != "" {
+		mode = p.Policy.Mode
+	}
+	allowed, denied := s.gate.AllowedTools, s.gate.DisallowedTools
+	if len(p.Policy.Allow) > 0 {
+		allowed = strSet(p.Policy.Allow)
+	}
+	if len(p.Policy.Deny) > 0 {
+		denied = strSet(p.Policy.Deny)
+	}
+	return &permgate.Service{
+		AllowedTools:    allowed,
+		DisallowedTools: denied,
+		SubjectKeys:     s.gate.SubjectKeys,
+		ProjectRules:    s.gate.ProjectRules,
+		OnConfigWarn:    s.gate.OnConfigWarn,
+	}, mode, enabled
+}
+
+// strSet 名单 → 集合。
+func strSet(in []string) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for _, v := range in {
+		out[v] = true
+	}
+	return out
+}
+
+// llmClientFor 按请求 + Profile 选择模型：显式 model 精确 → Profile 模型
+// 提示 → deep_think 偏好 → 默认。返回 goagent-runtime 的 chat.Model 窄接口。
+func (s *Service) llmClientFor(req *ChatRequest, p *profile.Profile) (rtchat.Model, error) {
+	var c *llm.Client
+	switch {
+	case req.Model != "":
+		if c = s.llms.Get(req.Model); c == nil {
+			return nil, fmt.Errorf("model %q not registered", req.Model)
+		}
+	case p != nil && p.Model != "":
+		if c = s.llms.Get(p.Model); c == nil {
+			return nil, fmt.Errorf("profile model %q not registered", p.Model)
+		}
+	default:
+		c = s.llms.Select(req.DeepThink)
+	}
+	if c == nil {
+		return nil, fmt.Errorf("no LLM registered")
+	}
+	return c.AsRuntimeModel(req.Temperature, 0, ""), nil
 }
 
 // Embedder 把文本转成向量；embed.Client 满足该接口。
@@ -371,21 +581,10 @@ func (s *Service) SetSteerStore(b SteerStore) {
 // Models 模型列表（models 端点）。
 func (s *Service) Models() []llm.ModelInfo { return s.llms.List() }
 
-// llmClient 按请求选择模型：显式 model 精确/前缀 → deep_think 偏好 → 默认。
-// 返回 goagent-runtime 的 chat.Model 窄接口（供应商中立接缝，官方指定接入点）。
+// llmClient 按请求选择模型（缺省面 = 无 Profile；Profile 模型提示见
+// llmClientFor）。返回 goagent-runtime 的 chat.Model 窄接口。
 func (s *Service) llmClient(req *ChatRequest) (rtchat.Model, error) {
-	var c *llm.Client
-	if req.Model != "" {
-		if c = s.llms.Get(req.Model); c == nil {
-			return nil, fmt.Errorf("model %q not registered", req.Model)
-		}
-	} else {
-		c = s.llms.Select(req.DeepThink)
-	}
-	if c == nil {
-		return nil, fmt.Errorf("no LLM registered")
-	}
-	return c.AsRuntimeModel(req.Temperature, 0, ""), nil
+	return s.llmClientFor(req, nil)
 }
 
 // RunNonStream 非流式对话：复用同一引擎，聚合文本/工具结果后一次性返回
@@ -461,8 +660,14 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 		return nil, "", err
 	}
 
+	// 激活 Profile（issue #4）：会话绑定 → 本轮 ctx，系统提示/工具面/预算/
+	// 许可判定全链路同源。未绑定 = 缺省行为（逐字节不变）。
+	p := s.activeProfile(ctx, sess)
+	ctx = withProfile(ctx, p)
+	turnDeadline := s.deadlineFor(p)
+
 	// 过期锚点：deny-by-default，直接 timed_out 收敛，不进编排（kernel/deadline）。
-	if s.deadline > 0 && s.anchors.Remaining(sess.SessionID, s.deadline) <= 0 {
+	if turnDeadline > 0 && s.anchors.Remaining(sess.SessionID, turnDeadline) <= 0 {
 		async.GoSafe(func() {
 			defer close(out)
 			out <- Event{Type: EventCancel, Data: map[string]any{
@@ -479,8 +684,8 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	var llmCtx context.Context
 	var llmCancel context.CancelFunc
 	var turnRem time.Duration
-	if s.deadline > 0 {
-		turnRem = s.anchors.Remaining(sess.SessionID, s.deadline)
+	if turnDeadline > 0 {
+		turnRem = s.anchors.Remaining(sess.SessionID, turnDeadline)
 		llmCtx, llmCancel = deadline.WithCause(steerCtx, turnRem)
 	} else {
 		llmCtx, llmCancel = context.WithCancel(steerCtx)
@@ -493,7 +698,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	// 跨副本取消/接管不可用），告警不中断——与锚点读失败同口径。
 	turnID := "turn_" + uuid.NewString()
 	deadlineAt := time.Time{}
-	if s.deadline > 0 {
+	if turnDeadline > 0 {
 		deadlineAt = started.Add(turnRem)
 	}
 	regErr := s.turnStore.Register(ActiveTurnRecord{
@@ -583,6 +788,21 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			break
 		}
 	}
+	// Profile 绑定校验（issue #4）：词形不合法/不存在的 Profile fail-fast——
+	// 拼写错误必须可见，不能静默绑空（绑定后被删的会在 activeProfile 回落）。
+	if req.Profile != "" {
+		if !profile.ValidName(req.Profile) {
+			return nil, "", fmt.Errorf("invalid profile name %q", req.Profile)
+		}
+		if s.profiles != nil && s.profiles.Available() {
+			if _, err := s.profiles.Get(ctx, req.Profile); err != nil {
+				if errors.Is(err, profile.ErrNotFound) {
+					return nil, "", fmt.Errorf("profile %q not found", req.Profile)
+				}
+				return nil, "", err
+			}
+		}
+	}
 	if req.SessionID == "" {
 		if userInput == "" {
 			return nil, "", fmt.Errorf("session_id or message is required")
@@ -593,6 +813,8 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			UserFullName: uctx.FullName,
 			// 标题在建会话时就定下来（首问），侧栏不再拿 9 段压缩摘要当标题。
 			Title: session.TitleFromUserText(userInput),
+			// 首问即绑定 Profile（issue #4）。
+			ProfileName: req.Profile,
 		}
 		if req.EnabledMCPTools != nil {
 			sess.EnabledMCPTools = req.EnabledMCPTools
@@ -615,6 +837,7 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			UserID:       uctx.UserID,
 			UserFullName: uctx.FullName,
 			Title:        session.TitleFromUserText(userInput),
+			ProfileName:  req.Profile,
 		}
 		if err := s.sessions.CreateSession(ctx, sess); err != nil {
 			return nil, "", err
@@ -631,6 +854,13 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 	if req.EnabledMCPTools != nil {
 		_ = s.sessions.UpdateEnabledMCPTools(ctx, sess.SessionID, req.EnabledMCPTools)
 		sess.EnabledMCPTools = req.EnabledMCPTools
+	}
+	// Profile 改绑（issue #4）：请求显式携带即改绑；未携带沿用会话现绑定。
+	if req.Profile != "" && req.Profile != sess.ProfileName {
+		if err := s.sessions.UpdateProfileName(ctx, sess.SessionID, req.Profile); err != nil {
+			return nil, "", fmt.Errorf("bind profile: %w", err)
+		}
+		sess.ProfileName = req.Profile
 	}
 	// 存量会话没有标题：在它被再次使用时就地补上（列表回填是另一条兜底路径）。
 	if sess.Title == "" && userInput != "" {
@@ -707,6 +937,8 @@ func (s *Service) finishTurn(ctx context.Context, out chan<- Event, reason, errM
 
 // runLoopLegacy 自维护 ReAct 主循环（engine=legacy 回退面）。
 func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time, turn *activeTurn) {
+	// 本轮激活 Profile（issue #4）：系统提示/工具面/预算/模型选择同源。
+	p := profileFrom(ctx)
 	var steerSummaryLast string
 	stallShapeLast := ""
 	finish := func(reason, errMsg string, usage llm.Usage) {
@@ -762,8 +994,8 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 		llmInput = queued + "\n" + llmInput
 	}
 
-	// 组装 LLM 消息序列（附件/检索注入已在 llmInput 内）。
-	msgs := s.buildMessages(history, llmInput, uctx)
+	// 组装 LLM 消息序列（附件/检索注入已在 llmInput 内；Profile 系统提示面）。
+	msgs := s.buildMessagesBlocks(s.sysBlocksFor(p), p, history, llmInput, uctx)
 	if userInput != "" {
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "user", Content: userInput,
@@ -775,7 +1007,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 
 	emit(out, Event{Type: EventTurnStart, Data: map[string]any{
 		"session_id":     sess.SessionID,
-		"context_budget": s.ContextReport(history, userInput),
+		"context_budget": s.contextReport(s.sysBlocksFor(p), history, userInput),
 	}})
 
 	// 检索过程与来源：前端据此渲染"检索到 N 条 / 引用来源"，用户能看到答案的依据。
@@ -792,12 +1024,12 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 		}
 	}
 
-	model, err := s.llmClient(req)
+	model, err := s.llmClientFor(req, p)
 	if err != nil {
 		finish("error", err.Error(), llm.Usage{})
 		return
 	}
-	toolDefs := s.registry.ToOpenAIFormat()
+	toolDefs := s.toolDefsFor(p)
 	var finalContent, reasoning strings.Builder
 	var usage llm.Usage
 
@@ -807,7 +1039,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 	var obs []roundguard.Observation
 	var lastRound *roundResult
 	forcedFinal := false
-	budget := s.budget
+	budget := s.budgetFor(p)
 	guardCfg := roundguard.Config{}
 
 	// steered 收尾（kernel/steer）：保产摘要（BuildSummary 纯机械，不调 LLM）
@@ -1364,10 +1596,17 @@ func (s *Service) appendCancel(ctx context.Context, sess *session.Session, text 
 	_ = s.sessions.ClearCancelRequested(ctx, sess.SessionID)
 }
 
-// buildMessages 组装 LLM 消息：系统提示 + 历史文本（含工具结果摘要）+ 本轮输入。
+// buildMessages 缺省面（无 Profile）：组装 LLM 消息——系统提示 + 历史文本
+// （含工具结果摘要）+ 本轮输入。
 func (s *Service) buildMessages(history []*session.Message, userInput string, uctx *UserContext) []llm.Message {
-	msgs := make([]llm.Message, 0, len(history)+2+len(s.sysBlocks))
-	msgs = append(msgs, s.sysBlocks...)
+	return s.buildMessagesBlocks(s.sysBlocks, nil, history, userInput, uctx)
+}
+
+// buildMessagesBlocks 组装核心：blocks = 系统提示分块（Profile 覆盖面），
+// p = 激活 Profile（工具面计量按 toolset 过滤）。
+func (s *Service) buildMessagesBlocks(blocks []llm.Message, p *profile.Profile, history []*session.Message, userInput string, uctx *UserContext) []llm.Message {
+	msgs := make([]llm.Message, 0, len(history)+2+len(blocks))
+	msgs = append(msgs, blocks...)
 
 	// 历史滚动窗口（textx/conversation.Split 单源切分）：只保留最近 N 轮问答
 	// 原样注入，被裁掉的轮次压缩为前缀要点。0 = 不限（兼容旧行为）。
@@ -1378,9 +1617,9 @@ func (s *Service) buildMessages(history []*session.Message, userInput string, uc
 	// textx/budget 分段计量：system/tools 先记，会话段逐条记。
 	var toolEst int
 	if s.registry != nil {
-		toolEst = toolsEstimate(s.registry.ToOpenAIFormat())
+		toolEst = toolsEstimate(s.toolDefsFor(p))
 	}
-	cb := newContextBudget(s.sysBlocks, toolEst)
+	cb := newContextBudget(blocks, toolEst)
 	for _, m := range history {
 		cb.meter.Add(budget.SegmentConversation, estimateTokens(m.Content))
 	}

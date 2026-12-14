@@ -7,6 +7,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"os"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -38,7 +39,12 @@ func forEachEngine(t *testing.T, fn func(t *testing.T, engine string)) {
 // 用：模型调用必须被额度封顶，不允许无限循环）。
 func newCountingFixture(t *testing.T, engine string, chunks []string) (*Service, *atomic.Int64) {
 	t.Helper()
-	tmp := t.TempDir()
+	// 与 newFixtureEngine 同口径：避开 t.TempDir 的子测试 # 后缀（sqlite URI 片段截断）。
+	tmp, err := os.MkdirTemp("", "aisvc-counting-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	g, err := sqlitedrv.Open("file:" + filepath.Join(tmp, "t.db") + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)

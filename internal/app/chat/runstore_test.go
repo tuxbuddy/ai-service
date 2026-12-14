@@ -8,6 +8,7 @@ package chat
 import (
 	"context"
 	"net/http"
+	"os"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -322,7 +323,13 @@ func TestSteerStoreCrossInstance(t *testing.T) {
 // 不会再与副本 B 的写（取消标记）相撞（生产是共享 RDBMS，无此约束）。
 func newSharedRedisFixture(t *testing.T, chunks []string) (podA, podB *Service, upstreamEntered <-chan struct{}) {
 	t.Helper()
-	g, err := sqlitedrv.Open("file:" + filepath.Join(t.TempDir(), "t.db") + "?_pragma=busy_timeout(5000)")
+	// 避开 t.TempDir 的子测试 # 后缀（sqlite URI 片段截断，见 newFixtureEngine）。
+	tmp, err := os.MkdirTemp("", "aisvc-shared-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	g, err := sqlitedrv.Open("file:" + filepath.Join(tmp, "t.db") + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

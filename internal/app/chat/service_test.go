@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,14 @@ func newFixture(t *testing.T, chunks []string) (*Service, *httptest.Server) {
 // newFixtureEngine 指定回合编排引擎的 fixture（双引擎表驱动测试用）。
 func newFixtureEngine(t *testing.T, engine string, chunks []string) (*Service, *httptest.Server) {
 	t.Helper()
-	tmp := t.TempDir()
+	// sqlite URI 会把路径里的 # 当片段截断——子测试重名后缀（#01）进
+	// t.TempDir() 后会静默打开跨 run 复用的常驻路径（旧数据串库）。
+	// 故不用 TempDir，改用独立随机目录。
+	tmp, err := os.MkdirTemp("", "aisvc-fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	g, err := sqlitedrv.Open("file:"+filepath.Join(tmp, "t.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)

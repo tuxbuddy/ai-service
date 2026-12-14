@@ -126,15 +126,18 @@ func (s *Service) rebuildModelHistory(ctx context.Context, sessionID string) ([]
 
 	// 窗口/预算规划（判据单源：planHistoryWindow + microcompactToolResults，
 	// 与 legacy buildMessages 逐字同一套——两引擎的上下文裁剪口径不漂移）。
+	// 系统提示与工具面按激活 Profile 收窄（issue #4：重建面与发送面同源）。
+	p := profileFrom(ctx)
+	blocks := s.sysBlocksFor(p)
 	keepTurns := 0
 	if s.cfg != nil {
 		keepTurns = s.cfg.Agent.ContextWindowTurns
 	}
 	var toolEst int
 	if s.registry != nil {
-		toolEst = toolsEstimate(s.registry.ToOpenAIFormat())
+		toolEst = toolsEstimate(s.toolDefsFor(p))
 	}
-	cb := newContextBudget(s.sysBlocks, toolEst)
+	cb := newContextBudget(blocks, toolEst)
 	for _, m := range hist {
 		cb.meter.Add(budget.SegmentConversation, estimateTokens(m.Content))
 	}
@@ -145,8 +148,8 @@ func (s *Service) rebuildModelHistory(ctx context.Context, sessionID string) ([]
 	kept, evictedDigest := s.planHistoryWindow(hist, keepTurns, cb, convBudget)
 	cleared := s.microcompactToolResults(hist, kept, convBudget, keepTurns)
 
-	msgs := make([]rtchat.Message, 0, len(hist)+len(s.sysBlocks)+2)
-	for _, blk := range s.sysBlocks {
+	msgs := make([]rtchat.Message, 0, len(hist)+len(blocks)+2)
+	for _, blk := range blocks {
 		if strings.TrimSpace(blk.Content) != "" {
 			msgs = append(msgs, rtchat.Message{Role: rtchat.RoleSystem, Content: blk.Content})
 		}

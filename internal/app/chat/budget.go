@@ -130,11 +130,17 @@ func (cb *contextBudget) trimByBudget(history []*session.Message) map[int]bool {
 
 // ContextReport 供 runLoop 在 turn_start 事件暴露的分段快照。
 func (s *Service) ContextReport(history []*session.Message, userInput string) BudgetReport {
+	return s.contextReport(s.sysBlocks, history, userInput)
+}
+
+// contextReport 分段快照核心（blocks 可为 Profile 覆盖面——turn_start 暴露
+// 的预算面与本轮真实发送面同源）。
+func (s *Service) contextReport(blocks []llm.Message, history []*session.Message, userInput string) BudgetReport {
 	var toolEst int
 	if s.registry != nil {
 		toolEst = toolsEstimate(s.registry.ToOpenAIFormat())
 	}
-	cb := newContextBudget(s.sysBlocks, toolEst)
+	cb := newContextBudget(blocks, toolEst)
 	cb.meter.Add(budget.SegmentTools, cb.toolEstimate)
 	for _, m := range history {
 		cb.meter.Add(budget.SegmentConversation, estimateTokens(m.Content))

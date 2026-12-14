@@ -21,6 +21,8 @@ type V2Session struct {
 	PinnedAt *time.Time `gorm:"column:pinned_at"`
 	// CancelRequestedAt 请求取消时间；非空 = 会话流需尽快终止。
 	CancelRequestedAt *time.Time `gorm:"column:cancel_requested_at"`
+	// ProfileName 绑定的 Agent Profile（issue #4；空 = 缺省行为）。
+	ProfileName string `gorm:"column:profile_name;size:64"`
 	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime"`
 	UpdatedAt         time.Time  `gorm:"column:updated_at;autoUpdateTime;index"`
 }
@@ -124,3 +126,35 @@ type AgentMemory struct {
 }
 
 func (AgentMemory) TableName() string { return "agent_memory" }
+
+// AgentProfile Agent Profile 配置化定义（issue #4：专业运维 Agent 的
+// 工具集/技能/策略/预算声明——配置即生效，增删不改二进制、不动主链路）。
+// 列为 JSON 数组字符串（与 EnabledMCPTools 同形态）。
+type AgentProfile struct {
+	ID          uint   `gorm:"column:id;primaryKey;autoIncrement"`
+	Name        string `gorm:"column:name;size:64;uniqueIndex"` // slug：绑定与路由键
+	DisplayName string `gorm:"column:display_name;size:128"`
+	Description string `gorm:"column:description;type:text"`
+	// SystemPrompt 系统提示覆盖（空 = 沿用服务配置身份段）。
+	SystemPrompt string `gorm:"column:system_prompt;type:text"`
+	// Skills 技能名清单（JSON 数组；空 = 沿用缺省 always 注入面）。
+	Skills string `gorm:"column:skills;type:text"`
+	// ToolsetAllow / ToolsetDeny 工具集（JSON 数组；allow 空 = 不限定）。
+	ToolsetAllow string `gorm:"column:toolset_allow;type:text"`
+	ToolsetDeny  string `gorm:"column:toolset_deny;type:text"`
+	// PolicyMode / PolicyAllow / PolicyDeny permgate 覆盖（JSON 数组；
+	// 空字段沿用服务配置——profile 只收窄不放行）。
+	PolicyMode  string `gorm:"column:policy_mode;size:16"`
+	PolicyAllow string `gorm:"column:policy_allow;type:text"`
+	PolicyDeny  string `gorm:"column:policy_deny;type:text"`
+	// Model 模型提示（空 = 沿用请求/缺省选择）。
+	Model string `gorm:"column:model;size:128"`
+	// 预算/时限缺省（0 = 沿用服务配置）。
+	MaxToolHops        int `gorm:"column:max_tool_hops"`
+	MaxToolCalls       int `gorm:"column:max_tool_calls"`
+	SessionDeadlineSec int `gorm:"column:session_deadline_sec"`
+	CreatedAt          time.Time `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt          time.Time `gorm:"column:updated_at;autoUpdateTime"`
+}
+
+func (AgentProfile) TableName() string { return "agent_profiles" }

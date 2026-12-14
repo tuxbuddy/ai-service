@@ -20,6 +20,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/mcp"
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
 	"github.com/tuxbuddy/ai-service/internal/app/pref"
+	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/skills"
@@ -77,6 +78,7 @@ func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chat
 		Embedding:          embedder,
 		Attachments:        attStore,
 		Sessions:           session.NewStore(),
+		Profiles:           profile.NewStore(),
 		Prefs:              pref.NewStore(),
 		Logs:               logstore.NewStore(),
 		Chat:               chatSvc,
@@ -139,8 +141,8 @@ func diagClientOrNil(cfg *conf.DiagConfig) *tools.DiagClient {
 }
 
 // buildRegistry 组装工具注册表：memory 内置 + MCP（mcp.json）+ 技能 + 可选集成（diag/manager）。
-// 返回 registry 与 always 类型技能的系统提示段。
-func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, string, bool) {
+// 返回 registry、always 类型技能的系统提示段与技能清单（Profile 技能子集的引用面，#4）。
+func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, string, bool, []*skills.Skill) {
 	reg := tools.NewRegistry()
 	tools.RegisterMemoryTools(reg, memory.NewStore())
 
@@ -197,7 +199,7 @@ func buildRegistry(cfg *conf.Config, logger logx.Logger) (*tools.Registry, strin
 	if tools.RegisterConfirmProbe(reg) {
 		logger.Info("confirm probe tool registered", "env", tools.ConfirmProbeEnv)
 	}
-	return reg, always, mcpEnabled
+	return reg, always, mcpEnabled, discovered
 }
 
 // toolRecordPayload invoke.Record → agent_logs payload（结构化留痕）。
