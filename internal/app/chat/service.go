@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,6 +105,16 @@ type Service struct {
 	attachments *attachment.Store
 	// spill 超预算工具结果溢出存档（nil/未装配 = 清除只留占位不可取回）。
 	spill *spillstore.Store
+
+	// engine 回合编排引擎（#3）：runtime = goagent-runtime/agentloop 驱动的
+	// 回合循环（收敛形态，缺省）；legacy = 自维护 ReAct 循环（回退面）。
+	engine string
+	// rtCP 进度快照存储（checkpoint.StoreCAS）：历史面从会话存储重建、
+	// 提交面把新增条目投影回会话存储（见 engine_checkpoint.go）。
+	rtCP *rtCheckpoint
+	// rtMu 保护 rtTurns（多会话并发各自一条执行簿记）。
+	rtMu    sync.Mutex
+	rtTurns map[string]*rtTurn
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -161,8 +172,26 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 			MaxToolCalls: cfg.LLM.MaxToolCalls,
 			Policy:       roundguard.PolicyForceFinal,
 		},
+		engine:  normalizeEngine(cfg.Agent.Engine),
+		rtTurns: map[string]*rtTurn{},
+	}
+	// runtime 引擎（#3 缺省）：装配进度快照存储（进程内 CAS——历史面每次
+	// 从会话存储重建，Fields 非真相面，序号只需进程内单调；见 engine_store.go
+	// 文件头的作用域声明）。
+	if svc.engine == EngineRuntime {
+		svc.rtCP = &rtCheckpoint{s: svc, snaps: newRTSnapStore()}
 	}
 	return svc, nil
+}
+
+// normalizeEngine 引擎词形归一：空 = runtime（与 conf.Load 缺省同口径）；
+// 词表外值兜底 runtime 并由测试/启动日志可见——直接构造 Config 的调用方
+// 绕过了 conf.Load 的 fail-fast，这里不得静默变 legacy。
+func normalizeEngine(engine string) string {
+	if engine == EngineLegacy {
+		return EngineLegacy
+	}
+	return EngineRuntime
 }
 
 // Embedder 把文本转成向量；embed.Client 满足该接口。
@@ -625,40 +654,64 @@ func extractText(m ClientMessage) string {
 	return ""
 }
 
-// runLoop ReAct 主循环。
+// runLoop 按配置引擎分发回合编排（#3 收敛）：
+//   - runtime（缺省）：goagent-runtime/agentloop 驱动的回合循环——回合预算、
+//     工具施加、审批挂起、快照续跑归 runtime；ai-service 只留事件映射、
+//     会话持久化投影与领域确认流（见 engine_runtime.go）。
+//   - legacy：自维护 ReAct 循环（runLoopLegacy），一个发布周期内的回退面。
 func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time, turn *activeTurn) {
+	if s.engine == EngineLegacy {
+		s.runLoopLegacy(ctx, out, req, uctx, sess, userInput, started, turn)
+		return
+	}
+	s.runLoopRuntime(ctx, out, req, uctx, sess, userInput, started, turn)
+}
+
+// finishTurn 轮终态收口（两引擎共用单源）：终态事件语义（steered/timed_out/
+// stalled/cancel 的伴随事件）+ 指标 + done + 审计落库。
+// steerSummary/stallShape 由调用方按引擎各自的观测面传入（runtime 引擎无
+// 无进展检测，stallShape 恒空）。
+func (s *Service) finishTurn(ctx context.Context, out chan<- Event, reason, errMsg, steerSummary, stallShape string,
+	sess *session.Session, req *ChatRequest, uctx *UserContext, started time.Time, usage llm.Usage,
+) {
+	if errMsg != "" {
+		// 原文只进审计日志；SSE 给用户可行动的话术，避免把上游 URL/Go 错误抛到界面上。
+		emit(out, Event{Type: EventError, Data: map[string]any{"message": publicErrorMessage(errMsg)}})
+	}
+	switch reason {
+	case "steered":
+		emit(out, Event{Type: EventSteered, Data: map[string]any{
+			"summary": steerSummary, "decision": "takeover"}})
+	case "timed_out":
+		emit(out, Event{Type: EventCancel, Data: map[string]any{
+			"reason": "session_deadline", "summary": steerSummary}})
+	case "stalled":
+		emit(out, Event{Type: EventStalled, Data: map[string]any{
+			"shape": stallShape, "summary": steerSummary}})
+	case "cancel":
+		emit(out, Event{Type: EventCancel, Data: map[string]any{"reason": "requested"}})
+	}
+	emit(out, MetricsEvent(time.Since(started), usage))
+	emit(out, TerminalEvent(reason, sess.SessionID, req.QueryID))
+	if err := s.logs.SaveRequest(ctx, logstore.RequestLog{
+		SessionID: sess.SessionID, UserID: uctx.UserID,
+		RequestType: "chat_stream", Type: "response",
+		RequestTime: time.Now().UnixMilli(),
+		StartedAt:   started.UnixMilli(), EndedAt: time.Now().UnixMilli(),
+		Payload: map[string]any{"finish_reason": reason, "usage": usage, "error": errMsg},
+	}); err != nil {
+		logx.Default().Warn("chat response audit persist failed",
+			logx.ErrKey, err, "session", sess.SessionID)
+	}
+}
+
+// runLoopLegacy 自维护 ReAct 主循环（engine=legacy 回退面）。
+func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *ChatRequest, uctx *UserContext, sess *session.Session, userInput string, started time.Time, turn *activeTurn) {
 	var steerSummaryLast string
 	stallShapeLast := ""
 	finish := func(reason, errMsg string, usage llm.Usage) {
-		if errMsg != "" {
-			// 原文只进审计日志；SSE 给用户可行动的话术，避免把上游 URL/Go 错误抛到界面上。
-			emit(out, Event{Type: EventError, Data: map[string]any{"message": publicErrorMessage(errMsg)}})
-		}
-		switch reason {
-		case "steered":
-			emit(out, Event{Type: EventSteered, Data: map[string]any{
-				"summary": steerSummaryLast, "decision": "takeover"}})
-		case "timed_out":
-			emit(out, Event{Type: EventCancel, Data: map[string]any{
-				"reason": "session_deadline", "summary": steerSummaryLast}})
-		case "stalled":
-			emit(out, Event{Type: EventStalled, Data: map[string]any{
-				"shape": stallShapeLast, "summary": steerSummaryLast}})
-		case "cancel":
-			emit(out, Event{Type: EventCancel, Data: map[string]any{"reason": "requested"}})
-		}
-		emit(out, MetricsEvent(time.Since(started), usage))
-		emit(out, TerminalEvent(reason, sess.SessionID, req.QueryID))
-		if err := s.logs.SaveRequest(ctx, logstore.RequestLog{
-			SessionID: sess.SessionID, UserID: uctx.UserID,
-			RequestType: "chat_stream", Type: "response",
-			RequestTime: time.Now().UnixMilli(),
-			StartedAt:   started.UnixMilli(), EndedAt: time.Now().UnixMilli(),
-			Payload: map[string]any{"finish_reason": reason, "usage": usage, "error": errMsg},
-		}); err != nil {
-			logx.Default().Warn("chat response audit persist failed",
-				logx.ErrKey, err, "session", sess.SessionID)
-		}
+		s.finishTurn(ctx, out, reason, errMsg, steerSummaryLast, stallShapeLast,
+			sess, req, uctx, started, usage)
 	}
 
 	// 已取消检测：会话标记。
@@ -802,7 +855,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 			return
 		}
 		if cancelled() {
-			s.appendCancel(ctx, sess, &finalContent)
+			s.appendCancel(ctx, sess, finalContent.String())
 			finish("cancel", "", usage)
 			return
 		}
@@ -907,7 +960,7 @@ func (s *Service) runLoop(ctx context.Context, out chan<- Event, req *ChatReques
 
 		// 流结束后先检查取消：用户可能在生成中途点了取消。
 		if cancelled() {
-			s.appendCancel(ctx, sess, &finalContent)
+			s.appendCancel(ctx, sess, finalContent.String())
 			finish("cancel", "", usage)
 			return
 		}
@@ -1301,11 +1354,11 @@ func (s *Service) markConfirmResolved(ctx context.Context, pending *PendingConfi
 // ErrConfirmExpired 确认已过期或不存在（HTTP 410）。
 var ErrConfirmExpired = fmt.Errorf("confirm expired or not found")
 
-// appendCancel 落一条取消标记消息。
-func (s *Service) appendCancel(ctx context.Context, sess *session.Session, sb *strings.Builder) {
+// appendCancel 落一条取消标记消息（正文 = 被中断回合的增量文本）。
+func (s *Service) appendCancel(ctx context.Context, sess *session.Session, text string) {
 	_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 		MessageID: "msg_" + uuid.NewString(), Role: "assistant",
-		Content: sb.String(),
+		Content: text,
 		Extra:   mustJSON(map[string]any{"cancelled": true}),
 	}})
 	_ = s.sessions.ClearCancelRequested(ctx, sess.SessionID)

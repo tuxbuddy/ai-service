@@ -100,7 +100,7 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 			return toolRoundStop, roundguard.Observation{}
 		}
 		if cancelled() {
-			s.appendCancel(ctx, sess, finalContent)
+			s.appendCancel(ctx, sess, finalContent.String())
 			finish("cancel", "", usage)
 			return toolRoundStop, roundguard.Observation{}
 		}

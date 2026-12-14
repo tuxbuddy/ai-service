@@ -365,6 +365,7 @@ func newSharedRedisFixture(t *testing.T, chunks []string) (podA, podB *Service, 
 	cfg.LLM.Model = "test-model"
 	cfg.LLM.MaxToolHops = 4
 	cfg.Agent.SessionSummary = false
+	cfg.Agent.Engine = EngineRuntime
 
 	reg := tools.NewRegistry()
 	reg.Register(echoTool{})

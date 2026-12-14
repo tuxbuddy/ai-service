@@ -91,7 +91,12 @@ func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.
 	}
 
 	// chat.DeltaAggregator（runtime 协议级归并器）：text 按到达序拼接、
-	// tool_call 按 Index 归组、usage 累加、Dropped 记账——不再手写聚合。
+	// tool_call 按 Index 归组、Dropped 记账——不再手写聚合。
+	//
+	// text 必须喂进归并器：agentloop 等消费方读 resp.Content（终答文本），
+	// 只走 OnDelta 旁路会让 Content 恒空（legacy 只读旁路缓冲，故从未暴露）。
+	// usage 刻意**不**喂（保持 last-wins 单源）：归并器对 usage 是累加语义，
+	// 与本服务「最后一次上报为准」的指标口径冲突；两条引擎统一走 OnDelta。
 	var agg rtchat.DeltaAggregator
 	fragIdx := 0
 	for ev := range stream {
@@ -100,6 +105,7 @@ func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.
 			if req.OnDelta != nil {
 				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindText, Text: ev.Text})
 			}
+			agg.Add(rtchat.Delta{Kind: rtchat.DeltaKindText, Text: ev.Text})
 		case "reasoning":
 			if req.OnDelta != nil {
 				req.OnDelta(rtchat.Delta{Kind: rtchat.DeltaKindReasoning, Text: ev.Text})
@@ -126,6 +132,7 @@ func (m RuntimeModel) Chat(ctx context.Context, req rtchat.ChatRequest) (rtchat.
 		}
 	}
 	resp := agg.Response()
+	// usage 恒走 OnDelta（last-wins 单源，见上）；未上报时保持 nil。
 	resp.Usage = func() *rtchat.Usage {
 		u := agg.Usage()
 		if u.TotalTokens == 0 {

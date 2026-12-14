@@ -37,10 +37,18 @@ func (echoTool) Execute(_ context.Context, args json.RawMessage, _ *tools.ToolCo
 	return map[string]any{"echoed": in.Text}, nil
 }
 
-// newFixture 构造 sqlite 存储 + 假上游 SSE 服务器。
+// newFixture 构造 sqlite 存储 + 假上游 SSE 服务器（缺省 runtime 引擎——
+// 新缺省即收敛形态；legacy 覆盖走 newFixtureEngine）。
 func newFixture(t *testing.T, chunks []string) (*Service, *httptest.Server) {
 	t.Helper()
-	g, err := sqlitedrv.Open("file:" + filepath.Join(t.TempDir(), "t.db") + "?_pragma=busy_timeout(5000)")
+	return newFixtureEngine(t, EngineRuntime, chunks)
+}
+
+// newFixtureEngine 指定回合编排引擎的 fixture（双引擎表驱动测试用）。
+func newFixtureEngine(t *testing.T, engine string, chunks []string) (*Service, *httptest.Server) {
+	t.Helper()
+	tmp := t.TempDir()
+	g, err := sqlitedrv.Open("file:"+filepath.Join(tmp, "t.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +86,7 @@ func newFixture(t *testing.T, chunks []string) (*Service, *httptest.Server) {
 	cfg.LLM.MaxToolHops = 4
 	cfg.LLM.Temperature = 0.5
 	cfg.Agent.SessionSummary = false
+	cfg.Agent.Engine = engine
 
 	reg := tools.NewRegistry()
 	reg.Register(echoTool{})

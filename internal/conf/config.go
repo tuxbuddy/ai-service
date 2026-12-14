@@ -232,6 +232,19 @@ type AgentBehaviorConfig struct {
 	// 缺省 180，低于 180 的配置在 incident.RetentionDays 按下限夹紧。
 	// CASE_RETENTION_DAYS 覆盖。
 	CaseRetentionDays int
+	// Engine 回合编排引擎：runtime（缺省，goagent-runtime/agentloop 驱动）|
+	// legacy（自维护 runLoop，一个发布周期内的回退面）。
+	// CHAT_ENGINE 覆盖；词表外取值 Load 即 fail-fast——静默回落会让
+	// 「排障时切了引擎」变成查无此据的猜测。
+	Engine string
+}
+
+// chatEngines 回合编排引擎词表（Load 校验单源）。
+var chatEngines = map[string]bool{"runtime": true, "legacy": true}
+
+// ChatEngineValid 判引擎词形是否在词表内（空串 = 缺省 runtime）。
+func ChatEngineValid(engine string) bool {
+	return engine == "" || chatEngines[engine]
 }
 
 type TracingConfig struct {
@@ -394,6 +407,8 @@ func Load() (*Config, error) {
 			SpillDir:             config.GetStringWithDefault("AGENT_SPILL_DIR", "data/spill"),
 			// 案例保留期（#7 判据 3）：诊断结论 ≥180 天；下限夹紧在 incident 包单源。
 			CaseRetentionDays: config.GetIntWithDefault("CASE_RETENTION_DAYS", 180),
+			// 回合编排引擎（#3）：缺省 runtime（agentloop 收敛形态）；legacy 为回退面。
+			Engine: config.GetStringWithDefault("CHAT_ENGINE", "runtime"),
 		},
 		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
 		Tracing: TracingConfig{
@@ -452,6 +467,14 @@ func Load() (*Config, error) {
 
 	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" && cfg.Integration.PermissionProviderURL == "" {
 		return nil, fmt.Errorf("AUTH_JWT_SECRET or PERMISSION_PROVIDER_URL is required in release mode")
+	}
+
+	// 回合编排引擎词表校验（#3）：词表外取值 fail-fast，不静默回落。
+	if !ChatEngineValid(cfg.Agent.Engine) {
+		return nil, fmt.Errorf("CHAT_ENGINE must be runtime or legacy, got %q", cfg.Agent.Engine)
+	}
+	if cfg.Agent.Engine == "" {
+		cfg.Agent.Engine = "runtime"
 	}
 
 	// 向量化端点：默认复用 LLM 的 BaseURL/APIKey（同一网关），只要求显式给模型名。
