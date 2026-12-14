@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/attachment"
 	"github.com/tuxbuddy/ai-service/internal/app/chat"
@@ -150,7 +151,8 @@ func searchSessions(d *AiDeps) app.HandlerFunc {
 			return
 		}
 		limit, _ := strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "30"))
-		list, err := d.Sessions.SearchSessions(ctx, keyword, limit)
+		// 检索与列表同口径按用户隔离（issue #14：不能凭关键词旁读他人会话）。
+		list, err := d.Sessions.SearchSessions(ctx, currentUserID(c), keyword, limit)
 		if err != nil {
 			respError(ctx, c, http.StatusInternalServerError, "SEARCH_FAILED", err.Error())
 			return
@@ -166,9 +168,8 @@ func sessionDetail(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusBadRequest, "MISSING_SESSION_ID", "session_id is required")
 			return
 		}
-		sess, err := d.Sessions.GetSession(ctx, sid)
-		if err != nil {
-			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+		sess, ok := requireSessionOwner(ctx, c, d, "detail", sid)
+		if !ok {
 			return
 		}
 		msgs, err := d.Sessions.ListMessages(ctx, sid)
@@ -197,9 +198,8 @@ func sessionSummary(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusBadRequest, "MISSING_SESSION_ID", "session_id is required")
 			return
 		}
-		sess, err := d.Sessions.GetSession(ctx, sid)
-		if err != nil {
-			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+		sess, ok := requireSessionOwner(ctx, c, d, "summary", sid)
+		if !ok {
 			return
 		}
 		// title 随摘要一起回传：前端流结束后的头部/侧栏直接换标题，不必再拉详情。
@@ -214,6 +214,11 @@ func sessionDelete(d *AiDeps) app.HandlerFunc {
 		}
 		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		// 删除前先过归属校验（issue #14）：不存在 / 非本人一律 404 同形——
+		// 否则「随机 id 200、他人 id 404」会变成存在性探测 oracle。
+		if _, ok := requireSessionOwner(ctx, c, d, "delete", body.SessionID); !ok {
 			return
 		}
 		if err := d.Sessions.DeleteSession(ctx, body.SessionID); err != nil {
@@ -307,6 +312,10 @@ func chatCancel(d *AiDeps) app.HandlerFunc {
 		}
 		if err := json.Unmarshal(c.Request.Body(), &body); err != nil || body.SessionID == "" {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
+			return
+		}
+		// 取消同样按归属校验（issue #14）：不能凭 id 打断他人的在途轮。
+		if _, ok := requireSessionOwner(ctx, c, d, "cancel", body.SessionID); !ok {
 			return
 		}
 		requested, err := d.Chat.Cancel(ctx, body.SessionID)
@@ -591,6 +600,10 @@ func sessionRename(d *AiDeps) app.HandlerFunc {
 		if r := []rune(title); len(r) > 64 {
 			title = string(r[:64])
 		}
+		// 重命名是同族写操作（issue #14 等同族统一）：非本人不能改他人会话标题。
+		if _, ok := requireSessionOwner(ctx, c, d, "rename", body.SessionID); !ok {
+			return
+		}
 		if err := d.Sessions.UpdateTitle(ctx, body.SessionID, title); err != nil {
 			respError(ctx, c, http.StatusInternalServerError, "RENAME_FAILED", err.Error())
 			return
@@ -600,7 +613,8 @@ func sessionRename(d *AiDeps) app.HandlerFunc {
 }
 
 // sessionPin 置顶/取消置顶：跨设备一致（前端本地置顶只作降级）。
-// 归属校验与对话一致——不能凭 session_id 操作他人会话。
+// 归属校验与同族接口统一走 requireSessionOwner（issue #14：非本人 404——
+// 此前的 403 会把「id 存在但不属于我」暴露给探测方，与 detail 的 404 不同形）。
 func sessionPin(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		var body struct {
@@ -611,13 +625,7 @@ func sessionPin(d *AiDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusBadRequest, "BAD_REQUEST", "session_id is required")
 			return
 		}
-		sess, err := d.Sessions.GetSession(ctx, body.SessionID)
-		if err != nil {
-			respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
-			return
-		}
-		if uid := currentUserID(c); sess.UserID != "" && uid != "" && sess.UserID != uid {
-			respError(ctx, c, http.StatusForbidden, "FORBIDDEN", "session belongs to another user")
+		if _, ok := requireSessionOwner(ctx, c, d, "pin", body.SessionID); !ok {
 			return
 		}
 		if err := d.Sessions.SetPinned(ctx, body.SessionID, body.Pinned); err != nil {
@@ -730,6 +738,55 @@ func defaultStr(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// requireSessionOwner 会话归属校验（issue #14）：detail / summary / delete /
+// rename / pin / chat/cancel 同族接口共用的单一入口，避免各 handler 各写一遍
+// 再次遗漏。口径：
+//   - 会话不存在 → 404 SESSION_NOT_FOUND；
+//   - 非本人 → 同样 404 SESSION_NOT_FOUND（响应与不存在逐字同形，不暴露存在性），
+//     并额外落一条审计（auditSessionOwnerDenial）便于发现扫描行为；
+//   - 归属判定与 chat 内建校验（service.go「会话按用户隔离」）一致：会话
+//     user_id 或操作者任一为空 = 存量无绑定数据，放行。
+//
+// 返回 (sess, true) 表示可继续；(nil, false) 时错误响应已写完。
+func requireSessionOwner(ctx context.Context, c *app.RequestContext, d *AiDeps, op, sid string) (*session.Session, bool) {
+	sess, err := d.Sessions.GetSession(ctx, sid)
+	if err != nil {
+		respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", err.Error())
+		return nil, false
+	}
+	if uid := currentUserID(c); sess.UserID != "" && uid != "" && sess.UserID != uid {
+		auditSessionOwnerDenial(ctx, d, c, op, sid, uid)
+		respError(ctx, c, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found")
+		return nil, false
+	}
+	return sess, true
+}
+
+// auditSessionOwnerDenial 跨用户访问尝试审计（issue #14 期望4）：落 agent_logs
+// （request_type=session_owner_denied，metrics/recent 可见），便于发现扫描行为。
+// 审计写入失败只记告警，不影响 404 响应。
+func auditSessionOwnerDenial(ctx context.Context, d *AiDeps, c *app.RequestContext, op, sid, uid string) {
+	if d.Logs == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	if err := d.Logs.SaveRequest(ctx, logstore.RequestLog{
+		SessionID:   sid,
+		UserID:      uid,
+		RequestType: "session_owner_denied",
+		Type:        "request",
+		RequestTime: now,
+		StartedAt:   now,
+		EndedAt:     now,
+		Payload: map[string]any{
+			"op": op, "path": string(c.Path()), "client_ip": clientIP(c),
+		},
+	}); err != nil {
+		logx.Default().Warn("session owner denial audit persist failed",
+			logx.ErrKey, err, "session", sid, "user_id", uid)
+	}
 }
 
 // ---------- Agent Profile 域（issue #4） ----------

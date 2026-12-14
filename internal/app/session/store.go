@@ -218,14 +218,19 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit, offset i
 }
 
 // SearchSessions 关键词检索：title / summary / 消息 content 命中（LIKE，跨方言通用）。
-func (s *Store) SearchSessions(ctx context.Context, keyword string, limit int) ([]*Session, error) {
+// userID 非空时只检索该用户的会话——与列表同口径的用户隔离（issue #14：
+// 检索是列表族接口，不能成为绕过归属校验的旁读通道）；空 = 不限用户。
+func (s *Store) SearchSessions(ctx context.Context, userID, keyword string, limit int) ([]*Session, error) {
 	like := "%" + keyword + "%"
-	var rows []model.V2Session
-	err := s.db.WithContext(ctx).
+	q := s.db.WithContext(ctx).
 		Where("title LIKE ? OR summary LIKE ? OR session_id IN (?)", like, like,
 			s.db.Model(&model.V2SessionMessage{}).
-				Select("session_id").Where("content LIKE ?", like)).
-		Order("pinned DESC, updated_at DESC").Limit(limit).
+				Select("session_id").Where("content LIKE ?", like))
+	if userID != "" {
+		q = q.Where("user_id = ?", userID)
+	}
+	var rows []model.V2Session
+	err := q.Order("pinned DESC, updated_at DESC").Limit(limit).
 		Find(&rows).Error
 	if err != nil {
 		return nil, err

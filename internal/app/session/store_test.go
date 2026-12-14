@@ -107,8 +107,8 @@ func TestSessionLifecycle(t *testing.T) {
 		t.Fatalf("update mismatch: %+v", got)
 	}
 
-	// 关键词检索（命中消息 content）。
-	hits, err := store.SearchSessions(ctx, "hello", 10)
+	// 关键词检索（命中消息 content）；userID 空 = 不限用户（隔离口径见 handler 测试）。
+	hits, err := store.SearchSessions(ctx, "", "hello", 10)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestListSessionsBackfillsTitle(t *testing.T) {
 	}
 
 	// 关键词检索也能命中标题。
-	if hits, err := store.SearchSessions(ctx, "登记了哪些", 10); err != nil || len(hits) == 0 {
+	if hits, err := store.SearchSessions(ctx, "", "登记了哪些", 10); err != nil || len(hits) == 0 {
 		t.Fatalf("search by title: %d err=%v", len(hits), err)
 	}
 }

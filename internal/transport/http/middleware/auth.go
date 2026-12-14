@@ -40,6 +40,12 @@ func IdentityOf(c *app.RequestContext) *Identity {
 	return nil
 }
 
+// SetIdentity 写入已鉴权身份。RequireAuth / pass 与测试注入共用同一入口，
+// 测试侧不必硬编码 identityKey 字符串（避免键名漂移导致归属校验静默失效）。
+func SetIdentity(c *app.RequestContext, ident *Identity) {
+	c.Set(identityKey, ident)
+}
+
 // Authenticator JWT 校验器。
 type Authenticator struct {
 	secret   []byte
@@ -179,7 +185,7 @@ func RequireAuth(a *Authenticator, passSecret string, passOn bool, extraPass fun
 		}
 		if passOn {
 			if ident := passIdentity(c, passSecret); ident != nil {
-				c.Set(identityKey, ident)
+				SetIdentity(c, ident)
 				c.Next(ctx)
 				return
 			}
@@ -190,7 +196,7 @@ func RequireAuth(a *Authenticator, passSecret string, passOn bool, extraPass fun
 			c.Abort()
 			return
 		}
-		c.Set(identityKey, ident)
+		SetIdentity(c, ident)
 		c.Next(ctx)
 	}
 }
