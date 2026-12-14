@@ -26,8 +26,8 @@ require (
 	github.com/oekit/redisx v0.20.2
 	github.com/oekit/tracing v0.7.0
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/yi-nology/goagent-kernel v0.99.4
-	github.com/yi-nology/goagent-runtime v0.21.1
+	github.com/yi-nology/goagent-kernel v0.101.0
+	github.com/yi-nology/goagent-runtime v0.21.2
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
