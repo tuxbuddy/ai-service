@@ -40,6 +40,11 @@ type Session struct {
 }
 
 // Message 领域视图。
+//
+// 工具元数据（issue #13）：role=tool 消息的 name / duration_ms / arg_bytes /
+// result_bytes / error_class 与 tool_call_id 同住在 Extra JSON 里落库（不加
+// 列、不动表结构），读取面在 msgFromModel 里拍平到顶层字段——detail 接口
+// 原样返回，排查「哪个工具最慢、调了几次」不必再翻 JSON。
 type Message struct {
 	ID             int64           `json:"id"`
 	SessionID      string          `json:"session_id"`
@@ -50,8 +55,19 @@ type Message struct {
 	Parts          json.RawMessage `json:"parts,omitempty"`
 	ConfirmRequest json.RawMessage `json:"confirm_request,omitempty"`
 	Extra          json.RawMessage `json:"extra,omitempty"`
-	Timestamp      int64           `json:"timestamp"`
-	Seq            int             `json:"seq"`
+	// Name 工具名（role=tool；其它角色为空）。
+	Name string `json:"name,omitempty"`
+	// DurationMs 工具执行耗时（role=tool；拒绝/未执行记 0——字段恒非 null，
+	// issue #13 判据）。指针形：非 tool 消息整体缺席。
+	DurationMs *int64 `json:"duration_ms,omitempty"`
+	// ArgBytes 入参字节数（工具结果归因用）。
+	ArgBytes int `json:"arg_bytes,omitempty"`
+	// ResultBytes 结果字节数（工具结果归因用）。
+	ResultBytes int `json:"result_bytes,omitempty"`
+	// ErrorClass 失败分类（guardx/toolfail 单源词表；成功为空）。
+	ErrorClass string `json:"error_class,omitempty"`
+	Timestamp  int64  `json:"timestamp"`
+	Seq        int    `json:"seq"`
 }
 
 // Store 会话仓储。
@@ -114,7 +130,7 @@ func msgToModel(m *Message) *model.V2SessionMessage {
 }
 
 func msgFromModel(m *model.V2SessionMessage) *Message {
-	return &Message{
+	msg := &Message{
 		ID:             m.ID,
 		SessionID:      m.Session,
 		MessageID:      m.MessageID,
@@ -127,6 +143,34 @@ func msgFromModel(m *model.V2SessionMessage) *Message {
 		Timestamp:      m.Timestamp,
 		Seq:            m.Seq,
 	}
+	msg.loadToolMeta()
+	return msg
+}
+
+// toolMetaExtra Extra 里工具元数据的读取形态（写入侧见 chat.toolExtra）。
+type toolMetaExtra struct {
+	Name        string `json:"name"`
+	DurationMs  *int64 `json:"duration_ms"`
+	ArgBytes    int    `json:"arg_bytes"`
+	ResultBytes int    `json:"result_bytes"`
+	ErrorClass  string `json:"error_class"`
+}
+
+// loadToolMeta 把 Extra 里的工具元数据拍平到顶层字段（issue #13）。
+// 解析失败按无元数据处理——Extra 是自由 JSON，不能因为脏数据让整条消息读不出来。
+func (m *Message) loadToolMeta() {
+	if len(m.Extra) == 0 {
+		return
+	}
+	var meta toolMetaExtra
+	if err := json.Unmarshal(m.Extra, &meta); err != nil {
+		return
+	}
+	m.Name = meta.Name
+	m.DurationMs = meta.DurationMs
+	m.ArgBytes = meta.ArgBytes
+	m.ResultBytes = meta.ResultBytes
+	m.ErrorClass = meta.ErrorClass
 }
 
 // CreateSession 新建会话；session_id 已存在时报冲突错误。

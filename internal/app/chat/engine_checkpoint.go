@@ -335,9 +335,17 @@ func (s *Service) projectModelHistory(ctx context.Context, sessionID, raw string
 					name = d.name
 				}
 			}
+			// 工具元数据随投影一起落库（issue #13）：执行簿记（rtCallMeta）
+			// 里时长/字节数/失败分类都是现成的，缺簿记（拒绝/重放）时按
+			// 未执行记 duration 0——字段恒非 null。
+			meta := t.meta[m.ToolCallID]
 			out = append(out, &session.Message{
 				MessageID: "msg_" + uuid.NewString(), Role: "tool", Content: m.Content,
-				Extra: mustJSON(map[string]any{"tool_call_id": m.ToolCallID, "name": name}),
+				Extra: mustJSON(ToolMeta{
+					ToolCallID: m.ToolCallID, Name: name,
+					DurationMs: meta.duration.Milliseconds(), ArgBytes: meta.argBytes,
+					ResultBytes: len(m.Content), ErrorClass: errorClassOf(meta.execErr),
+				}),
 			})
 		}
 	}

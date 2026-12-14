@@ -1591,10 +1591,15 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 		// 记录「拒绝」这条工具结果：历史里的工具卡据此收敛，不会永远停在「执行中」；
 		// 回放时模型也能看到这次调用是被拒绝的、副作用未施加（观察文案走
 		// guardx/toolfail 单源，与主循环的许可拒绝同措辞）。
+		denyContent := toolfail.Observation(toolfail.NotAppliedApprovalDenied)
 		if _, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "tool",
-			Content: toolfail.Observation(toolfail.NotAppliedApprovalDenied),
-			Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": false}),
+			Content: denyContent,
+			// issue #13：确认拒绝也落 name/耗时/字节数（duration 0 = 未执行）。
+			Extra: mustJSON(ToolMeta{
+				ConfirmID: confirmID, Name: pending.ToolName, Approved: boolPtr(false),
+				ArgBytes: len(pending.Arguments), ResultBytes: len(denyContent),
+			}),
 		}}); err != nil {
 			// 拒绝结果落库失败=历史里的工具卡停在「执行中」——必须可见。
 			logx.Default().Warn("confirm denial persist failed",
@@ -1605,13 +1610,19 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 	// 批准执行与主循环同一执行面：鉴权透传（RawJWT 出站必需）+ 挂起时的
 	// 项目上下文 + 失败分类/截断/时长（此前缺 RawJWT——经确认批准的工具
 	// 会以空 JWT 出站被 401）。
-	result, _, _, modelHint, _ := s.executeTool(ctx, pending.ToolName, pending.Arguments,
+	result, execErr, _, modelHint, duration := s.executeTool(ctx, pending.ToolName, pending.Arguments,
 		&tools.ToolContext{SessionID: pending.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
 			MachineIP: uctx.MachineIP, ProjectID: pending.ProjectID})
+	// issue #13：批准执行的工具消息同样落 name/duration_ms/字节数/失败分类。
+	approveContent := result + modelHint
 	_, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
 		MessageID: "msg_" + uuid.NewString(), Role: "tool",
-		Content: result + modelHint,
-		Extra:   mustJSON(map[string]any{"confirm_id": confirmID, "name": pending.ToolName, "approved": true}),
+		Content: approveContent,
+		Extra: mustJSON(ToolMeta{
+			ConfirmID: confirmID, Name: pending.ToolName, Approved: boolPtr(true),
+			DurationMs: duration.Milliseconds(), ArgBytes: len(pending.Arguments),
+			ResultBytes: len(approveContent), ErrorClass: errorClassOf(execErr),
+		}),
 	}})
 	if err != nil {
 		return nil, err

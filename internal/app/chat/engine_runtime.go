@@ -341,7 +341,8 @@ func (s *Service) runtimeToolHandler(t *rtTurn, name string, hctx context.Contex
 	start := time.Now()
 	result, execErr, failPolicy, modelHint, _ := s.executeTool(hctx, name, json.RawMessage(args), t.tctx)
 	t.meta[t.pendingCall] = rtCallMeta{
-		result: result, execErr: execErr, failPolicy: failPolicy, duration: time.Since(start),
+		result: result, execErr: execErr, failPolicy: failPolicy,
+		duration: time.Since(start), argBytes: len(args),
 	}
 	// 失败也以文本回灌（legacy 同口径：result + toolfail 分类随附，轮不
 	// 中断）——Handler 错误上抛会被副作用闸判「结果未知」，那是崩溃续跑

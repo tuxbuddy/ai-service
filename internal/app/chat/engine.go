@@ -46,6 +46,8 @@ type rtCallMeta struct {
 	execErr    error           // 执行错误（SSE error_message）
 	failPolicy *map[string]any // guardx/toolfail 失败分类（SSE failure 字段）
 	duration   time.Duration
+	// argBytes 入参字节数（issue #13：投影落库时随 tool 消息一起写）。
+	argBytes int
 }
 
 // rtDenyMeta 许可拒绝的规则留痕（SSE DeniedToolResultData 用）。

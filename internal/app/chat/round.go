@@ -143,10 +143,14 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 			denyMsg := deniedObservation(dec.RuleID, dec.Reason)
 			emit(out, Event{Type: EventToolResult, Data: DeniedToolResultData(
 				tc.ID, tc.Function.Name, denyMsg, dec.RuleID, dec.Reason)})
+			// 工具元数据落库（issue #13）：拒绝未执行 → duration 0，字段仍非 null。
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 				MessageID: "msg_" + uuid.NewString(), Role: "tool",
 				Content: denyMsg,
-				Extra:   mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name, "denied": true}),
+				Extra: mustJSON(ToolMeta{
+					ToolCallID: tc.ID, Name: tc.Function.Name, Denied: true,
+					ArgBytes: len(tc.Function.Arguments), ResultBytes: len(denyMsg),
+				}),
 			}}); err != nil {
 				finish("error", "persist tool denial: "+err.Error(), usage)
 				return toolRoundStop, roundguard.Observation{}
@@ -167,11 +171,17 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 		}
 		emit(out, Event{Type: EventToolResult, Data: toolResultData})
 		// 工具结果落库（result+modelHint：回放时模型同样看到失败分类）
-		// + 进入下一轮消息序列。
+		// + 进入下一轮消息序列。name/duration_ms/字节数/失败分类一并落
+		//（issue #13：会话详情要能直接做工具耗时归因）。
+		content := result + modelHint
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
 			MessageID: "msg_" + uuid.NewString(), Role: "tool",
-			Content: result + modelHint,
-			Extra:   mustJSON(map[string]any{"tool_call_id": tc.ID, "name": tc.Function.Name}),
+			Content: content,
+			Extra: mustJSON(ToolMeta{
+				ToolCallID: tc.ID, Name: tc.Function.Name,
+				DurationMs: duration.Milliseconds(), ArgBytes: len(tc.Function.Arguments),
+				ResultBytes: len(content), ErrorClass: errorClassOf(execErr),
+			}),
 		}}); err != nil {
 			finish("error", "persist tool result: "+err.Error(), usage)
 			return toolRoundStop, roundguard.Observation{}

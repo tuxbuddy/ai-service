@@ -181,7 +181,12 @@ func sessionDetail(d *AiDeps) app.HandlerFunc {
 		chat.BackfillUserConfirmParts(msgs)
 		// 待确认项已过期（TTL 10 分钟）时同样要落到片段上，否则卡片看起来还能点。
 		chat.MarkExpiredConfirmParts(msgs, d.Chat.PendingExists)
-		respOK(c, map[string]any{"session": sess, "messages": msgs})
+		// 工具汇总（issue #13 判据2）：一次提问花了几次工具调用、多少字节、
+		// 最慢的是哪个——不用再按消息条数和字节反推。
+		respOK(c, map[string]any{
+			"session": sess, "messages": msgs,
+			"tool_summary": chat.ToolSummaryMsgs(msgs),
+		})
 	}
 }
 

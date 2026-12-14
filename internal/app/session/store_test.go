@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -237,5 +238,62 @@ func TestListSessionsBackfillsTitle(t *testing.T) {
 	// 关键词检索也能命中标题。
 	if hits, err := store.SearchSessions(ctx, "登记了哪些", 10); err != nil || len(hits) == 0 {
 		t.Fatalf("search by title: %d err=%v", len(hits), err)
+	}
+}
+
+// TestToolMessageMetaRoundTrip 会话往返：role=tool 消息的工具元数据
+// （name/duration_ms/arg_bytes/result_bytes/error_class）落库后必须原样读回
+// 且非 null——issue #13 的判据（detail 接口据此直接做工具耗时归因）。
+func TestToolMessageMetaRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	if err := store.CreateSession(ctx, &Session{SessionID: "sess-tool", UserID: "bob"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// 与 chat.toolExtra 同形态的落库载荷（session 包不反向依赖 chat）。
+	extra := json.RawMessage(`{"tool_call_id":"call_9","name":"manage_list_instances",` +
+		`"duration_ms":412,"arg_bytes":37,"result_bytes":35577,"error_class":""}`)
+	if _, err := store.AppendMessages(ctx, "sess-tool", []*Message{{
+		MessageID: "msg_tool_1", Role: "tool", Content: `{"total":23}`,
+		Extra: extra,
+	}}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	msgs, err := store.ListMessages(ctx, "sess-tool")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("list: %v (%d)", err, len(msgs))
+	}
+	m := msgs[0]
+	if m.Name != "manage_list_instances" {
+		t.Errorf("name = %q, want manage_list_instances", m.Name)
+	}
+	if m.DurationMs == nil {
+		t.Fatal("duration_ms 为 null（必须非 null）")
+	}
+	if *m.DurationMs != 412 {
+		t.Errorf("duration_ms = %d, want 412", *m.DurationMs)
+	}
+	if m.ArgBytes != 37 || m.ResultBytes != 35577 {
+		t.Errorf("arg/result bytes = %d/%d, want 37/35577", m.ArgBytes, m.ResultBytes)
+	}
+	if m.ErrorClass != "" {
+		t.Errorf("error_class = %q, want empty", m.ErrorClass)
+	}
+
+	// 旧消息（Extra 无元数据）不得让整条消息读不出来。
+	if _, err := store.AppendMessages(ctx, "sess-tool", []*Message{{
+		MessageID: "msg_old_1", Role: "tool", Content: "old",
+		Extra: json.RawMessage(`{"tool_call_id":"call_old","name":"legacy"}`),
+	}}); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+	msgs, err = store.ListMessages(ctx, "sess-tool")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("list2: %v (%d)", err, len(msgs))
+	}
+	if msgs[1].Name != "legacy" || msgs[1].DurationMs != nil {
+		t.Errorf("旧消息元数据读回异常: %+v", msgs[1])
 	}
 }
