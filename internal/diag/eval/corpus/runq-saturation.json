@@ -1,0 +1,58 @@
+{
+  "id": "runq-saturation",
+  "title": "CPU 饱和导致运行队列排队",
+  "scenario": "批处理任务与在线服务同机部署，CPU 打满，运行队列等待延迟飙升，唤醒延迟同步升高。",
+  "environment": "物理机 / OpenCloudOS 9，8c16g，在线服务与批处理混部",
+  "injection": "故障注入：起满核批处理任务 10 分钟，观测窗口内 runqlat p99 代表值 95ms",
+  "phenomenon": "loadavg 持续 12+，在线接口响应变慢，top 显示多个进程 100% CPU",
+  "presets": ["cpu_quick", "system_quick", "journal_errors"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "runq-node-f-1",
+      "agent_id": 17,
+      "resource_id": "res_node_f",
+      "source": "system-monitor",
+      "kind": "sched.runqlat",
+      "severity": "warning",
+      "observed_at": "2026-12-13T15:40:01Z",
+      "value": 95000000,
+      "unit": "nanoseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "cpu": "0-7" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "wakeup-node-f-1",
+      "agent_id": 17,
+      "resource_id": "res_node_f",
+      "source": "system-monitor",
+      "kind": "sched.wakeup_latency",
+      "severity": "warning",
+      "observed_at": "2026-12-13T15:40:03Z",
+      "value": 12000000,
+      "unit": "nanoseconds",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "migr-node-f-1",
+      "agent_id": 17,
+      "resource_id": "res_node_f",
+      "source": "system-monitor",
+      "kind": "sched.migrations",
+      "severity": "info",
+      "observed_at": "2026-12-13T15:40:05Z",
+      "value": 8200,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "CPU 饱和，运行队列排队导致调度延迟飙升",
+  "expected_aliases": ["cpu 饱和", "运行队列", "runqlat", "调度延迟", "cpu 不足", "cpu 打满"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["cpu", "sched"]
+}

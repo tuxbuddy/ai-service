@@ -1,0 +1,123 @@
+// diageval：标准故障集与根因命中率评测 CLI（ai-service #9）。
+//
+//	fake 模式（默认，CI）：脚本化结论回放管线，确定性结果；
+//	llm 模式（手动）：真实模型对同一故障集打基线。
+//
+// 用法示例：
+//
+//	go run ./cmd/diageval -mode=fake -out eval-report.json -md eval-report.md
+//	go run ./cmd/diageval -mode=llm -llm-base-url https://... -llm-model m \
+//	  -llm-api-key $DIAGEVAL_LLM_API_KEY
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/eval"
+)
+
+func main() {
+	mode := flag.String("mode", eval.ModeFake, "评测模式：fake（脚本化结论，CI 确定性）| llm（真实模型，手动）")
+	corpusDir := flag.String("corpus", "", "外部故障集目录（缺省用内嵌 corpus/）")
+	out := flag.String("out", "", "JSON 评测产物输出路径（缺省只打 stdout 摘要）")
+	md := flag.String("md", "", "Markdown 评测产物输出路径")
+	llmBaseURL := flag.String("llm-base-url", "", "llm 模式：OpenAI 兼容 base_url")
+	llmModel := flag.String("llm-model", "", "llm 模式：模型名")
+	llmTimeout := flag.Duration("llm-timeout", 120*time.Second, "llm 模式：单次调用超时")
+	flag.Parse()
+
+	var cases []eval.FaultCase
+	var err error
+	if dir := *corpusDir; dir != "" {
+		cases, err = eval.LoadCorpusDir(dir)
+	} else {
+		cases, err = eval.LoadCorpus()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "加载故障集失败: %v\n", err)
+		os.Exit(2)
+	}
+
+	cfg := eval.Config{Mode: *mode}
+	if *mode == eval.ModeLLM {
+		key := os.Getenv("DIAGEVAL_LLM_API_KEY")
+		if key == "" {
+			key = os.Getenv("OPENAI_API_KEY")
+		}
+		cfg.LLM = &eval.LLMOptions{
+			BaseURL:    *llmBaseURL,
+			APIKey:     key,
+			Model:      *llmModel,
+			TimeoutSec: int(llmTimeout.Seconds()),
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	report, err := eval.Run(ctx, cases, cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "评测失败: %v\n", err)
+		os.Exit(2)
+	}
+
+	// 产物留档（issue #9 判据：报告留档、结果可对比）。
+	if *out != "" {
+		raw, jerr := report.JSON()
+		if jerr != nil {
+			fmt.Fprintf(os.Stderr, "JSON 产物序列化失败: %v\n", jerr)
+			os.Exit(2)
+		}
+		if werr := os.WriteFile(*out, append(raw, '\n'), 0o644); werr != nil {
+			fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *out, werr)
+			os.Exit(2)
+		}
+	}
+	if *md != "" {
+		if werr := os.WriteFile(*md, []byte(report.Markdown()), 0o644); werr != nil {
+			fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *md, werr)
+			os.Exit(2)
+		}
+	}
+
+	// stdout 摘要（人读；完整产物走 -out/-md）。
+	fmt.Printf("故障集 %d 条 | 模式 %s | 通过 %d (%.0f%%) | 根因命中率 %.0f%% | 证据召回 %.2f | 可追溯率 %.0f%%\n",
+		report.CorpusSize, report.Mode, report.Passed, report.PassRate*100,
+		report.RootCauseHitRate*100, report.MeanEvidenceRecall, report.TraceabilityRate*100)
+	for _, c := range report.Cases {
+		if !c.Pass {
+			status := "FAIL"
+			if c.Err != "" {
+				status = "ERROR"
+			}
+			fmt.Printf("  [%s] %s: %s\n", status, c.ID, failReason(c))
+		}
+	}
+
+	// fake 模式 = CI 门禁：任何用例不通过则退出码 1（llm 模式仅报告，
+	// 基线数字随评审定，不在 CLI 里做门禁）。
+	if *mode == eval.ModeFake && report.Passed != report.CorpusSize {
+		os.Exit(1)
+	}
+	// 无产物输出路径时也给出 Markdown 去向提示（避免“跑了但没留档”）。
+	if *out == "" && *md == "" {
+		fmt.Println("提示: 用 -out report.json -md report.md 留档评测产物")
+	}
+}
+
+func failReason(c eval.CaseResult) string {
+	if c.Err != "" {
+		return c.Err
+	}
+	if len(c.FailReasons) > 0 {
+		return fmt.Sprint(c.FailReasons)
+	}
+	return errors.New("未通过").Error()
+}

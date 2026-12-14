@@ -1,0 +1,58 @@
+{
+  "id": "write-latency-backend-storage",
+  "title": "后端网络存储响应慢拖垮写路径",
+  "scenario": "挂载的网络存储后端抖动，本地块设备空转，vfs 写与打开路径延迟整体抬升。",
+  "environment": "虚机 / OpenCloudOS 9，数据目录挂载网络存储，应用直写该目录",
+  "injection": "现场案例回放：后端存储链路抖动 10 分钟，观测窗口内 vfs.write 代表值 4.5s",
+  "phenomenon": "写文件操作大面积超时，df/ls 偶发卡顿，本地盘指标却正常",
+  "presets": ["io_quick", "system_quick", "dmesg_tail"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "write-node-h-1",
+      "agent_id": 21,
+      "resource_id": "res_node_h",
+      "source": "system-monitor",
+      "kind": "vfs.write",
+      "severity": "critical",
+      "observed_at": "2026-12-13T13:20:07Z",
+      "value": 4500000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "mount": "/data" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "open-node-h-1",
+      "agent_id": 21,
+      "resource_id": "res_node_h",
+      "source": "system-monitor",
+      "kind": "vfs.open",
+      "severity": "warning",
+      "observed_at": "2026-12-13T13:20:09Z",
+      "value": 1800000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "blockio-node-h-1",
+      "agent_id": 21,
+      "resource_id": "res_node_h",
+      "source": "system-monitor",
+      "kind": "blockio.latency",
+      "severity": "info",
+      "observed_at": "2026-12-13T13:20:11Z",
+      "unit": "microseconds",
+      "quality": "unsupported",
+      "reason": "节点缺 BTF，无法观测块 IO 延迟（写路径结论改由 vfs 证据支撑）",
+      "window": "15m"
+    }
+  ],
+  "expected_root_cause": "后端网络存储响应慢导致写路径延迟高",
+  "expected_aliases": ["存储慢", "网络存储", "nfs", "写延迟", "后端存储", "存储抖动"],
+  "expected_evidence_ids": ["ev_001", "ev_002"],
+  "tags": ["io", "storage"]
+}

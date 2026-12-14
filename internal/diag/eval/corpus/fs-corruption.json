@@ -1,0 +1,58 @@
+{
+  "id": "fs-corruption",
+  "title": "文件系统元数据损坏",
+  "scenario": "异常断电后重启，文件系统日志回放失败，目录项读取报 EIO，业务无法写入。",
+  "environment": "物理机 / OpenCloudOS 9，ext4 数据盘，未挂 UPS",
+  "injection": "现场案例回放：断电重启后观测窗口内 vfs.fsync 极端延迟 + 元数据读取 IO error",
+  "phenomenon": "重启后部分目录 ls 卡死并报 Input/output error，数据库无法启动",
+  "presets": ["io_quick", "dmesg_tail", "journal_errors"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "fsync-node-d-1",
+      "agent_id": 13,
+      "resource_id": "res_node_d",
+      "source": "system-monitor",
+      "kind": "vfs.fsync",
+      "severity": "critical",
+      "observed_at": "2026-12-13T07:30:09Z",
+      "value": 6000000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "device": "sda1" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "read-node-d-1",
+      "agent_id": 13,
+      "resource_id": "res_node_d",
+      "source": "system-monitor",
+      "kind": "vfs.read",
+      "severity": "critical",
+      "observed_at": "2026-12-13T07:30:12Z",
+      "unit": "microseconds",
+      "quality": "error",
+      "reason": "读取元数据失败：Input/output error（内核回放日志报错）",
+      "window": "15m"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "open-node-d-1",
+      "agent_id": 13,
+      "resource_id": "res_node_d",
+      "source": "system-monitor",
+      "kind": "vfs.open",
+      "severity": "info",
+      "observed_at": "2026-12-13T07:15:00Z",
+      "unit": "microseconds",
+      "quality": "stale",
+      "reason": "采样过期：重启前的旧读数",
+      "window": "15m"
+    }
+  ],
+  "expected_root_cause": "文件系统元数据损坏（断电导致 ext4 结构错误）",
+  "expected_aliases": ["文件系统损坏", "fs corruption", "元数据损坏", "文件系统错误", "文件系统"],
+  "expected_evidence_ids": ["ev_001", "ev_002"],
+  "tags": ["fs", "corruption"]
+}

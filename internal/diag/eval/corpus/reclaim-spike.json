@@ -1,0 +1,58 @@
+{
+  "id": "reclaim-spike",
+  "title": "内存压力触发直接回收风暴",
+  "scenario": "容器内存逼近 limit，内核 direct reclaim 频繁触发，进程卡在回收路径上，延迟毛刺密集。",
+  "environment": "K8s 节点 / OpenCloudOS 9，多容器混部，cgroup v2",
+  "injection": "故障注入：将业务容器 limit 调至工作集以下并施压，观测窗口内 direct_reclaim 代表值 1.8s",
+  "phenomenon": "业务 P99 延迟毛刺密集，容器偶发卡顿，free 显示可用内存极低",
+  "presets": ["mem_quick", "cpu_quick", "system_quick"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "reclaim-node-e-1",
+      "agent_id": 15,
+      "resource_id": "res_node_e",
+      "source": "system-monitor",
+      "kind": "memory.direct_reclaim",
+      "severity": "warning",
+      "observed_at": "2026-12-13T14:05:02Z",
+      "value": 1800000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "cgroup": "biz-7f9c" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "majorfault-node-e-1",
+      "agent_id": 15,
+      "resource_id": "res_node_e",
+      "source": "system-monitor",
+      "kind": "memory.major_fault",
+      "severity": "warning",
+      "observed_at": "2026-12-13T14:05:04Z",
+      "value": 42000,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "oom-node-e-1",
+      "agent_id": 15,
+      "resource_id": "res_node_e",
+      "source": "system-monitor",
+      "kind": "memory.oom",
+      "severity": "info",
+      "observed_at": "2026-12-13T14:05:06Z",
+      "value": 0,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "内存压力导致直接回收风暴（reclaim spike），未触发 OOM 但回收路径拖慢业务",
+  "expected_aliases": ["reclaim", "直接回收", "内存回收", "内存压力", "direct reclaim", "回收风暴"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["memory", "reclaim"]
+}

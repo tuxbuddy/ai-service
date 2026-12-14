@@ -1,0 +1,58 @@
+{
+  "id": "retrans-storm",
+  "title": "上游链路丢包引发 TCP 重传风暴",
+  "scenario": "接入交换机端口错包激增，节点 TCP 重传与协议栈丢包同步升高，长连接抖动。",
+  "environment": "K8s 节点 / OpenCloudOS 9，万兆接入，业务走 TCP 长连接",
+  "injection": "故障注入：拔插上游光纤制造持续错包 5 分钟，观测窗口内 tcp_retrans 计数 5200",
+  "phenomenon": "业务接口超时率突增，ss 显示重传队列堆积，同机房其他服务正常",
+  "presets": ["network_quick", "mtr_probe", "journal_errors"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "retrans-node-c-1",
+      "agent_id": 11,
+      "resource_id": "res_node_c",
+      "source": "system-monitor",
+      "kind": "net.tcp_retrans",
+      "severity": "warning",
+      "observed_at": "2026-12-13T11:20:03Z",
+      "value": 5200,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "iface": "eth0" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "skbdrop-node-c-1",
+      "agent_id": 11,
+      "resource_id": "res_node_c",
+      "source": "system-monitor",
+      "kind": "net.skb_drop",
+      "severity": "warning",
+      "observed_at": "2026-12-13T11:20:05Z",
+      "value": 300,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "retrans-peer-1",
+      "agent_id": 11,
+      "resource_id": "res_node_c",
+      "source": "system-monitor",
+      "kind": "net.tcp_retrans",
+      "severity": "info",
+      "observed_at": "2026-12-13T11:05:00Z",
+      "unit": "count",
+      "quality": "unsupported",
+      "reason": "对端视角不可观测：仅本端内核计数可用",
+      "window": "15m"
+    }
+  ],
+  "expected_root_cause": "上游链路丢包导致 TCP 重传风暴",
+  "expected_aliases": ["重传风暴", "tcp 重传", "丢包", "retrans", "链路丢包", "网络丢包"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["net", "retrans"]
+}

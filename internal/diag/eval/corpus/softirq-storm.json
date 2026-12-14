@@ -1,0 +1,58 @@
+{
+  "id": "softirq-storm",
+  "title": "网络包处理风暴占满软中断",
+  "scenario": "节点遭遇 SYN/UDP 洪泛，软中断耗时占满单核，业务线程得不到 CPU 时间片。",
+  "environment": "公网接入节点 / OpenCloudOS 9，单核亲和默认配置",
+  "injection": "故障注入：打流工具洪泛 8 分钟，观测窗口内 softirq 代表值 950ms（单核）",
+  "phenomenon": "单核 100% 的 sy%st 高企，网络服务间歇卡顿，外部扫描流量可见",
+  "presets": ["network_quick", "cpu_quick", "dmesg_tail"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "softirq-node-g-1",
+      "agent_id": 19,
+      "resource_id": "res_node_g",
+      "source": "system-monitor",
+      "kind": "irq.softirq",
+      "severity": "warning",
+      "observed_at": "2026-12-13T16:10:02Z",
+      "value": 950000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "cpu": "3" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "hardirq-node-g-1",
+      "agent_id": 19,
+      "resource_id": "res_node_g",
+      "source": "system-monitor",
+      "kind": "irq.hardirq",
+      "severity": "info",
+      "observed_at": "2026-12-13T16:10:04Z",
+      "value": 400000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "skbdrop-node-g-1",
+      "agent_id": 19,
+      "resource_id": "res_node_g",
+      "source": "system-monitor",
+      "kind": "net.skb_drop",
+      "severity": "warning",
+      "observed_at": "2026-12-13T16:10:06Z",
+      "value": 2100,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "网络包处理风暴（洪泛流量）导致软中断占满 CPU",
+  "expected_aliases": ["软中断", "softirq", "中断风暴", "网络包处理", "洪泛", "流量洪泛"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["net", "irq"]
+}

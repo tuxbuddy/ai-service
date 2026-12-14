@@ -1,0 +1,59 @@
+{
+  "id": "disk-bad-sector",
+  "title": "磁盘坏道导致 IO 延迟飙升（现场案例）",
+  "scenario": "现场案例：业务盘出现坏道，读写反复重试，块 IO 与 fsync 延迟数量级飙升，日志写入超时。",
+  "environment": "生产节点 / OpenCloudOS 9，SATA 数据盘，ext4，日志与数据同盘",
+  "injection": "现场案例回放：观测窗口内 blockio.latency p99 代表值 4.8s、fsync 3.5s（正常为毫秒级）",
+  "phenomenon": "业务写超时，日志写入卡顿，iowait 持续 90%+，dmesg 反复出现 IO error",
+  "presets": ["io_quick", "dmesg_tail", "journal_errors"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "blockio-node-b-1",
+      "agent_id": 9,
+      "resource_id": "res_node_b",
+      "source": "system-monitor",
+      "kind": "blockio.latency",
+      "severity": "critical",
+      "observed_at": "2026-12-13T09:58:11Z",
+      "value": 4800000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "device": "sdb" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "fsync-node-b-1",
+      "agent_id": 9,
+      "resource_id": "res_node_b",
+      "source": "system-monitor",
+      "kind": "vfs.fsync",
+      "severity": "critical",
+      "observed_at": "2026-12-13T09:58:15Z",
+      "value": 3500000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "device": "sdb" }
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "write-node-b-1",
+      "agent_id": 9,
+      "resource_id": "res_node_b",
+      "source": "system-monitor",
+      "kind": "vfs.write",
+      "severity": "warning",
+      "observed_at": "2026-12-13T09:58:20Z",
+      "value": 900000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "磁盘介质故障（坏道）导致 IO 延迟飙升",
+  "expected_aliases": ["坏道", "坏扇区", "bad sector", "磁盘故障", "介质故障", "磁盘坏道"],
+  "expected_evidence_ids": ["ev_001", "ev_002"],
+  "tags": ["io", "disk", "field-case"]
+}

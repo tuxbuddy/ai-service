@@ -1,0 +1,58 @@
+{
+  "id": "oom-kill",
+  "title": "Java 服务 OOM Kill",
+  "scenario": "节点内存耗尽，内核 OOM killer 终止 java 进程，服务反复重启。",
+  "environment": "OpenCloudOS 9 / 16c32g，java 服务单实例部署，未设 cgroup 内存上限",
+  "injection": "现场案例回放：压测期间堆外内存泄漏，观测窗口内 memory.oom 计数 2",
+  "phenomenon": "机器负载高，java 服务每隔几分钟就重启一次，业务报错激增",
+  "presets": ["mem_quick", "dmesg_tail", "journal_errors"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "oom-node-a-1",
+      "agent_id": 7,
+      "resource_id": "res_node_a",
+      "source": "system-monitor",
+      "kind": "memory.oom",
+      "severity": "critical",
+      "observed_at": "2026-12-13T10:00:05Z",
+      "value": 2,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "comm": "java", "pid": "2001" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "reclaim-node-a-1",
+      "agent_id": 7,
+      "resource_id": "res_node_a",
+      "source": "system-monitor",
+      "kind": "memory.direct_reclaim",
+      "severity": "warning",
+      "observed_at": "2026-12-13T10:00:07Z",
+      "value": 1800000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "oom-cgroup-1",
+      "agent_id": 7,
+      "resource_id": "res_node_a",
+      "source": "system-monitor",
+      "kind": "memory.oom",
+      "severity": "info",
+      "observed_at": "2026-12-13T10:00:09Z",
+      "unit": "count",
+      "quality": "stale",
+      "reason": "采样过期：该条为 30 分钟前补发的旧读数",
+      "window": "15m"
+    }
+  ],
+  "expected_root_cause": "内存耗尽触发 OOM Kill，java 进程被内核终止",
+  "expected_aliases": ["oom", "oom kill", "内存不足", "out of memory", "内存耗尽"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["oom", "memory"]
+}

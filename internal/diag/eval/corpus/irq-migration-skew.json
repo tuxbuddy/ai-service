@@ -1,0 +1,58 @@
+{
+  "id": "irq-migration-skew",
+  "title": "中断绑核失衡与 CPU 迁移风暴",
+  "scenario": "网卡多队列中断全部落在同一核，该核硬中断打满，任务在核间频繁迁移。",
+  "environment": "物理机 / OpenCloudOS 9，双路 32c，未配置 irqbalance 亲和",
+  "injection": "故障注入：关闭 irqbalance 并将网卡中断亲和压到单核 15 分钟",
+  "phenomenon": "单核 sys%st 与硬中断时间畸高，进程 CPU 迁移次数暴涨，吞吐上不去",
+  "presets": ["cpu_quick", "system_quick", "network_quick"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "hardirq-node-i-1",
+      "agent_id": 23,
+      "resource_id": "res_node_i",
+      "source": "system-monitor",
+      "kind": "irq.hardirq",
+      "severity": "warning",
+      "observed_at": "2026-12-13T17:30:03Z",
+      "value": 2600000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "cpu": "5", "irq": "eth0-rx-0" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "migr-node-i-1",
+      "agent_id": 23,
+      "resource_id": "res_node_i",
+      "source": "system-monitor",
+      "kind": "sched.migrations",
+      "severity": "warning",
+      "observed_at": "2026-12-13T17:30:05Z",
+      "value": 150000,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "softirq-node-i-1",
+      "agent_id": 23,
+      "resource_id": "res_node_i",
+      "source": "system-monitor",
+      "kind": "irq.softirq",
+      "severity": "info",
+      "observed_at": "2026-12-13T17:30:07Z",
+      "value": 300000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "中断绑核失衡与 CPU 迁移风暴（irq 亲和配置问题）",
+  "expected_aliases": ["绑核", "irqbalance", "中断不均衡", "迁移风暴", "irq 亲和", "中断绑核"],
+  "expected_evidence_ids": ["ev_001", "ev_002"],
+  "tags": ["cpu", "irq"]
+}

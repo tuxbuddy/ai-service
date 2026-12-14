@@ -1,0 +1,58 @@
+{
+  "id": "skb-drop-flood",
+  "title": "接收缓冲区溢出导致协议栈本地丢包",
+  "scenario": "短连接风暴下接收队列打满，内核本地丢弃报文（kfree_skb），连接建立失败率上升。",
+  "environment": "网关节点 / OpenCloudOS 9，短连接高并发，somaxconn 与 rmem 默认值",
+  "injection": "故障注入：短连接打满 accept 队列 8 分钟，观测窗口内 skb_drop 计数 8800",
+  "phenomenon": "新建连接失败率升高，ss -s 显示 Recv-Q 持续堆积，重传计数同步上升",
+  "presets": ["network_quick", "journal_errors", "system_quick"],
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "event_id": "skbdrop-node-j-1",
+      "agent_id": 25,
+      "resource_id": "res_node_j",
+      "source": "system-monitor",
+      "kind": "net.skb_drop",
+      "severity": "critical",
+      "observed_at": "2026-12-13T18:45:04Z",
+      "value": 8800,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid",
+      "labels": { "iface": "eth0", "reason": "recv_buffer" }
+    },
+    {
+      "evidence_id": "ev_002",
+      "event_id": "retrans-node-j-1",
+      "agent_id": 25,
+      "resource_id": "res_node_j",
+      "source": "system-monitor",
+      "kind": "net.tcp_retrans",
+      "severity": "warning",
+      "observed_at": "2026-12-13T18:45:06Z",
+      "value": 900,
+      "unit": "count",
+      "window": "15m",
+      "quality": "valid"
+    },
+    {
+      "evidence_id": "ev_003",
+      "event_id": "softirq-node-j-1",
+      "agent_id": 25,
+      "resource_id": "res_node_j",
+      "source": "system-monitor",
+      "kind": "irq.softirq",
+      "severity": "info",
+      "observed_at": "2026-12-13T18:45:08Z",
+      "value": 250000,
+      "unit": "microseconds",
+      "window": "15m",
+      "quality": "valid"
+    }
+  ],
+  "expected_root_cause": "接收缓冲区溢出导致协议栈本地丢包",
+  "expected_aliases": ["缓冲区溢出", "本地丢包", "skb drop", "接收缓冲", "recv buffer", "接收队列"],
+  "expected_evidence_ids": ["ev_001"],
+  "tags": ["net", "drop"]
+}

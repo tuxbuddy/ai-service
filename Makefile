@@ -1,4 +1,4 @@
-.PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent docker-build package-deb package-rpm
+.PHONY: build run dev test test-race test-cover clean lint vet tidy fmt diaglite diagagent diageval eval docker-build package-deb package-rpm
 
 APP_NAME=ai-service
 MODULE_NAME=github.com/tuxbuddy/ai-service
@@ -27,6 +27,14 @@ diaglite:
 
 diagagent:
 	go build -o bin/diagagent ./cmd/diagagent
+
+diageval:
+	go build -o bin/diageval ./cmd/diageval
+
+## eval: 标准故障集评测（#9，fake 模式确定性回放；产物留档 logs/，CI 同口径）
+eval:
+	mkdir -p logs
+	go run ./cmd/diageval -mode=fake -out logs/eval-report.json -md logs/eval-report.md
 
 test:
 	go test ./... -count=1
