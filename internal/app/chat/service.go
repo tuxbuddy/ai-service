@@ -1474,35 +1474,6 @@ func hasUserConfirmPart(parts []map[string]any, confirmID string) bool {
 	return false
 }
 
-// toolResultLimit 是回灌给模型的单个工具结果上限（字节）。
-const toolResultLimit = 16000
-
-// truncateToolResult 把超长工具结果换成「可解析」的截断信封。
-//
-// 直接按字节切会把 JSON 腰斩：43 环境实测，23 台主机的列表在 "last_seen_at"
-// 处被切断，模型拿到的是一段残缺 JSON，只能回一句「列表被截断了」再翻页重查
-// （那次会话因此连发 5 次工具调用，结论也被读窄成「k3s43 只有 3 台」）。
-// 这里保证回给模型的仍是合法 JSON，并把「怎么拿全量」写进去。
-func truncateToolResult(result string) string {
-	preview := result
-	if len(preview) > 2000 {
-		preview = preview[:2000]
-	}
-	envelope := map[string]any{
-		"_truncated":      true,
-		"_original_bytes": len(result),
-		"_hint": "工具结果超过 " + fmt.Sprint(toolResultLimit) + " 字节，已截断为预览：" +
-			"请用 page_size ≤ 20 分页，或加 keyword / project_id 收窄范围后重查；" +
-			"不要把 _preview 当成完整结果，也不要在缺数据时下「只有 N 条」的结论。",
-		"_preview": preview,
-	}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return result[:toolResultLimit]
-	}
-	return string(encoded)
-}
-
 // executeTool 执行单个工具调用并归一化结果——runLoop 主循环与 /confirm
 // 批准执行两条路径共用：失败经 toolfail 分类（类别/可重试/处置指引单源）、
 // 结果截断 16k、附时长。modelHint 是给模型回灌的失败指引片段。
