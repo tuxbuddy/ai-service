@@ -8,8 +8,15 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/memory"
 )
 
-// schemaObject 组装 JSON Schema。
+// SchemaObject 组装 JSON Schema。
+// required 为 nil 时必须序列化成 [] 而非 null：DeepSeek/GLM 容忍 null，
+// 但 qwen3.8-flash-2 会按 JSON Schema 严格校验并直接返回 400
+// （Tool function has invalid 'parameters' schema: None is not of type 'array'），
+// 导致带工具的整轮对话失败。
 func SchemaObject(required []string, props map[string]any) json.RawMessage {
+	if required == nil {
+		required = []string{}
+	}
 	raw, _ := json.Marshal(map[string]any{
 		"type":       "object",
 		"properties": props,
