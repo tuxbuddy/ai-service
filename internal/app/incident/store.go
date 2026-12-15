@@ -6,19 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/oekit/gormx/sqlitedrv"
 	"github.com/oekit/logx"
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
+	"github.com/tuxbuddy/ai-service/internal/conf"
 	diagmodel "github.com/tuxbuddy/ai-service/internal/diag/model"
-	"github.com/tuxbuddy/ai-service/internal/pkg/sqlitedsn"
+	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
 
@@ -37,8 +35,9 @@ type Embedder interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
-// Store 案例仓储（GORM；主库由 repo/db 提供，diagagent 侧经 OpenSQLite 直连
-// 同一 sqlite 文件——WAL + busy_timeout 支持跨进程读写）。
+// Store 案例仓储（GORM；主库由 repo/db 提供，diagagent 等独立进程经 Open
+// 按主服务同一 driver/DSN 打开同一份库——sqlite 时共享同文件，mysql/postgres
+// 时直连主库）。
 type Store struct {
 	db *gorm.DB
 	// embedder 启动期设置一次，之后只读（SetEmbedder 在提供服务前调用）。
@@ -48,31 +47,54 @@ type Store struct {
 // NewStore 用既有 *gorm.DB 构造仓储（主服务入口）。
 func NewStore(g *gorm.DB) *Store { return &Store{db: g} }
 
-// OpenSQLite 以 sqlite 文件打开案例库并 AutoMigrate（diagagent 等独立进程
-// 入口：路径指向与 ai-service 主库相同的 sqlite 时，两侧读写同一份案例）。
+// Open 按主服务同源配置（driver sqlite/mysql/postgres + DSN/分项）打开案例库
+// 并 AutoMigrate（幂等）。diagagent 等独立进程用它与主服务读写同一份案例：
+// 主库为 sqlite 时共享同一文件（WAL + busy_timeout 跨进程并发），主库为
+// mysql/postgres 时直连同一主库。空/非法配置返回错误——能力未配置时不静默
+// 造一个看不见的孤库。
+func Open(cfg *conf.DatabaseConfig) (*Store, error) {
+	if cfg == nil {
+		return nil, errors.New("incident: 数据库配置为空")
+	}
+	normalized := *cfg
+	normalized.Driver = strings.ToLower(strings.TrimSpace(cfg.Driver))
+	switch normalized.Driver {
+	case "sqlite":
+		// 兼容调用方用 DSN 字段传 sqlite 路径/DSN 的写法。
+		if strings.TrimSpace(normalized.DBName) == "" && strings.TrimSpace(normalized.DSN) != "" {
+			normalized.DBName = strings.TrimSpace(normalized.DSN)
+			normalized.DSN = ""
+		}
+		if strings.TrimSpace(normalized.DBName) == "" {
+			return nil, errors.New("incident: sqlite 路径为空")
+		}
+	case "mysql", "postgres":
+		// mysql/postgres：DSN 与分项由 db.Open 按主库同一口径消费。
+	default:
+		return nil, fmt.Errorf("incident: 不支持的数据库驱动 %q（需 sqlite/mysql/postgres）", cfg.Driver)
+	}
+	g, err := db.Open(&normalized)
+	if err != nil {
+		return nil, fmt.Errorf("incident: 打开案例库(%s): %w", normalized.Driver, err)
+	}
+	if err := g.AutoMigrate(&model.IncidentCase{}); err != nil {
+		if sqlDB, derr := g.DB(); derr == nil {
+			_ = sqlDB.Close()
+		}
+		return nil, fmt.Errorf("incident: migrate: %w", err)
+	}
+	return NewStore(g), nil
+}
+
+// OpenSQLite 以 sqlite 文件打开案例库并 AutoMigrate（兼容旧入口：路径指向
+// 与 ai-service 主库相同的 sqlite 时，两侧读写同一份案例）。
 // 空路径返回错误——能力未配置时不静默造一个看不见的孤库。
 func OpenSQLite(path string) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("incident: sqlite 路径为空")
 	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("incident: 建目录 %s: %w", dir, err)
-		}
-	}
-	g, err := sqlitedrv.Open(sqlitedsn.DSN(path))
-	if err != nil {
-		return nil, fmt.Errorf("incident: 打开 sqlite: %w", err)
-	}
-	if sqlDB, err := g.DB(); err == nil {
-		sqlDB.SetMaxOpenConns(sqlitedsn.MaxOpenConns)
-		sqlDB.SetMaxIdleConns(sqlitedsn.MaxOpenConns)
-	}
-	if err := g.AutoMigrate(&model.IncidentCase{}); err != nil {
-		return nil, fmt.Errorf("incident: migrate: %w", err)
-	}
-	return NewStore(g), nil
+	return Open(&conf.DatabaseConfig{Driver: "sqlite", DBName: path})
 }
 
 // Close 关闭底层连接（独立进程/测试用；主服务连接由 bootstrap 托管）。

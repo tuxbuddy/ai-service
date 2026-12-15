@@ -47,9 +47,12 @@ type Session struct {
 	// Conclusion 结构化诊断结论（#8 权威块；与 report 并列返回，
 	// Valid=false 表示未通过 evidence_id 强制校验——不合格也如实回传）。
 	Conclusion *model.DiagnosisConclusion `json:"conclusion,omitempty"`
-	CreatedAt  time.Time                  `json:"created_at"`
-	StartedAt  *time.Time                 `json:"started_at,omitempty"`
-	FinishedAt *time.Time                 `json:"finished_at,omitempty"`
+	// CasesStatus 会话发生时 diagagent 案例库状态（#16 可观测面：
+	// enabled/disabled/error；disabled/error 时相似检索与自动归档不可用）。
+	CasesStatus string     `json:"cases_status,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 }
 
 type sessionRecord struct {

@@ -51,6 +51,11 @@ type Root struct {
 	// caseStore 案例库运行时对象（Load 时按 Cases 配置接线；nil = 案例能力
 	// 关闭——不检索不归档，会话行为与 #7 之前完全一致）。非 yaml 字段。
 	caseStore *incident.Store `yaml:"-"`
+	// casesStatus/casesDriver/casesReason 案例库接线状态（#16 D2 可观测面：
+	// 启动日志 WARN + 健康面/会话标注，杜绝静默关闭）。非 yaml 字段。
+	casesStatus string `yaml:"-"`
+	casesDriver string `yaml:"-"`
+	casesReason string `yaml:"-"`
 }
 
 func Load(path string) (*Root, error) {
@@ -112,10 +117,35 @@ func Load(path string) (*Root, error) {
 	// 证据阶段运行时接线：base_url 为空 = 阶段关闭（NewEvidencePhase 返回 nil）。
 	c.EvidencePhase = NewEvidencePhase(c.Evidence, nil)
 
-	// 案例库（#7）：DIAG_CASE_DB_PATH 覆盖配置；空 = 案例能力关闭。
-	// DIAG_CASE_AUTO_ARCHIVE 覆盖归档开关（缺省开）。
+	// 案例库（#7）：DIAG_CASE_* 覆盖配置；空 = 案例能力关闭（#16 起显式
+	// 告警 + cases_status=disabled，不静默）。DIAG_CASE_AUTO_ARCHIVE 覆盖归档开关（缺省开）。
 	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_DB_PATH")); env != "" {
 		c.Cases.DBPath = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_DRIVER")); env != "" {
+		c.Cases.Driver = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_DSN")); env != "" {
+		c.Cases.DSN = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_HOST")); env != "" {
+		c.Cases.Host = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_PORT")); env != "" {
+		n, err := strconv.Atoi(env)
+		if err != nil {
+			return nil, fmt.Errorf("DIAG_CASE_PORT 非法: %q", env)
+		}
+		c.Cases.Port = n
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_USER")); env != "" {
+		c.Cases.User = env
+	}
+	if env := os.Getenv("DIAG_CASE_PASSWORD"); env != "" {
+		c.Cases.Password = env
+	}
+	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_DB_NAME")); env != "" {
+		c.Cases.DBName = env
 	}
 	if env := strings.TrimSpace(os.Getenv("DIAG_CASE_AUTO_ARCHIVE")); env != "" {
 		if v, err := strconv.ParseBool(env); err == nil {
@@ -128,14 +158,38 @@ func Load(path string) (*Root, error) {
 	if c.Cases.MaxChars <= 0 {
 		c.Cases.MaxChars = 3000
 	}
-	if c.Cases.DBPath != "" {
-		st, err := incident.OpenSQLite(c.Cases.DBPath)
-		if err != nil {
-			// 打开失败不拖垮诊断会话：相似检索/自动归档降级为关闭，但必须可见。
-			log.Printf("WARNING: 案例库打开失败（相似案例检索与自动归档关闭）: %v", err)
-		} else {
-			c.caseStore = st
-		}
-	}
+	c.initCases()
 	return &c, nil
+}
+
+// initCases 按 Cases 配置接线案例库并记录运行时状态（#16）：
+//   - 显式配置或主服务 DB_* 同源配置 → incident.Open（sqlite/mysql/postgres）；
+//   - 未配置 → cases_status=disabled，启动 WARN 明确告知（不再静默关闭）；
+//   - 解析/打开/迁移失败 → cases_status=error + WARN 原因，诊断会话本身不拖垮。
+func (c *Root) initCases() {
+	dbc, err := c.Cases.resolveDB()
+	if err != nil {
+		c.casesStatus = CasesStatusError
+		c.casesReason = err.Error()
+		log.Printf("WARNING: 案例库配置无效（相似案例检索与自动归档关闭）: cases_status=error: %v", err)
+		return
+	}
+	if dbc == nil {
+		c.casesStatus = CasesStatusDisabled
+		c.casesReason = "未配置案例库（cases.db_path 或 cases.driver+dsn / 主服务 DB_* 环境变量均未设置）"
+		log.Printf("WARNING: 案例库未启用（相似案例检索与自动归档关闭）: cases_status=disabled（%s）", c.casesReason)
+		return
+	}
+	c.casesDriver = dbc.Driver
+	st, err := incident.Open(dbc)
+	if err != nil {
+		c.casesStatus = CasesStatusError
+		c.casesReason = err.Error()
+		log.Printf("WARNING: 案例库打开失败（相似案例检索与自动归档关闭）: cases_status=error driver=%s: %v", dbc.Driver, err)
+		return
+	}
+	c.caseStore = st
+	c.casesStatus = CasesStatusEnabled
+	c.casesReason = ""
+	log.Printf("INFO: 案例库已启用: cases_status=enabled driver=%s", dbc.Driver)
 }

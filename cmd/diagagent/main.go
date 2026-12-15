@@ -39,6 +39,7 @@ func main() {
 		}
 		log.Fatalf("加载配置: %v", err)
 	}
+	defer func() { _ = cfg.Close() }()
 
 	addr := strings.TrimSpace(*listen)
 	if addr == "" {
@@ -92,7 +93,7 @@ func runHTTPServer(cfg *diagagent.Root, addr string) {
 	}
 	errCh := make(chan error, 1)
 	async.GoSafe(func() {
-		log.Printf("diagagent 监听 %s（diaglite=%s）", addr, cfg.Diaglite.BaseURL)
+		log.Printf("diagagent 监听 %s（diaglite=%s cases_status=%s）", addr, cfg.Diaglite.BaseURL, cfg.CasesStatus())
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}

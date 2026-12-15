@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -385,4 +388,63 @@ func TestRunRetentionSweeper(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("ctx 取消后 sweeper 未退出")
 	}
+}
+
+// #16 主库同源入口：incident.Open 支持 sqlite/mysql/postgres 三驱动配置
+// （sqlite 走与主库同一 DSN/池口径；mysql/postgres 配置错误显式报错，不静默）。
+func TestOpenWithDatabaseConfig(t *testing.T) {
+	t.Run("sqlite config 路径可用", func(t *testing.T) {
+		s, err := Open(&conf.DatabaseConfig{
+			Driver: "sqlite",
+			DBName: filepath.Join(t.TempDir(), "nested", "cases.db"),
+		})
+		if err != nil {
+			t.Fatalf("Open sqlite: %v", err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		mustCreate(t, s, &Case{Title: "sqlite 配置路径案例",
+			Verification: Verification{Status: VerifyUnverified}})
+		if got := listLen(t, s); got != 1 {
+			t.Fatalf("cases=%d want 1", got)
+		}
+	})
+
+	t.Run("空配置/非法驱动报错", func(t *testing.T) {
+		if _, err := Open(nil); err == nil {
+			t.Fatal("nil 配置必须报错")
+		}
+		if _, err := Open(&conf.DatabaseConfig{Driver: "sqlite"}); err == nil {
+			t.Fatal("sqlite 空路径必须报错")
+		}
+		if _, err := Open(&conf.DatabaseConfig{Driver: "oracle", DSN: "x"}); err == nil ||
+			!strings.Contains(err.Error(), "oracle") {
+			t.Fatalf("非法驱动应显式报错: %v", err)
+		}
+	})
+
+	t.Run("mysql 配置路径构造失败显式报错", func(t *testing.T) {
+		_, err := Open(&conf.DatabaseConfig{Driver: "mysql", User: "ai", DBName: "ai"})
+		if err == nil || !strings.Contains(err.Error(), "mysql") {
+			t.Fatalf("缺 host 的 mysql 配置应显式失败: %v", err)
+		}
+	})
+
+	t.Run("postgres 配置路径连接失败显式报错", func(t *testing.T) {
+		_, err := Open(&conf.DatabaseConfig{
+			Driver: "postgres",
+			DSN:    "host=127.0.0.1 port=1 user=ai password=x dbname=ai connect_timeout=1 sslmode=disable",
+		})
+		if err == nil || !strings.Contains(err.Error(), "postgres") {
+			t.Fatalf("不可达 postgres 应显式失败: %v", err)
+		}
+	})
+}
+
+func listLen(t *testing.T, s *Store) int {
+	t.Helper()
+	cases, _, err := s.List(context.Background(), ListFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	return len(cases)
 }

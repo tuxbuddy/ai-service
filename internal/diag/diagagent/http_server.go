@@ -112,9 +112,25 @@ func (s *HTTPServer) validateToken(r *http.Request) bool {
 }
 
 func (s *HTTPServer) Register(mux *http.ServeMux) {
+	// 健康面同时暴露案例库状态（#16 D2）：不静默关闭，探针/看板可见。
+	healthPayload := func() map[string]interface{} {
+		body := map[string]interface{}{
+			"status":       "ok",
+			"cases_status": s.cfg.CasesStatus(),
+		}
+		if d := s.cfg.CasesDriver(); d != "" {
+			body["cases_driver"] = d
+		}
+		if reason := s.cfg.CasesReason(); reason != "" {
+			body["cases_reason"] = reason
+		}
+		return body
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		writeJSON(w, http.StatusOK, healthPayload())
+	})
+	mux.HandleFunc("GET /v1/agent/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, healthPayload())
 	})
 	mux.HandleFunc("POST /v1/agent/sessions", s.authMiddleware(s.handleCreateSession))
 	mux.HandleFunc("GET /v1/agent/sessions/{id}", s.authMiddleware(s.handleGetSession))
@@ -197,10 +213,11 @@ func (s *HTTPServer) handleCreateSession(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"id":     id,
-		"status": string(SessionPending),
-		"ip":     ip,
-		"q":      q,
+		"id":           id,
+		"status":       string(SessionPending),
+		"ip":           ip,
+		"q":            q,
+		"cases_status": s.cfg.CasesStatus(),
 	})
 }
 
@@ -244,6 +261,7 @@ func (s *HTTPServer) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	sess.CasesStatus = s.cfg.CasesStatus()
 	writeJSON(w, http.StatusOK, sess)
 }
 
@@ -258,6 +276,10 @@ func (s *HTTPServer) handleListSessions(w http.ResponseWriter, r *http.Request) 
 		limit = 200
 	}
 	list := s.store.ListRecent(limit)
+	casesStatus := s.cfg.CasesStatus()
+	for i := range list {
+		list[i].CasesStatus = casesStatus
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": list})
 }
 

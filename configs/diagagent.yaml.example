@@ -24,11 +24,20 @@ agent:
 server:
   default_session_timeout: 30m
 
-# 故障案例沉淀（ai-service #7）：留空 = 关闭（不检索相似案例、不自动归档）
+# 故障案例沉淀（ai-service #7 / #16）：留空 = 关闭（启动日志 WARN + 健康面
+# cases_status=disabled，不静默；不检索相似案例、不自动归档）。
+# 主库同源（#16）：案例库按与 ai-service 主库同一 driver/DSN 打开（sqlite 共享同
+# 文件；mysql/postgres 直连主库，两侧读写同一份案例），三驱动统一。
 # cases:
-#   # 案例库 sqlite 路径：指向与 ai-service 主库同一文件（默认部署即
-#   # data/ai-service.db）时两侧共享同一份案例；env DIAG_CASE_DB_PATH 覆盖。
+#   # 兼容方式（sqlite 主库）：指向与 ai-service 主库同一文件（默认部署即
+#   # data/ai-service.db）；env DIAG_CASE_DB_PATH 覆盖。
 #   db_path: "data/ai-service.db"
+#   # 主库同源方式（sqlite/mysql/postgres 三态）：driver + dsn（或 host/port/
+#   # user/password/db_name 分项，与 ai-service database 段同口径）。
+#   # 也可不写 cases 连接项，直接共享主服务 DB_DRIVER/DB_DSN/DB_* 环境变量。
+#   # env DIAG_CASE_DRIVER / DIAG_CASE_DSN / DIAG_CASE_HOST/PORT/USER/PASSWORD/DB_NAME 覆盖。
+#   # driver: "mysql"
+#   # dsn: "ai:${DB_PASSWORD}@tcp(127.0.0.1:3306)/ai?charset=utf8mb4&parseTime=True&loc=Local"
 #   # 会话结束自动归档草稿（含失败案例，如实标注未打通阶段）；env DIAG_CASE_AUTO_ARCHIVE 覆盖
 #   auto_archive: true
 #   # 会话开始注入的相似历史案例条数（0 = 关闭注入）
