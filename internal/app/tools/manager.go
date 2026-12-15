@@ -291,8 +291,10 @@ func (t *ManagerListInstancesTool) Name() string { return "manage_list_instances
 func (t *ManagerListInstancesTool) RiskLevel() RiskLevel { return RiskLow }
 
 func (t *ManagerListInstancesTool) Description() string {
-	return "分页列出受管主机（实例）：主机名、IP、状态、所属项目/环境、最后心跳。可按项目、状态、关键字过滤，" +
-		"用于统计主机总数以及在线/离线/封禁数量。未给 project_id 时返回当前用户可见的全部主机。"
+	return "分页列出受管主机（实例）：返回精简行（id/hostname/ip/status/online/agent_version/os_name/arch/project_id/last_seen_at）" +
+		"与 summary（offline/online/allowed/blocked 计数：scope=all_matched 表示返回行数等于匹配总数、计数即全量；" +
+		"scope=current_page 表示只统计当前页）。统计总数/在线/离线/封禁直接读 summary，不要靠翻页凑数。" +
+		"可按项目、状态（allowed/blocked）、关键字过滤；未给 project_id 时用当前项目，仍为空则查全部可见主机。"
 }
 func (t *ManagerListInstancesTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
@@ -335,7 +337,89 @@ func (t *ManagerListInstancesTool) Execute(ctx context.Context, args json.RawMes
 	if projectID != "" {
 		path = "/api/v1/projects/" + url.PathEscape(projectID) + "/instances" + query
 	}
-	return t.Client.get(ctx, path, tctx)
+	res, err := t.Client.get(ctx, path, tctx)
+	if err != nil {
+		return nil, err
+	}
+	return compactInstanceList(res, page, size), nil
+}
+
+// compactInstanceList 把实例列表收敛成「精简行 + 在线/封禁汇总」。
+//
+// 为什么不在工具层直接回吐服务端原对象：每行 29 个字段约 800 字节，
+// 23 台主机 = 19KB，超过回灌模型的 16KB 截断阈值后被截成 9 条预览；
+// 模型拿不到全量行、也没有在线/封禁计数，只能按 IP 前缀拆关键字分页
+// 绕路（2026-12-15 实测「多少台在线」仍发了 15 次工具调用，issue #12 回归）。
+// 这里只保留定位与判断所需字段（约 1/6 体积），并附 summary：
+// 当前页计数 scope=current_page；当返回行数 == 服务端 total 时 scope=all_matched，
+// 模型一次调用即可直接回答总数/在线/离线/封禁。
+func compactInstanceList(res any, page, size int) any {
+	m, ok := res.(map[string]any)
+	if !ok {
+		return res
+	}
+	rows := toSlice(m)
+	if rows == nil {
+		return res
+	}
+	type row = map[string]any
+	out := make([]row, 0, len(rows))
+	counts := map[string]int{"online": 0, "offline": 0, "allowed": 0, "blocked": 0}
+	for _, raw := range rows {
+		r, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := row{
+			"id":            r["id"],
+			"hostname":      r["hostname"],
+			"ip":            r["ip"],
+			"status":        r["status"],
+			"online":        r["online"],
+			"agent_version": r["agent_version"],
+			"os_name":       r["os_name"],
+			"arch":          r["arch"],
+			"project_id":    r["project_id"],
+			"last_seen_at":  r["last_seen_at"],
+		}
+		out = append(out, item)
+		switch strField(r, "online") {
+		case "online":
+			counts["online"]++
+		case "offline":
+			counts["offline"]++
+		}
+		switch strField(r, "status") {
+		case "allowed":
+			counts["allowed"]++
+		case "blocked":
+			counts["blocked"]++
+		}
+	}
+	total := 0
+	if n, ok := m["total"].(float64); ok {
+		total = int(n)
+	}
+	scope := "current_page"
+	if len(out) == total {
+		scope = "all_matched"
+	}
+	outMap := map[string]any{
+		"list": out,
+		"summary": map[string]any{
+			"scope": scope, "returned": len(out), "total": m["total"],
+			"online": counts["online"], "offline": counts["offline"],
+			"allowed": counts["allowed"], "blocked": counts["blocked"],
+		},
+		"total": m["total"], "page": m["page"], "page_size": m["page_size"],
+	}
+	if m["page"] == nil {
+		outMap["page"] = page
+	}
+	if m["page_size"] == nil {
+		outMap["page_size"] = size
+	}
+	return outMap
 }
 
 // clampInt 解析可选整型参数并夹到 [min,max]，非法输入回落到 fallback。

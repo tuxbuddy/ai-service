@@ -70,6 +70,61 @@ func TestListInstancesToolPathAndUnwrap(t *testing.T) {
 	}
 }
 
+// 实例列表工具输出收敛：只留精简字段 + summary 在线/封禁计数，避免 23 台主机
+// 的 29 字段原对象超过 16KB 被截成 9 条预览（2026-12-15 实测 issue #12 回归）。
+func TestListInstancesToolCompactsAndSummarizes(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/1/instances", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"list":[
+			{"id":1,"hostname":"h1","ip":"10.0.0.1","status":"allowed","online":"online","agent_version":"0.2.6","os_name":"Kylin","arch":"aarch64","project_id":1,"last_seen_at":"2026-12-15T07:30:00Z","mac":"34:73:79:95:df:24","sn":"BIGSN1234567890","memory_kb":1055765816,"disk_kb":3857968620,"business_level1":"sysom 虚拟化宿主机","token_revoked":false,"agent_uuid":"a2d4ad11e6f845d39f08c01805e25ac5"},
+			{"id":2,"hostname":"h2","ip":"10.0.0.2","status":"allowed","online":"offline","agent_version":"0.2.6","os_name":"Kylin","arch":"aarch64","project_id":1,"last_seen_at":"2026-12-15T06:30:00Z"},
+			{"id":3,"hostname":"h3","ip":"10.0.0.3","status":"blocked","online":"offline","agent_version":"0.1.1","os_name":"Kylin","arch":"aarch64","project_id":1,"last_seen_at":"2026-12-14T06:30:00Z"}
+		],"total":3,"page":1,"page_size":50}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	tool := &ManagerListInstancesTool{Client: NewManagerClient(&conf.IntegrationConfig{ManagerBaseURL: srv.URL})}
+	got, err := tool.Execute(context.Background(), json.RawMessage(`{"project_id":"1"}`), &ToolContext{RawJWT: "jwt"})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	m, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("output type %T, want map", got)
+	}
+	sum, _ := m["summary"].(map[string]any)
+	if sum["scope"] != "all_matched" || sum["online"] != 1 || sum["offline"] != 2 || sum["blocked"] != 1 || sum["total"] != float64(3) {
+		t.Fatalf("unexpected summary: %#v", sum)
+	}
+	rows, _ := m["list"].([]map[string]any)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	if _, has := rows[0]["mac"]; has {
+		t.Fatalf("compact row should drop bulky fields, got %#v", rows[0])
+	}
+	raw, _ := json.Marshal(got)
+	if len(raw) > 2000 {
+		t.Fatalf("compact output too large: %d bytes", len(raw))
+	}
+	// 分页未取全时 scope 必须是 current_page，不能把当前页计数冒充全量。
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("/api/v1/projects/1/instances", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"list":[{"id":1,"hostname":"h1","online":"online","status":"allowed"}],"total":23}}`))
+	})
+	srv2 := httptest.NewServer(mux2)
+	defer srv2.Close()
+	tool2 := &ManagerListInstancesTool{Client: NewManagerClient(&conf.IntegrationConfig{ManagerBaseURL: srv2.URL})}
+	got2, err := tool2.Execute(context.Background(), json.RawMessage(`{"project_id":"1"}`), &ToolContext{RawJWT: "jwt"})
+	if err != nil {
+		t.Fatalf("execute partial: %v", err)
+	}
+	sum2 := got2.(map[string]any)["summary"].(map[string]any)
+	if sum2["scope"] != "current_page" {
+		t.Fatalf("partial page scope = %v, want current_page", sum2["scope"])
+	}
+}
+
 // 项目列表工具：关键字需要编码，并返回可见项目。
 func TestListProjectsTool(t *testing.T) {
 	var gotPath string
