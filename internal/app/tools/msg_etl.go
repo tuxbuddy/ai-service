@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/httpjson"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
 
@@ -39,33 +40,29 @@ func (c *MsgETLClient) call(ctx context.Context, method string, reqBody any, tct
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/trpc.manage.msg_etl.Metrics/"+method, strings.NewReader(string(payload)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if tctx != nil && tctx.RawJWT != "" {
-		req.Header.Set("Authorization", "Bearer "+tctx.RawJWT)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := httpjson.DoRaw(ctx, c.httpClient, httpjson.Request{
+		Method: http.MethodPost,
+		URL:    c.baseURL + "/trpc.manage.msg_etl.Metrics/" + method,
+		Body:   payload,
+		Header: func(h http.Header) {
+			h.Set("Content-Type", "application/json")
+			if tctx != nil && tctx.RawJWT != "" {
+				h.Set("Authorization", "Bearer "+tctx.RawJWT)
+			}
+		},
+	}, 2<<20)
 	if err != nil {
 		return nil, fmt.Errorf("msg_etl %s: %w", method, err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("msg_etl %s: status %d: %s", method, resp.StatusCode, truncate(string(raw), 300))
+		return nil, fmt.Errorf("msg_etl %s: status %d: %s", method, resp.StatusCode, truncate(string(resp.Body), 300))
 	}
 	var envelope struct {
 		Success bool   `json:"success"`
 		ErrMsg  string `json:"err_msg"`
 		Data    any    `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	if err := json.Unmarshal(resp.Body, &envelope); err != nil {
 		return nil, fmt.Errorf("decode msg_etl response: %w", err)
 	}
 	if !envelope.Success {

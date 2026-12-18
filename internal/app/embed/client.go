@@ -6,6 +6,7 @@ package embed
 
 import (
 	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
 
 	"context"
 	"encoding/json"
@@ -146,9 +147,8 @@ func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 }
 
 func clip(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
-	return string(r[:n]) + "…"
+	return s
 }

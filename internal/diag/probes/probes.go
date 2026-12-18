@@ -23,22 +23,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/httpjson"
 )
 
 // manage-service REST 路径。
 const (
-	endpointTemplates         = "api/v1/diagnosis-templates"
-	endpointProjectTasks      = "api/v1/projects/%d/diagnosis-tasks"
-	endpointProjectApprovals  = "api/v1/projects/%d/diagnosis-tasks/approvals"
-	endpointTaskByID          = "api/v1/diagnosis-tasks/%d"
-	endpointTaskCancel        = "api/v1/diagnosis-tasks/%d/cancel"
-	endpointTaskReconcile     = "api/v1/diagnosis-tasks/%d/reconcile"
-	endpointQuickSearchFmt    = "api/v1/instances/quick-search?keyword=%s"
+	endpointTemplates        = "api/v1/diagnosis-templates"
+	endpointProjectTasks     = "api/v1/projects/%d/diagnosis-tasks"
+	endpointProjectApprovals = "api/v1/projects/%d/diagnosis-tasks/approvals"
+	endpointTaskByID         = "api/v1/diagnosis-tasks/%d"
+	endpointTaskCancel       = "api/v1/diagnosis-tasks/%d/cancel"
+	endpointTaskReconcile    = "api/v1/diagnosis-tasks/%d/reconcile"
+	endpointQuickSearchFmt   = "api/v1/instances/quick-search?keyword=%s"
 )
 
 // 白名单模板（对齐 manage-service internal/app/diagnosis 与 docs/DIAGNOSIS.md）。
@@ -261,35 +262,28 @@ func (e *EnvelopeError) Error() string {
 
 // do 执行请求并解包信封 data 字段。
 func (c *Client) do(ctx context.Context, method, subPath string, body []byte) (json.RawMessage, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/"+subPath, reader)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.http.Do(req)
+	resp, err := httpjson.DoRaw(ctx, c.http, httpjson.Request{
+		Method: method,
+		URL:    c.baseURL + "/" + subPath,
+		Body:   body,
+		Header: func(h http.Header) {
+			if body != nil {
+				h.Set("Content-Type", "application/json")
+			}
+			if c.token != "" {
+				h.Set("Authorization", "Bearer "+c.token)
+			}
+		},
+	}, respLimit)
 	if err != nil {
 		return nil, fmt.Errorf("manage 请求失败: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, respLimit))
-	if err != nil {
-		return nil, fmt.Errorf("manage 读取响应失败: %w", err)
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("manage HTTP %d: %s", resp.StatusCode, truncateStr(string(raw), 512))
+		return nil, fmt.Errorf("manage HTTP %d: %s", resp.StatusCode, truncateStr(string(resp.Body), 512))
 	}
 	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(raw), 512))
+	if err := json.Unmarshal(resp.Body, &env); err != nil {
+		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(resp.Body), 512))
 	}
 	if env.Code != 0 {
 		return nil, &EnvelopeError{Code: env.Code, Message: env.Message}

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
+
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
@@ -690,11 +692,10 @@ func ragStats(d *AiDeps) map[string]any {
 }
 
 func clipPreview(text string, n int) string {
-	r := []rune(text)
-	if len(r) <= n {
-		return text
+	if out, truncated := stringx.TruncRunes(text, n); truncated {
+		return out + "…"
 	}
-	return string(r[:n]) + "…"
+	return text
 }
 
 // ---------- helpers ----------

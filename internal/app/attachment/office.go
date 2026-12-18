@@ -7,7 +7,8 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 // Office Open XML 三件套本质是 zip + xml：只取正文文本节点，
@@ -306,12 +307,8 @@ func collapseBlank(s string) string {
 }
 
 func clipText(s string) string {
-	if len(s) <= MaxTextBytes {
-		return s
+	if out, truncated := stringx.TruncBytes(s, MaxTextBytes); truncated {
+		return out + "\n...[truncated]"
 	}
-	cut := MaxTextBytes
-	for cut > 0 && !utf8.ValidString(s[:cut]) {
-		cut--
-	}
-	return s[:cut] + "\n...[truncated]"
+	return s
 }

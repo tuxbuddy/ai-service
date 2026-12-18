@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/oekit/pkg/stringx"
+
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
@@ -48,14 +50,16 @@ func (i *Indexer) IndexDiagnosticOutput(t *model.Task) error {
 	if strings.TrimSpace(t.Title) != "" {
 		title = fmt.Sprintf("%s | %s", title, t.Title)
 	}
-	if len(t.Command) > 0 && len(t.Command) < 200 {
-		title = title + " | " + t.Command
-	} else if len(t.Command) > 200 {
-		title = title + " | " + t.Command[:200] + "..."
+	if len(t.Command) > 0 {
+		if cmd, truncated := stringx.TruncBytes(t.Command, 200); len(t.Command) < 200 {
+			title = title + " | " + cmd
+		} else if truncated {
+			title = title + " | " + cmd + "..."
+		}
 	}
 	body := t.Output
-	if len(body) > 512*1024 {
-		body = body[:512*1024] + "\n... (truncated)"
+	if b, truncated := stringx.TruncBytes(body, 512*1024); truncated {
+		body = b + "\n... (truncated)"
 	}
 	_, err := i.db.Exec(`DELETE FROM corpus_fts WHERE source_type = 'diag' AND source_id = ?`, t.ID)
 	if err != nil {

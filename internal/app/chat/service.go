@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
+
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 
@@ -1789,11 +1791,10 @@ func publicErrorMessage(raw string) string {
 // clipText 截断到 n 个字符（检索事件里的 query 只做展示）。
 func clipText(s string, n int) string {
 	s = strings.TrimSpace(s)
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
-	return string(r[:n]) + "…"
+	return s
 }
 
 func firstLine(s string) string {

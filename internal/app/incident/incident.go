@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
+
 	"github.com/oekit/authx/uidgen"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -574,8 +576,8 @@ func missingStages(c *Case) []string {
 // clip 按 rune 截断（超长加省略号），空串原样返回。
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
 	return s
 }

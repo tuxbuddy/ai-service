@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/httpjson"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
 
@@ -38,37 +39,28 @@ func NewManagerClient(cfg *conf.IntegrationConfig) *ManagerClient {
 	}
 }
 
-// auth 优先服务令牌，否则转发用户 JWT（ToolContext.RawJWT）。
-func (c *ManagerClient) auth(req *http.Request, tctx *ToolContext) {
-	token := c.StaticToken
-	if token == "" && tctx != nil {
-		token = tctx.RawJWT
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-}
-
 func (c *ManagerClient) get(ctx context.Context, path string, tctx *ToolContext) (any, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	c.auth(req, tctx)
-	resp, err := c.httpClient.Do(req)
+	resp, err := httpjson.DoRaw(ctx, c.httpClient, httpjson.Request{
+		Method: http.MethodGet,
+		URL:    c.baseURL + path,
+		Header: func(h http.Header) {
+			token := c.StaticToken
+			if token == "" && tctx != nil {
+				token = tctx.RawJWT
+			}
+			if token != "" {
+				h.Set("Authorization", "Bearer "+token)
+			}
+		},
+	}, 2<<20)
 	if err != nil {
 		return nil, fmt.Errorf("manager %s: %w", path, err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("manager %s: status %d: %s", path, resp.StatusCode, truncate(string(raw), 300))
+		return nil, fmt.Errorf("manager %s: status %d: %s", path, resp.StatusCode, truncate(string(resp.Body), 300))
 	}
 	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, fmt.Errorf("decode manager response: %w", err)
 	}
 	// manage-service 信封 {code,message,data}：解包 data。
