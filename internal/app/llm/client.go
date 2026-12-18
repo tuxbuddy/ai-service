@@ -4,10 +4,10 @@
 package llm
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/pkg/sse"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 )
@@ -250,14 +251,26 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 		defer resp.Body.Close()
 		defer close(ch)
 		acc := newStreamAccumulator()
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data:") {
+		frames := sse.NewFrameReader(resp.Body)
+		for {
+			frame, err := frames.ReadFrame()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				select {
+				case ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("read llm stream: %w", err)}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			if !frame.HasData {
 				continue
 			}
-			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			data := strings.TrimSpace(frame.Data)
+			if data == "" {
+				continue
+			}
 			if data == "[DONE]" {
 				break
 			}
@@ -280,13 +293,6 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 					return
 				}
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("read llm stream: %w", err)}:
-			case <-ctx.Done():
-			}
-			return
 		}
 		for _, ev := range acc.finish() {
 			select {

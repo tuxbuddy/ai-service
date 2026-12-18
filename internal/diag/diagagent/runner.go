@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/retry"
+	"github.com/oekit/pkg/jsonrepair"
 
 	"github.com/tuxbuddy/ai-service/internal/app/incident"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -264,8 +265,8 @@ func finalizeConclusion(c *model.DiagnosisConclusion, out *RunOutcome, question 
 
 func parseAgentTurn(assistantContent string) (agentTurn, string, error) {
 	var zero agentTurn
-	raw, ok := extractJSONObject(assistantContent)
-	if !ok {
+	raw := jsonrepair.ExtractObject(assistantContent)
+	if raw == "" {
 		return zero, "", fmt.Errorf("未找到 JSON 对象")
 	}
 	var t agentTurn
@@ -273,67 +274,6 @@ func parseAgentTurn(assistantContent string) (agentTurn, string, error) {
 		return zero, raw, err
 	}
 	return t, raw, nil
-}
-
-func stripMarkdownFences(s string) string {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "```") {
-		return s
-	}
-	lines := strings.Split(s, "\n")
-	if len(lines) < 2 {
-		return s
-	}
-	end := len(lines) - 1
-	last := strings.TrimSpace(lines[end])
-	if strings.HasPrefix(last, "```") {
-		lines = lines[1:end]
-		return strings.TrimSpace(strings.Join(lines, "\n"))
-	}
-	lines = lines[1:]
-	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-func extractJSONObject(s string) (string, bool) {
-	s = stripMarkdownFences(s)
-	i := strings.Index(s, "{")
-	if i < 0 {
-		return "", false
-	}
-	depth := 0
-	inStr := false
-	esc := false
-	for j := i; j < len(s); j++ {
-		c := s[j]
-		if inStr {
-			if esc {
-				esc = false
-				continue
-			}
-			if c == '\\' {
-				esc = true
-				continue
-			}
-			if c == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if c == '"' {
-			inStr = true
-			continue
-		}
-		switch c {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return s[i : j+1], true
-			}
-		}
-	}
-	return "", false
 }
 
 func buildSystemPrompt(ip, presetTable string) string {

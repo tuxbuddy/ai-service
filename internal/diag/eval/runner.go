@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/jsonrepair"
 	"github.com/tuxbuddy/ai-service/internal/diag/diagagent"
 	"github.com/tuxbuddy/ai-service/internal/diag/evidence"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -162,8 +163,8 @@ func runLLM(ctx context.Context, c *FaultCase, opt *LLMOptions) CaseResult {
 // parseLLMConclusion 从模型输出提取 JSON 对象并解析 conclusion（final_report
 // 叙述面在报告里不评分，只取结论块）。
 func parseLLMConclusion(content string) (*model.DiagnosisConclusion, error) {
-	raw, ok := extractJSONObject(content)
-	if !ok {
+	raw := jsonrepair.ExtractObject(content)
+	if raw == "" {
 		return nil, errors.New("输出中未找到 JSON 对象")
 	}
 	var payload struct {
@@ -239,56 +240,4 @@ func renderEvidenceBlock(c *FaultCase) (string, []string) {
 		snap.To = maxT.UTC().Format(time.RFC3339)
 	}
 	return snap.RenderPrompt(0), snap.ValidateRecords()
-}
-
-// extractJSONObject 提取字符串中第一个平衡的 JSON 对象（容忍 Markdown 围栏
-// 与前后说明文字；与 diagagent 的提取语义一致）。
-func extractJSONObject(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "```") {
-		lines := strings.Split(s, "\n")
-		if len(lines) >= 2 {
-			end := len(lines) - 1
-			if strings.HasPrefix(strings.TrimSpace(lines[end]), "```") {
-				s = strings.TrimSpace(strings.Join(lines[1:end], "\n"))
-			} else {
-				s = strings.TrimSpace(strings.Join(lines[1:], "\n"))
-			}
-		}
-	}
-	i := strings.Index(s, "{")
-	if i < 0 {
-		return "", false
-	}
-	depth := 0
-	inStr, esc := false, false
-	for j := i; j < len(s); j++ {
-		ch := s[j]
-		if inStr {
-			if esc {
-				esc = false
-				continue
-			}
-			if ch == '\\' {
-				esc = true
-				continue
-			}
-			if ch == '"' {
-				inStr = false
-			}
-			continue
-		}
-		switch ch {
-		case '"':
-			inStr = true
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return s[i : j+1], true
-			}
-		}
-	}
-	return "", false
 }

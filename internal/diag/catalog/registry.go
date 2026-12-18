@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/oekit/pkg/shellx"
 )
 
 // AllTools 列出内置诊断工具（覆盖常见主机诊断面，不含需独立元数据库的纯查询类接口）。
@@ -133,7 +135,7 @@ func validateSafePath(path string) error {
 }
 
 func scriptCatFileSafe(path string) string {
-	quotedPath := shellSingleQuote(path)
+	quotedPath := shellx.Quote(path)
 	return fmt.Sprintf(`requested=%s
 resolved="$(readlink -f -- "$requested" 2>/dev/null || true)"
 case "$resolved" in
@@ -145,8 +147,4 @@ ls -l -- "$resolved" 2>/dev/null
 echo '---'
 (cat -- "$resolved" 2>/dev/null || true) | head -c 200000
 `, quotedPath)
-}
-
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }

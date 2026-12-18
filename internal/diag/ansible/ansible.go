@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+
+	"github.com/oekit/pkg/procx"
 )
 
 // DispatchConfig 控制节点通过 ansible 在目标机执行命令（单台或多台共用 SSH 参数）。
@@ -220,7 +222,7 @@ func RunAdHoc(ctx context.Context, cfg *DispatchConfig, taskDir, command string)
 	if len(wslPrefix) > 0 {
 		args = append(wslPrefix, args...)
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := procx.Command(ctx, name, args...)
 	cmd.Dir = taskDir
 	cmd.Env = append(os.Environ(), "ANSIBLE_CONFIG=ansible.cfg")
 	var stdout, stderr bytes.Buffer
@@ -255,7 +257,7 @@ func RunScript(ctx context.Context, cfg *DispatchConfig, taskDir, localScriptPat
 	if len(wslPrefix) > 0 {
 		args = append(wslPrefix, args...)
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := procx.Command(ctx, name, args...)
 	cmd.Dir = taskDir
 	cmd.Env = append(os.Environ(), "ANSIBLE_CONFIG=ansible.cfg")
 	var stdout, stderr bytes.Buffer

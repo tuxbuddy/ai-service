@@ -16,7 +16,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
-	"github.com/oekit/concurrency/async"
+	hertzsse "github.com/oekit/hertz/sse"
 	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/attachment"
@@ -262,7 +262,6 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 		}
 
 		// SSE 头（对齐上游 chat_stream 头）。
-		c.SetContentType("text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
@@ -271,37 +270,37 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 		}
 		c.SetStatusCode(consts.StatusOK)
 
-		reader, writer := io.Pipe()
-		c.SetBodyStream(reader, -1)
-		async.GoSafe(func() {
-			defer writer.Close()
-			// 首个 data prelude：session_id（对齐上游首个事件；事件名单源 chat.EventData）。
-			prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
-			_, _ = fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", chat.EventData, prelude)
-			// keepalive 注释帧（对齐上游 : keepalive）。
-			ka := time.Duration(d.KeepAliveSec) * time.Second
-			if ka <= 0 {
-				ka = 15 * time.Second
-			}
-			keepalive := time.NewTicker(ka)
-			defer keepalive.Stop()
-			for {
-				select {
-				case ev, ok := <-events:
-					if !ok {
-						return
-					}
-					data, _ := json.Marshal(ev.Data)
-					if _, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", ev.Type, data); err != nil {
-						return
-					}
-				case <-keepalive.C:
-					if _, err := fmt.Fprint(writer, ": keepalive\n\n"); err != nil {
-						return
-					}
+		stream := hertzsse.NewStream(c)
+		defer stream.Close()
+		// 首个 data prelude：session_id（对齐上游首个事件；事件名单源 chat.EventData）。
+		prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
+		if err := stream.SendRaw("", chat.EventData, prelude); err != nil {
+			return
+		}
+		// keepalive 注释帧（对齐上游 : keepalive）。
+		ka := time.Duration(d.KeepAliveSec) * time.Second
+		if ka <= 0 {
+			ka = 15 * time.Second
+		}
+		keepalive := time.NewTicker(ka)
+		defer keepalive.Stop()
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					return
 				}
+				if err := stream.Send(ev.Type, ev.Data); err != nil {
+					return
+				}
+			case <-keepalive.C:
+				if err := stream.KeepAlive(); err != nil {
+					return
+				}
+			case <-ctx.Done():
+				return
 			}
-		})
+		}
 	}
 }
 

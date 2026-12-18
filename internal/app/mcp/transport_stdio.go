@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
 )
 
 // stderrLogTailBytes is the maximum number of stderr bytes preserved
@@ -168,9 +169,9 @@ func (t *StdioTransport) monitorProcess() {
 	t.mu.Unlock()
 
 	if wasConnected && err != nil {
-		log.Warn("MCP stdio server %q exited unexpectedly: %v", t.config.ServerName, err)
+		logx.Warnf("MCP stdio server %q exited unexpectedly: %v", t.config.ServerName, err)
 		if tail := t.stderrSnapshot(); len(tail) > 0 {
-			log.Warn("MCP stdio server %q last stderr: %s", t.config.ServerName, tail)
+			logx.Warnf("MCP stdio server %q last stderr: %s", t.config.ServerName, tail)
 		}
 	}
 }
@@ -189,7 +190,7 @@ func (t *StdioTransport) logStderr() {
 		if len(line) > 0 {
 			line = trimLineEnding(line)
 			if line != "" {
-				log.Debug("[mcp:%s stderr] %s", t.config.ServerName, line)
+				logx.Debugf("[mcp:%s stderr] %s", t.config.ServerName, line)
 			}
 			t.appendStderrTail([]byte(line + "\n"))
 		}

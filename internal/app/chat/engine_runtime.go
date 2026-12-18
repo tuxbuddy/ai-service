@@ -22,9 +22,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/oagentkit/guardx/fence"
 	"github.com/oagentkit/guardx/toolfail"
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
@@ -64,13 +64,13 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 		steerSummaryLast = steer.BuildSummary(steerSteps(turn), steer.Caps{})
 		if steerSummaryLast != "" {
 			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "assistant",
 				Content: steerSummaryLast, Extra: mustJSON(map[string]any{"steered": true}),
 			}})
 		}
 		if steerInput != "" {
 			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "user", Content: steerInput,
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: steerInput,
 			}})
 		}
 		finish("steered", "", u)
@@ -123,7 +123,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 	// Load 会把这条从重建基线剥掉——模型视图只留 llmInput 增强副本。
 	if userInput != "" {
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-			MessageID: "msg_" + uuid.NewString(), Role: "user", Content: userInput,
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: userInput,
 		}}); err != nil {
 			finish("error", fmt.Sprintf("persist user message: %v", err), llm.Usage{})
 			return
@@ -171,7 +171,7 @@ func (s *Service) runLoopRuntime(ctx context.Context, out chan<- Event, req *Cha
 	// guide 预排空：持有到 Ack（幂等重投——preflight 吞掉的信号在安全点
 	// 重投，不丢输入）。轮中新到的 guide 由安全点 Poll 补排空。
 	for _, g := range s.drainGuides(sess.SessionID) {
-		t.guides = append(t.guides, rtGuide{id: "guide_" + uuid.NewString(), text: g.Text})
+		t.guides = append(t.guides, rtGuide{id: "guide_" + uidgen.UUIDWithHyphen(), text: g.Text})
 	}
 	s.setRTTurn(sess.SessionID, t)
 	defer func() {
@@ -535,7 +535,7 @@ func (c rtControl) Poll(ctx context.Context, sessionID string) ([]agentloop.Sign
 	}
 	// guide 排空入持有清单（新到的补进来；同 id 幂等重投至 Ack）。
 	for _, g := range t.s.drainGuides(sessionID) {
-		t.guides = append(t.guides, rtGuide{id: "guide_" + uuid.NewString(), text: g.Text})
+		t.guides = append(t.guides, rtGuide{id: "guide_" + uidgen.UUIDWithHyphen(), text: g.Text})
 	}
 	for i := range t.guides {
 		if !t.guides[i].acked {
@@ -549,7 +549,7 @@ func (c rtControl) Poll(ctx context.Context, sessionID string) ([]agentloop.Sign
 	// 先于取消标记处理不了的场景由 agentloop 的 cancel 优先兜底）。
 	if input, ok := t.s.takeSteerInput(sessionID); ok && input != "" {
 		if _, err := t.s.sessions.AppendMessages(ctx, sessionID, []*session.Message{{
-			MessageID: "msg_" + uuid.NewString(), Role: "user", Content: input,
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: input,
 		}}); err != nil {
 			logx.Default().Warn("persist steer takeover input failed",
 				logx.ErrKey, err, "session", sessionID)

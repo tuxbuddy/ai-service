@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/oekit/concurrency/retry"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
@@ -131,28 +133,30 @@ func (c *DiagClient) getSession(ctx context.Context, id string) (map[string]any,
 
 // waitSession 轮询到终态（对齐上游 wait_session 语义）。
 func (c *DiagClient) waitSession(ctx context.Context, id string) (map[string]any, error) {
-	deadline := time.Now().Add(c.waitTimeout)
-	tick := time.NewTicker(c.pollEvery)
-	defer tick.Stop()
-	for {
+	var last map[string]any
+	err := retry.Poll(ctx, c.pollEvery, c.waitTimeout, func() (bool, error) {
 		sess, err := c.getSession(ctx, id)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
+		last = sess
 		switch status, _ := sess["status"].(string); status {
 		case "success", "failed", "timeout", "cancelled":
-			return sess, nil
+			return true, nil
 		}
-		select {
-		case <-ctx.Done():
-			return sess, ctx.Err()
-		case <-tick.C:
-		}
-		if time.Now().After(deadline) {
-			sess["timed_out"] = true
-			return sess, nil
-		}
+		return false, nil
+	})
+	if err == nil {
+		return last, nil
 	}
+	if errors.Is(err, retry.ErrTimeout) {
+		if last == nil {
+			last = map[string]any{}
+		}
+		last["timed_out"] = true
+		return last, nil
+	}
+	return last, err
 }
 
 // DiagnoseMachineTool 发起多轮 LLM 诊断并等待最终报告。

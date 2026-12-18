@@ -17,7 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
+	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/gormx"
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
@@ -86,7 +87,7 @@ func (s *Store) Save(ctx context.Context, userID, name, mime string, data []byte
 	}
 	kind, text := ExtractText(name, mime, data)
 	f := &File{
-		ID: "att_" + uuid.NewString(), UserID: userID, Name: name, MIME: mime,
+		ID: "att_" + uidgen.UUIDWithHyphen(), UserID: userID, Name: name, MIME: mime,
 		Kind: kind, Size: int64(len(data)), Text: text,
 	}
 	f.Path = filepath.Join(s.dir, f.ID+filepath.Ext(name))
@@ -145,7 +146,7 @@ func (s *Store) List(ctx context.Context, userID string, limit int) ([]*File, er
 func (s *Store) Delete(ctx context.Context, id, userID string) error {
 	f, err := s.Get(ctx, id, userID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if gormx.IsNotFound(err) {
 			return nil
 		}
 		return err

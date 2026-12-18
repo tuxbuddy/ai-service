@@ -5,28 +5,7 @@ import (
 	"fmt"
 	"io"
 	"time"
-
-	"github.com/tuxbuddy/ai-service/internal/pkg/logger"
 )
-
-// log is the package-level logger. It is initialised lazily from the
-// global default logger at package init time so log writes never panic
-// even before SetLogger is called by the agent.
-var log *logger.Logger
-
-func init() {
-	log = logger.Default().WithModule("mcp")
-}
-
-// SetLogger overrides the package logger. The agent layer calls this
-// during start-up so MCP messages land in the same log file the rest
-// of the application uses.
-func SetLogger(l *logger.Logger) {
-	if l == nil {
-		return
-	}
-	log = l.WithModule("mcp")
-}
 
 // MaxMessageBytes caps the size of a single inbound MCP message
 // (per-line for newline-delimited transports, per-event for SSE).

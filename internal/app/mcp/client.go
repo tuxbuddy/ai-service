@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/retry"
 )
 
 // Client represents an MCP protocol client
@@ -230,14 +231,8 @@ func (c *Client) receiveLoop() {
 			}
 
 			// Exponential backoff before retry
-			backoff := baseBackoff * time.Duration(1<<min(consecutiveErrors, 6))
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-
-			select {
-			case <-time.After(backoff):
-			case <-c.ctx.Done():
+			backoff := retry.SaturatedBackoff(2*baseBackoff, maxBackoff, consecutiveErrors)
+			if err := retry.Wait(c.ctx, backoff); err != nil {
 				return
 			}
 			continue

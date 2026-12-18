@@ -18,8 +18,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/oagentkit/guardx/permgate"
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
@@ -200,12 +200,12 @@ func (s *Service) checkConfirm(ctx context.Context, tc llm.ToolCall, sess *sessi
 // askConfirm 挂起确认（confirmID + parts 片段落库 + SavePending 登记）。
 func (s *Service) askConfirm(tc llm.ToolCall, sess *session.Session, tctx *tools.ToolContext,
 	args json.RawMessage, dec permgate.Decision) (confirmVerdict, string, permgate.Decision) {
-	confirmID := "cf_" + uuid.NewString()
+	confirmID := "cf_" + uidgen.UUIDWithHyphen()
 	// 挂起标记写入消息流（持久化），确认后续跑时可回溯。
 	// parts 里同时落一份 user_confirm 片段：刷新会话时历史回放才能重建确认卡片
 	//（只写 confirm_request 的话，控制台拿不到 message/options，卡片会消失）。
 	part := UserConfirmPart(confirmID, tc.Function.Name, args, confirmScope(tc, tctx))
-	msgID := "msg_" + uuid.NewString()
+	msgID := "msg_" + uidgen.UUIDWithHyphen()
 	if _, err := s.sessions.AppendMessages(context.Background(), sess.SessionID, []*session.Message{{
 		MessageID:      msgID,
 		Role:           "assistant",

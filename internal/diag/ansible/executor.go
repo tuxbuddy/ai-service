@@ -2,11 +2,11 @@ package ansible
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/oekit/authx/uidgen"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -96,11 +96,11 @@ func (e *Executor) mergedLookup() func(string) *HostSSH {
 
 // randomTaskDir 在 workDir 下生成唯一任务目录名。
 func randomTaskDir(workDir string) (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	token, err := uidgen.RandomHexE(8)
+	if err != nil {
 		return "", fmt.Errorf("生成任务目录: %w", err)
 	}
-	dir := filepath.Join(workDir, "task-"+hex.EncodeToString(b[:]))
+	dir := filepath.Join(workDir, "task-"+token)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

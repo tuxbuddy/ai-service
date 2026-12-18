@@ -5,12 +5,12 @@
 package embed
 
 import (
-	"bytes"
+	"github.com/oekit/pkg/httpjson"
+
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -99,28 +99,25 @@ func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/embeddings", bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	resp, err := httpjson.DoRaw(ctx, c.hc, httpjson.Request{
+		Method: http.MethodPost,
+		URL:    c.baseURL + "/embeddings",
+		Body:   payload,
+		Header: func(h http.Header) {
+			h.Set("Content-Type", "application/json")
+			if c.apiKey != "" {
+				h.Set("Authorization", "Bearer "+c.apiKey)
+			}
+		},
+	}, 32<<20)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("embedding http %d: %s", resp.StatusCode, clip(string(body), 200))
+		return nil, fmt.Errorf("embedding http %d: %s", resp.StatusCode, clip(string(resp.Body), 200))
 	}
 	var parsed embedResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := json.Unmarshal(resp.Body, &parsed); err != nil {
 		return nil, fmt.Errorf("embedding decode: %w", err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
