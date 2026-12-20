@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION} 
     CGO_ENABLED=0 go build -trimpath -o /out/diaglite ./cmd/diaglite && \
     CGO_ENABLED=0 go build -trimpath -o /out/diagagent ./cmd/diagagent
 
-FROM alpine:3.19
+FROM alpine:3.25
 RUN apk --no-cache add ca-certificates tzdata && \
     addgroup -S ai && adduser -S ai -G ai && \
     mkdir -p /var/lib/ai-service && chown ai:ai /var/lib/ai-service
