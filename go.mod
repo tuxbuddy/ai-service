@@ -22,7 +22,7 @@ require (
 	github.com/oekit/logx v0.15.1
 	github.com/oekit/metrics v0.4.4
 	github.com/oekit/middleware v0.31.0
-	github.com/oekit/pkg v0.83.0
+	github.com/oekit/pkg v0.84.0
 	github.com/oekit/redisx v0.20.2
 	github.com/oekit/tracing v0.7.0
 	github.com/redis/go-redis/v9 v9.24.1
