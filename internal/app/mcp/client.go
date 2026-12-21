@@ -160,6 +160,8 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 
 		return nil
 
+	case <-c.ctx.Done():
+		return fmt.Errorf("client closed: %w", c.ctx.Err())
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -227,6 +229,9 @@ func (c *Client) receiveLoop() {
 				case c.errChan <- fmt.Errorf("MCP server connection lost after %d consecutive errors, giving up", consecutiveErrors):
 				default:
 				}
+				// Cancel the client context so in-flight Call()s fail fast
+				// instead of waiting forever for a response that cannot arrive.
+				c.cancel()
 				return // Exit the loop - connection is considered dead
 			}
 
