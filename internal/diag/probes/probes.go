@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
 )
 
 // manage-service REST 路径。
@@ -295,7 +296,8 @@ func truncateStr(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "...(truncated)"
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "...(truncated)"
 }
 
 // ListTemplates 拉取控制面白名单模板目录（风险/能力/时长约束以控制面为准）。

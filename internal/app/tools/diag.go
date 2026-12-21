@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
 
 	"github.com/oekit/concurrency/retry"
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -116,7 +117,8 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "..."
 }
 
 // createSession POST /v1/agent/sessions。

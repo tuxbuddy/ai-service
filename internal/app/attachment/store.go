@@ -19,6 +19,7 @@ import (
 
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/gormx"
+	"github.com/oekit/pkg/stringx"
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
@@ -184,7 +185,8 @@ func ExtractText(name, mime string, data []byte) (kind, text string) {
 		return "binary", ""
 	}
 	if len(data) > MaxTextBytes {
-		data = data[:MaxTextBytes]
+		cut, _ := stringx.TruncBytes(string(data), MaxTextBytes)
+		data = []byte(cut)
 	}
 	if !utf8.Valid(data) {
 		return "binary", ""
@@ -203,7 +205,9 @@ func looksText(name, mime string, data []byte) bool {
 	if textExts[filepath.Ext(name)] {
 		return true
 	}
-	// 无扩展名/未知 MIME：前 4KB 无 NUL 且 UTF-8 可解码即按文本处理。
+	// 无扩展名/未知 MIME：前 4KB 无 NUL 且全文 UTF-8 可解码即按文本处理。
+	// UTF-8 校验必须用全文：只在 4096 字节处切 probe 会把跨边界的多字节
+	// 字符截成半截，合法中文文本会被误判为 binary。
 	probe := data
 	if len(probe) > 4096 {
 		probe = probe[:4096]
@@ -211,7 +215,7 @@ func looksText(name, mime string, data []byte) bool {
 	if bytes.IndexByte(probe, 0) >= 0 {
 		return false
 	}
-	return utf8.Valid(probe)
+	return utf8.Valid(data)
 }
 
 func sanitizeName(name string) string {

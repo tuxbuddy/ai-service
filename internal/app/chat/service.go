@@ -543,7 +543,8 @@ func (s *Service) attachmentBlock(ctx context.Context, ids []string, userID stri
 			body = "（二进制附件，未解析文本）"
 		}
 		if len(body) > 32<<10 {
-			body = body[:32<<10] + "\n…（已截断）"
+			cut, _ := stringx.TruncBytes(body, 32<<10)
+			body = cut + "\n…（已截断）"
 		}
 		if total+len(body) > 96<<10 {
 			break
@@ -1344,8 +1345,8 @@ func ConfirmPrompt(name, args string) string {
 		return "即将执行 " + name + "，是否允许？"
 	}
 	const maxArgs = 200
-	if len(args) > maxArgs {
-		args = args[:maxArgs] + "…"
+	if cut, truncated := stringx.TruncBytes(args, maxArgs); truncated {
+		args = cut + "…"
 	}
 	return "即将执行 " + name + "，参数：" + args + "。是否允许？"
 }

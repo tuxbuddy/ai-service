@@ -77,7 +77,7 @@ func truncateToolResult(result string) string {
 		return string(b)
 	}
 	if len(result) > toolResultLimit {
-		return result[:toolResultLimit]
+		return clipString(result, toolResultLimit)
 	}
 	return result
 }

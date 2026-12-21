@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
 )
 
 // manage-service REST 路径（internal/transport/http/parity/bpf_telemetry.go 同源）。
@@ -135,7 +136,8 @@ func truncateStr(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "...(truncated)"
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "...(truncated)"
 }
 
 // ---- 上游行结构（对齐 manage-service repo/db/model/bpf_telemetry.go 的 JSON 形态）----
