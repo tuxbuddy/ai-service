@@ -4,10 +4,10 @@
 package llm
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,8 +15,16 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/pkg/sse"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
+)
+
+const (
+	// llmErrorBodyLimit 上游错误响应体读取上限（错误文案只需状态码与短错误体）。
+	llmErrorBodyLimit = 4096
+	// maxNonStreamResponseBytes 非流式响应体上限（8MiB，远大于正常对话/工具参数）。
+	maxNonStreamResponseBytes = 8 << 20
 )
 
 // Message 对话消息。ToolCalls 非空表示 assistant 发起的工具调用；
@@ -200,7 +208,7 @@ func (c *Client) do(ctx context.Context, req *ChatRequest, stream bool) (*http.R
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, llmErrorBodyLimit))
 		return nil, fmt.Errorf("llm upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
 	}
 	return resp, nil
@@ -224,7 +232,16 @@ func (c *Client) Complete(ctx context.Context, req *ChatRequest) (*ChatResponse,
 		} `json:"choices"`
 		Usage Usage `json:"usage"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+	// 非流式响应必须有上限：异常/恶意上游返回超大 JSON 时不能把进程
+	// 内存打爆（流式面已有 SSE frame 边界，非流式此前是 json.Decoder 直读）。
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxNonStreamResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read llm response: %w", err)
+	}
+	if len(raw) > maxNonStreamResponseBytes {
+		return nil, fmt.Errorf("llm response exceeds %d bytes", maxNonStreamResponseBytes)
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, fmt.Errorf("decode llm response: %w", err)
 	}
 	out := &ChatResponse{Usage: wire.Usage}
@@ -250,20 +267,35 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 		defer resp.Body.Close()
 		defer close(ch)
 		acc := newStreamAccumulator()
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data:") {
+		frames := sse.NewFrameReader(resp.Body)
+		for {
+			frame, err := frames.ReadFrame()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				select {
+				case ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("read llm stream: %w", err)}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			if !frame.HasData {
 				continue
 			}
-			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			data := strings.TrimSpace(frame.Data)
+			if data == "" {
+				continue
+			}
 			if data == "[DONE]" {
 				break
 			}
 			var chunk streamChunk
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-				ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("decode stream chunk: %w", err)}
+				select {
+				case ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("decode stream chunk: %w", err)}:
+				case <-ctx.Done():
+				}
 				return
 			}
 			for _, ev := range acc.consume(&chunk) {
@@ -280,13 +312,6 @@ func (c *Client) Stream(ctx context.Context, req *ChatRequest) (<-chan StreamEve
 					return
 				}
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case ch <- StreamEvent{Kind: "error", Err: fmt.Errorf("read llm stream: %w", err)}:
-			case <-ctx.Done():
-			}
-			return
 		}
 		for _, ev := range acc.finish() {
 			select {

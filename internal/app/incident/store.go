@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/gormx"
 	"github.com/oekit/logx"
 	"gorm.io/gorm"
 
@@ -435,7 +436,7 @@ func (s *Store) UpsertBySource(ctx context.Context, c *Case) (*Case, error) {
 	err := s.db.WithContext(ctx).
 		Where("source_type = ? AND source_id = ?", c.SourceType, c.SourceID).
 		First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if gormx.IsNotFound(err) {
 		row := toRow(c)
 		if err := s.db.WithContext(ctx).Create(row).Error; err != nil {
 			return nil, err

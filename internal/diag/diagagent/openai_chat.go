@@ -1,11 +1,11 @@
 package diagagent
 
 import (
-	"bytes"
+	"github.com/oekit/pkg/httpjson"
+
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -84,23 +84,21 @@ func (c *OpenAIChat) Completions(ctx context.Context, messages []ChatMessage) (s
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	resp, err := httpjson.DoRaw(ctx, c.Client, httpjson.Request{
+		Method: http.MethodPost,
+		URL:    url,
+		Body:   raw,
+		Header: func(h http.Header) {
+			h.Set("Authorization", "Bearer "+c.APIKey)
+			h.Set("Content-Type", "application/json")
+		},
+	}, 4<<20)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.Client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", fmt.Errorf("read llm response: %w", err)
-	}
+	out := resp.Body
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("llm HTTP %s: %s", resp.Status, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("llm HTTP %d %s: %s", resp.StatusCode, http.StatusText(resp.StatusCode), strings.TrimSpace(string(out)))
 	}
 	var parsed chatCompletionsResponse
 	if err := json.Unmarshal(out, &parsed); err != nil {

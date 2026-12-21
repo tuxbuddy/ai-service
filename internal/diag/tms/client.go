@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
+
 	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 )
 
@@ -226,5 +228,6 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "...(truncated)"
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "...(truncated)"
 }

@@ -3,12 +3,17 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
+
+	"github.com/oekit/concurrency/retry"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
@@ -66,31 +71,36 @@ func (c *DiagClient) do(ctx context.Context, base, method, path string, body io.
 // doRaw 执行请求并返回原始 JSON 响应体（结构化消费方——incident-case 导出
 // 等——需要保留字段类型，不走 map[string]any 中转）。
 func (c *DiagClient) doRaw(ctx context.Context, base, method, path string, body io.Reader) (json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
-	if err != nil {
-		return nil, err
-	}
+	var payload []byte
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if c.authHeader != "" {
-		if k, v, ok := strings.Cut(c.authHeader, ":"); ok {
-			req.Header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+		var err error
+		payload, err = io.ReadAll(body)
+		if err != nil {
+			return nil, err
 		}
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp, err := httpjson.DoRaw(ctx, c.httpClient, httpjson.Request{
+		Method: method,
+		URL:    base + path,
+		Body:   payload,
+		Header: func(h http.Header) {
+			if body != nil {
+				h.Set("Content-Type", "application/json")
+			}
+			if c.authHeader != "" {
+				if k, v, ok := strings.Cut(c.authHeader, ":"); ok {
+					h.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+				}
+			}
+		},
+	}, 1<<20)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("diag upstream %s%s: status %d: %s", base, path, resp.StatusCode, truncate(string(raw), 300))
+		return nil, fmt.Errorf("diag upstream %s%s: status %d: %s", base, path, resp.StatusCode, truncate(string(resp.Body), 300))
 	}
-	return json.RawMessage(raw), nil
+	return json.RawMessage(resp.Body), nil
 }
 
 // SessionJSON 按 ID 拉取 diagagent 会话原始 JSON（incident-case 导出用）。
@@ -107,7 +117,8 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "..."
 }
 
 // createSession POST /v1/agent/sessions。
@@ -131,28 +142,30 @@ func (c *DiagClient) getSession(ctx context.Context, id string) (map[string]any,
 
 // waitSession 轮询到终态（对齐上游 wait_session 语义）。
 func (c *DiagClient) waitSession(ctx context.Context, id string) (map[string]any, error) {
-	deadline := time.Now().Add(c.waitTimeout)
-	tick := time.NewTicker(c.pollEvery)
-	defer tick.Stop()
-	for {
+	var last map[string]any
+	err := retry.Poll(ctx, c.pollEvery, c.waitTimeout, func() (bool, error) {
 		sess, err := c.getSession(ctx, id)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
+		last = sess
 		switch status, _ := sess["status"].(string); status {
 		case "success", "failed", "timeout", "cancelled":
-			return sess, nil
+			return true, nil
 		}
-		select {
-		case <-ctx.Done():
-			return sess, ctx.Err()
-		case <-tick.C:
-		}
-		if time.Now().After(deadline) {
-			sess["timed_out"] = true
-			return sess, nil
-		}
+		return false, nil
+	})
+	if err == nil {
+		return last, nil
 	}
+	if errors.Is(err, retry.ErrTimeout) {
+		if last == nil {
+			last = map[string]any{}
+		}
+		last["timed_out"] = true
+		return last, nil
+	}
+	return last, err
 }
 
 // DiagnoseMachineTool 发起多轮 LLM 诊断并等待最终报告。

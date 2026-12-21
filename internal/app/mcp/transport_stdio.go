@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
 )
 
 // stderrLogTailBytes is the maximum number of stderr bytes preserved
@@ -168,9 +169,9 @@ func (t *StdioTransport) monitorProcess() {
 	t.mu.Unlock()
 
 	if wasConnected && err != nil {
-		log.Warn("MCP stdio server %q exited unexpectedly: %v", t.config.ServerName, err)
+		logx.Warnf("MCP stdio server %q exited unexpectedly: %v", t.config.ServerName, err)
 		if tail := t.stderrSnapshot(); len(tail) > 0 {
-			log.Warn("MCP stdio server %q last stderr: %s", t.config.ServerName, tail)
+			logx.Warnf("MCP stdio server %q last stderr: %s", t.config.ServerName, tail)
 		}
 	}
 }
@@ -183,16 +184,51 @@ func (t *StdioTransport) logStderr() {
 		return
 	}
 
-	br := bufio.NewReader(t.stderr)
-	for {
-		line, err := br.ReadString('\n')
-		if len(line) > 0 {
-			line = trimLineEnding(line)
-			if line != "" {
-				log.Debug("[mcp:%s stderr] %s", t.config.ServerName, line)
-			}
-			t.appendStderrTail([]byte(line + "\n"))
+	readStderrLines(t.stderr, func(line string) {
+		if line != "" {
+			logx.Debugf("[mcp:%s stderr] %s", t.config.ServerName, line)
 		}
+		t.appendStderrTail([]byte(line + "\n"))
+	})
+}
+
+// maxStderrLineBytes 单行 stderr 保留上限：子进程持续输出无换行巨量 stderr
+// 时不能无限增长内存（此前 ReadString('\\n') 会一直攒到换行为止）。
+const maxStderrLineBytes = 4 << 10
+
+// readStderrLines 逐行读取 stderr，超长行只保留前缀并丢弃直到换行的剩余部分。
+func readStderrLines(r io.Reader, emit func(line string)) {
+	br := bufio.NewReaderSize(r, 4096)
+	line := make([]byte, 0, 256)
+	lineTruncated := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if len(line) < maxStderrLineBytes {
+				take := maxStderrLineBytes - len(line)
+				if len(frag) < take {
+					take = len(frag)
+				}
+				line = append(line, frag[:take]...)
+				if take < len(frag) {
+					lineTruncated = true
+				}
+			} else {
+				lineTruncated = true
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if len(line) > 0 || err == nil {
+			text := trimLineEnding(string(line))
+			if lineTruncated {
+				text += "…(stderr line truncated)"
+			}
+			emit(text)
+		}
+		line = line[:0]
+		lineTruncated = false
 		if err != nil {
 			return
 		}

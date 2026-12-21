@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/httpjson"
+	"github.com/oekit/pkg/stringx"
 )
 
 // manage-service REST 路径（internal/transport/http/parity/bpf_telemetry.go 同源）。
@@ -105,28 +107,24 @@ func (e *EnvelopeError) Error() string {
 
 // do 执行请求并解包信封 data 字段。
 func (c *Client) do(ctx context.Context, method, subPath string) (json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/"+subPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.http.Do(req)
+	resp, err := httpjson.DoRaw(ctx, c.http, httpjson.Request{
+		Method: method,
+		URL:    c.baseURL + "/" + subPath,
+		Header: func(h http.Header) {
+			if c.token != "" {
+				h.Set("Authorization", "Bearer "+c.token)
+			}
+		},
+	}, respLimit)
 	if err != nil {
 		return nil, fmt.Errorf("manage 请求失败: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, respLimit))
-	if err != nil {
-		return nil, fmt.Errorf("manage 读取响应失败: %w", err)
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("manage HTTP %d: %s", resp.StatusCode, truncateStr(string(raw), 512))
+		return nil, fmt.Errorf("manage HTTP %d: %s", resp.StatusCode, truncateStr(string(resp.Body), 512))
 	}
 	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(raw), 512))
+	if err := json.Unmarshal(resp.Body, &env); err != nil {
+		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(resp.Body), 512))
 	}
 	if env.Code != 0 {
 		return nil, &EnvelopeError{Code: env.Code, Message: env.Message}
@@ -138,7 +136,8 @@ func truncateStr(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "...(truncated)"
+	out, _ := stringx.TruncBytes(s, n)
+	return out + "...(truncated)"
 }
 
 // ---- 上游行结构（对齐 manage-service repo/db/model/bpf_telemetry.go 的 JSON 形态）----

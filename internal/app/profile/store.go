@@ -3,9 +3,8 @@ package profile
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 
+	"github.com/oekit/gormx"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 	"gorm.io/gorm"
@@ -107,7 +106,7 @@ func (s *Store) Get(ctx context.Context, name string) (*Profile, error) {
 	}
 	var row model.AgentProfile
 	err := s.db.WithContext(ctx).Where("name = ?", name).First(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if gormx.IsNotFound(err) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -126,7 +125,7 @@ func (s *Store) Create(ctx context.Context, p *Profile) error {
 	}
 	m := fromDomain(p)
 	if err := s.db.WithContext(ctx).Create(m).Error; err != nil {
-		if isDuplicate(err) {
+		if gormx.IsUniqueViolation(err) {
 			return ErrDuplicate
 		}
 		return err
@@ -170,16 +169,4 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	return nil
-}
-
-// isDuplicate 唯一键冲突判（方言差异：sqlite/mysql/pg 的重复键文案不同，
-// 统一按 gorm.ErrDuplicatedKey 兜底 + 文本包含兜底）。
-func isDuplicate(err error) bool {
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "UNIQUE constraint failed") ||
-		strings.Contains(msg, "duplicate key") ||
-		strings.Contains(msg, "Duplicate entry")
 }

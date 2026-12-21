@@ -20,10 +20,19 @@ import (
 // 不覆盖：加密 PDF、扫描件（图片）、对象流内的跨流字体程序（提取不到就返回空）。
 // 提取失败不是错误：kind 仍是 pdf，前端提示"未能提取正文"，避免谎称已解析。
 
-const maxPDFStreams = 400
+const (
+	maxPDFStreams = 400
+	// maxPDFDecodedBytes 单份 PDF 所有内容流累计解压上限（16MiB）：
+	// 单流 8MiB 上限 × 400 流理论可达 3.2GiB，会打爆内存。
+	maxPDFDecodedBytes int64 = 16 << 20
+)
 
 func pdfText(data []byte) string {
-	streams := pdfStreams(data)
+	return pdfTextWithLimit(data, maxPDFDecodedBytes)
+}
+
+func pdfTextWithLimit(data []byte, maxDecoded int64) string {
+	streams := pdfStreamsWithLimit(data, maxDecoded)
 	if len(streams) == 0 {
 		return ""
 	}
@@ -43,7 +52,12 @@ func pdfText(data []byte) string {
 
 // pdfStreams 找出所有可解码的内容流。
 func pdfStreams(data []byte) [][]byte {
+	return pdfStreamsWithLimit(data, maxPDFDecodedBytes)
+}
+
+func pdfStreamsWithLimit(data []byte, maxDecoded int64) [][]byte {
 	var out [][]byte
+	var total int64
 	rest := data
 	for len(out) < maxPDFStreams {
 		i := bytes.Index(rest, []byte("stream"))
@@ -64,13 +78,30 @@ func pdfStreams(data []byte) [][]byte {
 		if len(raw) == 0 || len(raw) > 4<<20 {
 			continue
 		}
-		if decoded := inflate(raw); len(decoded) > 0 {
+		if maxDecoded > 0 && total >= maxDecoded {
+			break
+		}
+		limit := int64(8 << 20)
+		if maxDecoded > 0 {
+			if rem := maxDecoded - total; rem < limit {
+				limit = rem
+			}
+			if limit <= 0 {
+				break
+			}
+		}
+		if decoded := inflateLimited(raw, limit); len(decoded) > 0 {
+			total += int64(len(decoded))
 			out = append(out, decoded)
 			continue
 		}
 		// 未压缩文本流（少数生成器会这样写）。
 		if bytes.Contains(raw, []byte("Tj")) || bytes.Contains(raw, []byte("TJ")) ||
 			bytes.Contains(raw, []byte("beginbfchar")) || bytes.Contains(raw, []byte("beginbfrange")) {
+			if maxDecoded > 0 && int64(len(raw)) > maxDecoded-total {
+				continue
+			}
+			total += int64(len(raw))
 			out = append(out, raw)
 		}
 	}
@@ -78,17 +109,30 @@ func pdfStreams(data []byte) [][]byte {
 }
 
 func inflate(raw []byte) []byte {
+	return inflateLimited(raw, 8<<20)
+}
+
+func inflateLimited(raw []byte, limit int64) []byte {
+	if limit <= 0 {
+		return nil
+	}
 	if zr, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
 		defer zr.Close()
 		buf := new(bytes.Buffer)
-		if _, err := buf.ReadFrom(io.LimitReader(zr, 8<<20)); err == nil && buf.Len() > 0 {
+		if _, err := buf.ReadFrom(io.LimitReader(zr, limit+1)); err == nil && buf.Len() > 0 {
+			if int64(buf.Len()) > limit {
+				return buf.Bytes()[:limit]
+			}
 			return buf.Bytes()
 		}
 	}
 	fr := flate.NewReader(bytes.NewReader(raw))
 	defer fr.Close()
 	buf := new(bytes.Buffer)
-	if _, err := buf.ReadFrom(io.LimitReader(fr, 8<<20)); err == nil && buf.Len() > 0 {
+	if _, err := buf.ReadFrom(io.LimitReader(fr, limit+1)); err == nil && buf.Len() > 0 {
+		if int64(buf.Len()) > limit {
+			return buf.Bytes()[:limit]
+		}
 		return buf.Bytes()
 	}
 	return nil

@@ -29,6 +29,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 // toolResultLimit 是回灌给模型的单个工具结果上限（字节）。
@@ -75,7 +77,7 @@ func truncateToolResult(result string) string {
 		return string(b)
 	}
 	if len(result) > toolResultLimit {
-		return result[:toolResultLimit]
+		return clipString(result, toolResultLimit)
 	}
 	return result
 }
@@ -245,10 +247,8 @@ func truncateHint(env map[string]any) string {
 	return b.String()
 }
 
-// clipString 按字节截取（半个汉字交由 json.Marshal 换成 U+FFFD）。
+// clipString 按字节预算截断（rune 对齐，不产生非法 UTF-8 尾字节）。
 func clipString(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
+	out, _ := stringx.TruncBytes(s, n)
+	return out
 }

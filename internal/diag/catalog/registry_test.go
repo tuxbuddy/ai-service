@@ -3,6 +3,8 @@ package catalog
 import (
 	"strings"
 	"testing"
+
+	"github.com/oekit/pkg/shellx"
 )
 
 func TestResolveRejectsBacktickParams(t *testing.T) {
@@ -64,10 +66,10 @@ func TestCatFileSafeResolvesPathBeforeReading(t *testing.T) {
 	}
 }
 
-func TestShellSingleQuoteEscapesEmbeddedQuotes(t *testing.T) {
-	got := shellSingleQuote("/tmp/a'b")
+func TestShellQuoteEscapesEmbeddedQuotes(t *testing.T) {
+	got := shellx.Quote("/tmp/a'b")
 	want := "'/tmp/a'\\''b'"
 	if got != want {
-		t.Fatalf("shellSingleQuote() = %q, want %q", got, want)
+		t.Fatalf("shellx.Quote() = %q, want %q", got, want)
 	}
 }

@@ -19,7 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/oekit/pkg/stringx"
+
+	"github.com/oekit/authx/uidgen"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
 	"github.com/tuxbuddy/ai-service/internal/diag/probes"
@@ -109,7 +111,7 @@ func IsValidVerificationStatus(s string) bool {
 }
 
 // newCaseID 案例主键（case_ 前缀 + uuid，与附件 att_ 形态对齐）。
-func newCaseID() string { return "case_" + uuid.NewString() }
+func newCaseID() string { return "case_" + uidgen.UUIDWithHyphen() }
 
 // RefreshStages 按字段实际内容重算 StagesCompleted 与 Partial（单源：
 // 创建/更新/导出/归档都走这里，阶段标注不会与字段内容脱节）。
@@ -574,8 +576,8 @@ func missingStages(c *Case) []string {
 // clip 按 rune 截断（超长加省略号），空串原样返回。
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
 	return s
 }

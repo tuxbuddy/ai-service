@@ -1,13 +1,12 @@
 package diagagent
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
@@ -130,11 +129,7 @@ func (st *SessionStore) evictExpired() {
 }
 
 func newSessionID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
+	return uidgen.RandomHexE(16)
 }
 
 // Create 登记 pending 会话并返回 ID。

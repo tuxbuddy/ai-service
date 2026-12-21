@@ -90,7 +90,8 @@ func Open(cfg *conf.DatabaseConfig) (*gorm.DB, error) {
 				}
 			}
 		}
-		db, err = sqlitedrv.Open(sqliteDSN(path))
+		db, err = sqlitedrv.Open(sqliteDSN(path),
+			gormx.WithConnectionPool(sqliteMaxOpenConns, sqliteMaxOpenConns, 0))
 	default:
 		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}

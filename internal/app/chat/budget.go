@@ -21,6 +21,7 @@ import (
 	"github.com/oagentkit/textx/compact"
 	"github.com/oagentkit/textx/conversation"
 	"github.com/oagentkit/textx/spill"
+	"github.com/oagentkit/textx/textutil"
 	"github.com/oekit/pkg/pathx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/llm"
@@ -34,10 +35,7 @@ const outputReserve = 2048
 // estimateTokens 确定性估算：中文 ~1.5 char/token、英文 ~4 char/token 的
 // 折中口径 chars/3（不引 tokenizer，纯启发式；纪律：永不与 provider 报数对账）。
 func estimateTokens(s string) int {
-	if s == "" {
-		return 0
-	}
-	return (len([]rune(s)) + 2) / 3
+	return textutil.EstTokensOf(s)
 }
 
 // contextBudget 是一次 buildMessages 的分段计量结果。

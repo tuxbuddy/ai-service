@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/google/uuid"
+	"github.com/oekit/authx/uidgen"
 	rtchat "github.com/yi-nology/goagent-runtime/chat"
 
 	"github.com/oagentkit/agent/roundguard"
@@ -145,7 +145,7 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 				tc.ID, tc.Function.Name, denyMsg, dec.RuleID, dec.Reason)})
 			// 工具元数据落库（issue #13）：拒绝未执行 → duration 0，字段仍非 null。
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "tool",
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool",
 				Content: denyMsg,
 				Extra: mustJSON(ToolMeta{
 					ToolCallID: tc.ID, Name: tc.Function.Name, Denied: true,
@@ -175,7 +175,7 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 		//（issue #13：会话详情要能直接做工具耗时归因）。
 		content := result + modelHint
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-			MessageID: "msg_" + uuid.NewString(), Role: "tool",
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool",
 			Content: content,
 			Extra: mustJSON(ToolMeta{
 				ToolCallID: tc.ID, Name: tc.Function.Name,

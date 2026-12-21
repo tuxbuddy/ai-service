@@ -2,8 +2,6 @@ package task
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/catalog"
@@ -106,11 +105,7 @@ type CreateRequest struct {
 }
 
 func randomID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
+	return uidgen.RandomHexE(16)
 }
 
 func (s *Service) resolveHosts(req CreateRequest) ([]string, error) {

@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 // 质量分级（Evidence Contract）：有效 / 采样过期 / 能力不支持 / 采集出错。
@@ -338,8 +340,11 @@ func (s *Snapshot) RenderPrompt(maxChars int) string {
 	}
 
 	out := b.String()
-	if maxChars > 0 && len(out) > maxChars {
-		out = out[:maxChars] + fmt.Sprintf("\n...（证据块截断，原始 %d 字符；完整记录可通过 manage_collect_kernel_evidence 工具按 kind/severity 过滤拉取）", len(out))
+	if maxChars > 0 {
+		origLen := len(out)
+		if truncated, cut := stringx.TruncBytes(out, maxChars); cut {
+			out = truncated + fmt.Sprintf("\n...（证据块截断，原始 %d 字符；完整记录可通过 manage_collect_kernel_evidence 工具按 kind/severity 过滤拉取）", origLen)
+		}
 	}
 	return out
 }

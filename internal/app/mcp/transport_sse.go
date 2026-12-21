@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -14,6 +13,9 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/retry"
+	"github.com/oekit/logx"
+	"github.com/oekit/pkg/sse"
 )
 
 // SSETransport implements Transport for SSE (Server-Sent Events) communication
@@ -27,7 +29,7 @@ type SSETransport struct {
 	// separate because it needs Timeout=0 for the long-lived stream.
 	sendClient *http.Client
 	resp       *http.Response
-	reader     *bufio.Reader
+	frames     *sse.FrameReader
 	mu         sync.Mutex
 	connected  bool
 	closed     bool
@@ -120,7 +122,7 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 	if t.resp != nil && t.resp.Body != nil {
 		_ = t.resp.Body.Close()
 		t.resp = nil
-		t.reader = nil
+		t.frames = nil
 	}
 	t.connected = false
 	t.closed = false
@@ -176,7 +178,7 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 			return fmt.Errorf("unexpected status code: %d", result.resp.StatusCode)
 		}
 		t.resp = result.resp
-		t.reader = bufio.NewReader(result.resp.Body)
+		t.frames = sse.NewFrameReader(result.resp.Body)
 	case <-ctx.Done():
 		// Cancel the request by closing the client's idle connections
 		t.client.CloseIdleConnections()
@@ -219,8 +221,12 @@ func (t *SSETransport) Reconnect(ctx context.Context) error {
 		interval = 30 * time.Second
 	}
 
-	backoff := time.Second
-	for {
+	return retry.Do(ctx, retry.Config{
+		Attempts:    retry.UnboundedAttempts,
+		Delay:       time.Second,
+		MaxDelay:    interval,
+		Exponential: true,
+	}, func(attempt int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -232,17 +238,9 @@ func (t *SSETransport) Reconnect(ctx context.Context) error {
 			t.startHeartbeat(hb)
 			return nil
 		}
-		log.Warn("SSE reconnect to %s failed: %v; retrying in %s", t.config.URL, err, backoff)
-		select {
-		case <-time.After(backoff):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		backoff *= 2
-		if backoff > interval {
-			backoff = interval
-		}
-	}
+		logx.Warnf("SSE reconnect to %s failed (attempt %d): %v", t.config.URL, attempt, err)
+		return err
+	})
 }
 
 // startHeartbeat launches a keep-alive watcher goroutine. Every
@@ -282,7 +280,7 @@ func (t *SSETransport) startHeartbeat(interval time.Duration) {
 				if time.Since(last) < staleThreshold {
 					continue
 				}
-				log.Warn("SSE stream to %s stale (no data for %s); attempting reconnect",
+				logx.Warnf("SSE stream to %s stale (no data for %s); attempting reconnect",
 					t.config.URL, time.Since(last))
 				// Reconnect uses a context tied to the watcher lifecycle:
 				// it stops retrying when heartbeatDone is closed (i.e. Close()).
@@ -309,44 +307,28 @@ func (t *SSETransport) startHeartbeat(interval time.Duration) {
 func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 	endpointChan := make(chan string, 1)
 	errChan := make(chan error, 1)
+	t.mu.Lock()
+	frames := t.frames
+	t.mu.Unlock()
 
 	async.GoSafe(func() {
-		var eventType string
-		var data []string
-
 		for {
-			line, err := t.reader.ReadString('\n')
+			frame, err := frames.ReadFrame()
 			if err != nil {
 				select {
-				case errChan <- fmt.Errorf("failed to read line: %w", err):
+				case errChan <- fmt.Errorf("failed to read frame: %w", err):
 				case <-ctx.Done():
 				}
 				return
 			}
-
-			line = strings.TrimRight(line, "\r\n")
-
-			// Empty line indicates end of event
-			if line == "" {
-				if eventType == "endpoint" && len(data) > 0 {
-					select {
-					case endpointChan <- strings.Join(data, "\n"):
-					case <-ctx.Done():
-					}
-					return
-				}
-				eventType = ""
-				data = nil
+			if frame.Type != "endpoint" || !frame.HasData {
 				continue
 			}
-
-			if strings.HasPrefix(line, "event:") {
-				eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			} else if strings.HasPrefix(line, "data:") {
-				value := strings.TrimPrefix(line, "data:")
-				value = strings.TrimSpace(value)
-				data = append(data, value)
+			select {
+			case endpointChan <- frame.Data:
+			case <-ctx.Done():
 			}
+			return
 		}
 	})
 
@@ -363,14 +345,9 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 		return err
 	case <-ctx.Done():
 		// Close the response body to unblock the goroutine that is
-		// blocked on t.reader.ReadString('\n') inside the parser loop
-		// above. Without this, the goroutine remains blocked even after
-		// ctx is cancelled — the outer select returns but the goroutine
-		// keeps waiting for SSE data that will never arrive, leaking
-		// until Connect() eventually closes the body. Closing here makes
-		// the cleanup self-contained and immediate. The subsequent
-		// t.resp.Body.Close() in Connect() is a safe no-op on an
-		// already-closed body.
+		// blocked reading t.frames. Without this, the goroutine remains
+		// blocked even after ctx is cancelled — the outer select returns
+		// but the parser keeps waiting for SSE data that will never arrive.
 		if t.resp != nil && t.resp.Body != nil {
 			_ = t.resp.Body.Close()
 		}
@@ -423,7 +400,7 @@ func (t *SSETransport) Send(ctx context.Context, message []byte) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, mcpErrorBodyLimit))
 		return fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
 	}
 
@@ -442,22 +419,19 @@ func (t *SSETransport) Send(ctx context.Context, message []byte) error {
 // bounded by the lifetime of the transport.
 func (t *SSETransport) Receive(ctx context.Context) ([]byte, error) {
 	t.mu.Lock()
-	reader := t.reader
+	frames := t.frames
 	connected := t.connected
 	closed := t.closed
 	t.mu.Unlock()
 
-	if !connected || closed {
+	if !connected || closed || frames == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 
-	type lineResult struct {
-		line string
-		err  error
+	type frameResult struct {
+		frame sse.Frame
+		err   error
 	}
-
-	var data []string
-	totalSize := 0
 
 	for {
 		// Fast path: bail out before launching a goroutine if ctx is
@@ -466,13 +440,13 @@ func (t *SSETransport) Receive(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 
-		ch := make(chan lineResult, 1)
+		ch := make(chan frameResult, 1)
 		async.GoSafe(func() {
-			s, err := reader.ReadString('\n')
-			ch <- lineResult{s, err}
+			f, err := frames.ReadFrame()
+			ch <- frameResult{f, err}
 		})
 
-		var line string
+		var frame sse.Frame
 		select {
 		case r := <-ch:
 			if r.err != nil {
@@ -482,12 +456,12 @@ func (t *SSETransport) Receive(ctx context.Context) ([]byte, error) {
 				if wasClosed {
 					return nil, fmt.Errorf("connection closed")
 				}
-				return nil, fmt.Errorf("failed to read line: %w", r.err)
+				return nil, fmt.Errorf("failed to read frame: %w", r.err)
 			}
-			line = strings.TrimRight(r.line, "\r\n")
+			frame = r.frame
 		case <-ctx.Done():
 			// Close the response body to unblock the goroutine that may
-			// still be blocked in reader.ReadString; otherwise it leaks
+			// still be blocked in frames.ReadFrame; otherwise it leaks
 			// when the caller cancels ctx. http.Response bodies cannot be
 			// interrupted via SetReadDeadline, so closing the body is the
 			// only way to release the blocked read. ch is buffered (cap 1),
@@ -502,29 +476,17 @@ func (t *SSETransport) Receive(ctx context.Context) ([]byte, error) {
 			return nil, ctx.Err()
 		}
 
-		// Empty line indicates end of event
-		if line == "" {
-			if len(data) > 0 {
-				t.mu.Lock()
-				t.lastActivity = time.Now()
-				t.mu.Unlock()
-				return []byte(strings.Join(data, "\n")), nil
-			}
-			continue
+		if !frame.HasData {
+			continue // comment / id-only / event-only frame carries no message
 		}
-
 		// SPEC-MCP: bound per-event size.
-		totalSize += len(line)
-		if totalSize > MaxMessageBytes {
+		if len(frame.Data) > MaxMessageBytes {
 			return nil, fmt.Errorf("SSE event exceeds max size %d", MaxMessageBytes)
 		}
-
-		if strings.HasPrefix(line, "data:") {
-			value := strings.TrimPrefix(line, "data:")
-			value = strings.TrimSpace(value)
-			data = append(data, value)
-		}
-		// event:, id:, retry:, ":" comments are intentionally ignored.
+		t.mu.Lock()
+		t.lastActivity = time.Now()
+		t.mu.Unlock()
+		return []byte(frame.Data), nil
 	}
 }
 
@@ -547,7 +509,7 @@ func (t *SSETransport) Close() error {
 	t.heartbeatDone = nil
 	resp := t.resp
 	t.resp = nil
-	t.reader = nil
+	t.frames = nil
 	t.mu.Unlock()
 
 	// Cancel the stream and stop the watcher without holding the lock,

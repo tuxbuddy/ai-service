@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/oekit/gormx"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	"github.com/tuxbuddy/ai-service/internal/repo/db/model"
 )
@@ -177,7 +178,7 @@ func (m *Message) loadToolMeta() {
 func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
 	m := toModel(sess)
 	if err := s.db.WithContext(ctx).Create(m).Error; err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) {
+		if gormx.IsUniqueViolation(err) {
 			return fmt.Errorf("session %s already exists: %w", sess.SessionID, err)
 		}
 		return err
@@ -190,7 +191,7 @@ func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
 func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, error) {
 	var m model.V2Session
 	if err := s.db.WithContext(ctx).Where("session_id = ?", sessionID).First(&m).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if gormx.IsNotFound(err) {
 			return nil, ErrSessionNotFound
 		}
 		return nil, err
@@ -452,7 +453,7 @@ func (s *Store) FindSessionIDByConfirmID(ctx context.Context, confirmID string) 
 		Where("confirm_request LIKE ?", "%"+confirmID+"%").
 		Order("id DESC").First(&row).Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if gormx.IsNotFound(err) {
 			return "", ErrSessionNotFound
 		}
 		return "", err

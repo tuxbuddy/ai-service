@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -183,4 +184,18 @@ func indexOf(h, n string) int {
 		}
 	}
 	return -1
+}
+
+func TestCompleteRejectsOversizedResponse(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{\"choices\":[],\"pad\":\"" + strings.Repeat("x", maxNonStreamResponseBytes) + "\"}"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := NewClient(srv.URL, "", "m", WithHTTPClient(srv.Client()))
+	_, err := client.Complete(context.Background(), &ChatRequest{})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("err = %v, want response exceeds max size", err)
+	}
 }

@@ -26,9 +26,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/oagentkit/guardx/injectband"
 	"github.com/oagentkit/textx/budget"
+	"github.com/oekit/authx/uidgen"
 	"github.com/yi-nology/goagent-kernel/checkpoint"
 	"github.com/yi-nology/goagent-kernel/contract"
 	rtchat "github.com/yi-nology/goagent-runtime/chat"
@@ -299,7 +299,7 @@ func (s *Service) projectModelHistory(ctx context.Context, sessionID, raw string
 				continue
 			}
 			msg := &session.Message{
-				MessageID: "msg_" + uuid.NewString(), Role: "user", Content: m.Content,
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: m.Content,
 			}
 			if strings.HasPrefix(m.Content, guidePrefix) {
 				msg.Extra = mustJSON(map[string]any{"delivery": "guide"})
@@ -312,7 +312,7 @@ func (s *Service) projectModelHistory(ctx context.Context, sessionID, raw string
 				continue
 			}
 			msg := &session.Message{
-				MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "assistant",
 				Content: m.Content, Reasoning: t.popReasoning(),
 			}
 			if len(m.ToolCalls) > 0 {
@@ -340,7 +340,7 @@ func (s *Service) projectModelHistory(ctx context.Context, sessionID, raw string
 			// 未执行记 duration 0——字段恒非 null。
 			meta := t.meta[m.ToolCallID]
 			out = append(out, &session.Message{
-				MessageID: "msg_" + uuid.NewString(), Role: "tool", Content: m.Content,
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool", Content: m.Content,
 				Extra: mustJSON(ToolMeta{
 					ToolCallID: m.ToolCallID, Name: name,
 					DurationMs: meta.duration.Milliseconds(), ArgBytes: meta.argBytes,

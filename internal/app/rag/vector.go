@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 // 向量检索：语料块由 embedding 模型转成向量后常驻内存（几十块量级），
@@ -166,9 +168,8 @@ func (idx *Index) SearchHybrid(query string, qvec []float32, k int) []Chunk {
 }
 
 func clipRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
-	return string(r[:n]) + "…"
+	return s
 }

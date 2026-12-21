@@ -12,7 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/oekit/pkg/stringx"
+
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 
 	"github.com/oagentkit/guardx/fence"
@@ -541,7 +543,8 @@ func (s *Service) attachmentBlock(ctx context.Context, ids []string, userID stri
 			body = "（二进制附件，未解析文本）"
 		}
 		if len(body) > 32<<10 {
-			body = body[:32<<10] + "\n…（已截断）"
+			cut, _ := stringx.TruncBytes(body, 32<<10)
+			body = cut + "\n…（已截断）"
 		}
 		if total+len(body) > 96<<10 {
 			break
@@ -750,7 +753,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	// 共享注册表登记（issue #1 跨副本）：另一副本的 Cancel/Steer 查共享
 	// 注册表发现本副本的在途轮。登记失败降级单副本（本副本执行不受影响，
 	// 跨副本取消/接管不可用），告警不中断——与锚点读失败同口径。
-	turnID := "turn_" + uuid.NewString()
+	turnID := "turn_" + uidgen.UUIDWithHyphen()
 	deadlineAt := time.Time{}
 	if turnDeadline > 0 {
 		deadlineAt = started.Add(turnRem)
@@ -862,7 +865,7 @@ func (s *Service) resolveSession(ctx context.Context, req *ChatRequest, uctx *Us
 			return nil, "", fmt.Errorf("session_id or message is required")
 		}
 		sess := &session.Session{
-			SessionID:    "sess_" + uuid.NewString(),
+			SessionID:    "sess_" + uidgen.UUIDWithHyphen(),
 			UserID:       uctx.UserID,
 			UserFullName: uctx.FullName,
 			// 标题在建会话时就定下来（首问），侧栏不再拿 9 段压缩摘要当标题。
@@ -1052,7 +1055,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 	msgs := s.buildMessagesBlocks(s.sysBlocksFor(p), p, history, llmInput, uctx)
 	if userInput != "" {
 		if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-			MessageID: "msg_" + uuid.NewString(), Role: "user", Content: userInput,
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: userInput,
 		}}); err != nil {
 			finish("error", fmt.Sprintf("persist user message: %v", err), llm.Usage{})
 			return
@@ -1104,14 +1107,14 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 		steerSummaryLast = steer.BuildSummary(steps, steer.Caps{})
 		if steerSummaryLast != "" {
 			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "assistant",
 				Content: steerSummaryLast,
 				Extra:   mustJSON(map[string]any{"steered": true}),
 			}})
 		}
 		if steerInput != "" {
 			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "user", Content: steerInput,
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user", Content: steerInput,
 			}})
 		}
 		finish("steered", "", u)
@@ -1170,7 +1173,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 				summary := steer.BuildSummary(steerSteps(turn), steer.Caps{})
 				if summary != "" {
 					_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-						MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+						MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "assistant",
 						Content: summary,
 						Extra:   mustJSON(map[string]any{"stalled": true, "shape": string(decision.Shape)}),
 					}})
@@ -1226,7 +1229,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 		s.commitGuides(sess.SessionID)
 		for _, g := range guides {
 			_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(), Role: "user",
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "user",
 				Content: "[运行中补充] " + g.Text,
 				Extra:   mustJSON(map[string]any{"delivery": "guide"}),
 			}})
@@ -1258,7 +1261,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 				reason = "forced_final"
 			}
 			if _, err := s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-				MessageID: "msg_" + uuid.NewString(),
+				MessageID: "msg_" + uidgen.UUIDWithHyphen(),
 				Role:      "assistant",
 				Content:   finalContent.String(),
 				Reasoning: reasoning.String(),
@@ -1274,7 +1277,7 @@ func (s *Service) runLoopLegacy(ctx context.Context, out chan<- Event, req *Chat
 
 		// 工具回合：持久化 assistant 工具调用消息，然后逐个执行（round.go）。
 		assistantMsg := &session.Message{
-			MessageID: "msg_" + uuid.NewString(),
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(),
 			Role:      "assistant",
 			Content:   finalContent.String(),
 			Reasoning: reasoning.String(),
@@ -1342,8 +1345,8 @@ func ConfirmPrompt(name, args string) string {
 		return "即将执行 " + name + "，是否允许？"
 	}
 	const maxArgs = 200
-	if len(args) > maxArgs {
-		args = args[:maxArgs] + "…"
+	if cut, truncated := stringx.TruncBytes(args, maxArgs); truncated {
+		args = cut + "…"
 	}
 	return "即将执行 " + name + "，参数：" + args + "。是否允许？"
 }
@@ -1564,7 +1567,7 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 		// guardx/toolfail 单源，与主循环的许可拒绝同措辞）。
 		denyContent := toolfail.Observation(toolfail.NotAppliedApprovalDenied)
 		if _, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
-			MessageID: "msg_" + uuid.NewString(), Role: "tool",
+			MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool",
 			Content: denyContent,
 			// issue #13：确认拒绝也落 name/耗时/字节数（duration 0 = 未执行）。
 			Extra: mustJSON(ToolMeta{
@@ -1587,7 +1590,7 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 	// issue #13：批准执行的工具消息同样落 name/duration_ms/字节数/失败分类。
 	approveContent := result + modelHint
 	_, err := s.sessions.AppendMessages(ctx, pending.SessionID, []*session.Message{{
-		MessageID: "msg_" + uuid.NewString(), Role: "tool",
+		MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool",
 		Content: approveContent,
 		Extra: mustJSON(ToolMeta{
 			ConfirmID: confirmID, Name: pending.ToolName, Approved: boolPtr(true),
@@ -1654,7 +1657,7 @@ var ErrConfirmExpired = fmt.Errorf("confirm expired or not found")
 // appendCancel 落一条取消标记消息（正文 = 被中断回合的增量文本）。
 func (s *Service) appendCancel(ctx context.Context, sess *session.Session, text string) {
 	_, _ = s.sessions.AppendMessages(ctx, sess.SessionID, []*session.Message{{
-		MessageID: "msg_" + uuid.NewString(), Role: "assistant",
+		MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "assistant",
 		Content: text,
 		Extra:   mustJSON(map[string]any{"cancelled": true}),
 	}})
@@ -1789,11 +1792,10 @@ func publicErrorMessage(raw string) string {
 // clipText 截断到 n 个字符（检索事件里的 query 只做展示）。
 func clipText(s string, n int) string {
 	s = strings.TrimSpace(s)
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if out, truncated := stringx.TruncRunes(s, n); truncated {
+		return out + "…"
 	}
-	return string(r[:n]) + "…"
+	return s
 }
 
 func firstLine(s string) string {

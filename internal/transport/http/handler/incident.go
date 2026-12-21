@@ -22,7 +22,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"gorm.io/gorm"
+	"github.com/oekit/gormx"
 
 	"github.com/tuxbuddy/ai-service/internal/app/incident"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
@@ -378,7 +378,7 @@ func getCase(d *IncidentDeps) app.HandlerFunc {
 		}
 		cse, err := d.Cases.GetScoped(ctx, id, scope)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if gormx.IsNotFound(err) {
 				respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
 				return
 			}
@@ -403,7 +403,7 @@ func updateCase(d *IncidentDeps) app.HandlerFunc {
 		}
 		// 先做作用域校验（越权按 404，不暴露存在性），再应用补丁。
 		if _, err := d.Cases.GetScoped(ctx, id, scope); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if gormx.IsNotFound(err) {
 				respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
 				return
 			}
@@ -451,7 +451,7 @@ func updateCase(d *IncidentDeps) app.HandlerFunc {
 				respError(ctx, c, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 				return
 			}
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if gormx.IsNotFound(err) {
 				respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
 				return
 			}
