@@ -165,6 +165,43 @@ func TestClampInt(t *testing.T) {
 	}
 }
 
+// 主机业务归属摘要工具：项目取当前上下文、透传用户 JWT、缺项目上下文时拒绝。
+func TestGetAssetContextTool(t *testing.T) {
+	var gotPath, gotAuth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/7/instances/42/asset-context", func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.RequestURI(), r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{"agent_id":"42","resource_id":"host-a","cluster_id":"5","project_name":"平台部","environment":"生产","state":"linked","applications":[{"name":"订单服务","owners":[]}],"recent_changes":[]}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	reg := NewRegistry()
+	if ok := RegisterManagerTools(reg, &conf.IntegrationConfig{ManagerBaseURL: srv.URL}); !ok {
+		t.Fatal("manager tools should register")
+	}
+	out, err := reg.Execute(context.Background(), "manage_get_instance_asset_context",
+		json.RawMessage(`{"agent_id":"42"}`), &ToolContext{RawJWT: "user-jwt", ProjectID: "7"})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !containsStr(out, "订单服务") || !containsStr(out, "linked") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	if gotPath != "/api/v1/projects/7/instances/42/asset-context" || gotAuth != "Bearer user-jwt" {
+		t.Fatalf("path/auth = %q %q", gotPath, gotAuth)
+	}
+	// 缺少项目上下文时拒绝，不跨项目猜测。
+	if _, err = reg.Execute(context.Background(), "manage_get_instance_asset_context",
+		json.RawMessage(`{"agent_id":"42"}`), &ToolContext{RawJWT: "user-jwt"}); err == nil {
+		t.Fatal("missing project accepted")
+	}
+	// 显式 project_id 优先于上下文。
+	if _, err = reg.Execute(context.Background(), "manage_get_instance_asset_context",
+		json.RawMessage(`{"project_id":"7","agent_id":"42"}`), &ToolContext{RawJWT: "user-jwt", ProjectID: "99"}); err != nil {
+		t.Fatalf("explicit project: %v", err)
+	}
+}
+
 // issue #15 契约：page_size 描述必须与服务端真实钳制一致——manage-service
 // maxPageSize=100（internal/app/agent/service.go normalizePaging；/api/v1/agents
 // 与 /api/v1/projects/:id/instances 两路同源）。manage-service 是独立 Go 模块、

@@ -414,6 +414,50 @@ func compactInstanceList(res any, page, size int) any {
 	return outMap
 }
 
+// ManagerGetAssetContextTool 主机业务归属摘要（Ark 经 manage-service 聚合的
+// 授权只读摘要：部门/环境、关联应用、负责人、最近变更）。缺少项目上下文时
+// 直接拒绝，不跨项目猜测。
+type ManagerGetAssetContextTool struct{ Client *ManagerClient }
+
+func (t *ManagerGetAssetContextTool) Name() string { return "manage_get_instance_asset_context" }
+
+// RiskLevel 只读查询 → 低危（issue #10 矩阵）。
+func (t *ManagerGetAssetContextTool) RiskLevel() RiskLevel { return RiskLow }
+
+func (t *ManagerGetAssetContextTool) Description() string {
+	return "查询主机已授权的业务归属摘要（部门/环境、关联应用、应用/环境/主机负责人、最近变更）。" +
+		"只读；state=linked 表示已核实匹配，unlinked 表示最近清单无匹配，restricted 表示权限或范围不足，" +
+		"stale 表示超过同步新鲜度，unavailable/disabled 表示未配置或不可达。跨项目与不存在统一 404。"
+}
+func (t *ManagerGetAssetContextTool) Parameters() json.RawMessage {
+	return SchemaObject(nil, map[string]any{
+		"project_id": map[string]any{"type": "string", "description": "项目（部门）ID；省略则用当前项目"},
+		"agent_id":   map[string]any{"type": "string", "description": "主机（agent）ID"},
+		"ip":         map[string]any{"type": "string", "description": "或按 IP 解析主机"},
+	})
+}
+
+func (t *ManagerGetAssetContextTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
+	var in struct {
+		ProjectID string `json:"project_id"`
+		AgentID   string `json:"agent_id"`
+		IP        string `json:"ip"`
+	}
+	_ = json.Unmarshal(args, &in)
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID == "" && tctx != nil {
+		projectID = strings.TrimSpace(tctx.ProjectID)
+	}
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required for asset context")
+	}
+	id, err := t.Client.resolveAgentID(ctx, tctx, strings.TrimSpace(in.AgentID), strings.TrimSpace(in.IP))
+	if err != nil {
+		return nil, err
+	}
+	return t.Client.get(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/instances/"+url.PathEscape(id)+"/asset-context", tctx)
+}
+
 // clampInt 解析可选整型参数并夹到 [min,max]，非法输入回落到 fallback。
 func clampInt(raw string, fallback, min, max int) int {
 	if raw == "" {
@@ -452,5 +496,6 @@ func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	r.Register(&ManagerListMetricsMetaTool{Client: client})
 	r.Register(&ManagerListProjectsTool{Client: client})
 	r.Register(&ManagerListInstancesTool{Client: client})
+	r.Register(&ManagerGetAssetContextTool{Client: client})
 	return true
 }

@@ -58,14 +58,15 @@ var wantRiskMatrix = map[string]tools.RiskLevel{
 	"manage_cancel_kernel_diagnostic": tools.RiskLow,  // 保护性写（既有约定不逐次确认）
 
 	// manager（全部 GET 查询）
-	"manage_list_instance_ips":         tools.RiskLow,
-	"manage_describe_instance":         tools.RiskLow,
-	"manage_list_instance_packages":    tools.RiskLow,
-	"manage_list_instance_system_args": tools.RiskLow,
-	"manage_list_instance_patches":     tools.RiskLow,
-	"manage_list_metrics_meta":         tools.RiskLow,
-	"manage_list_projects":             tools.RiskLow,
-	"manage_list_instances":            tools.RiskLow,
+	"manage_list_instance_ips":          tools.RiskLow,
+	"manage_describe_instance":          tools.RiskLow,
+	"manage_list_instance_packages":     tools.RiskLow,
+	"manage_list_instance_system_args":  tools.RiskLow,
+	"manage_list_instance_patches":      tools.RiskLow,
+	"manage_list_metrics_meta":          tools.RiskLow,
+	"manage_list_projects":              tools.RiskLow,
+	"manage_list_instances":             tools.RiskLow,
+	"manage_get_instance_asset_context": tools.RiskLow,
 
 	// msg_etl（ListMetrics* 只读查询）
 	"manage_metrics_overview": tools.RiskLow,
