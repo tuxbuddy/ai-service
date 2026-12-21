@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,4 +67,36 @@ func TestHTTPTransportErrorBodiesAreTruncated(t *testing.T) {
 	} else if len(err.Error()) > mcpErrorBodyLimit+200 {
 		t.Fatalf("SendAndWait error body not truncated: len=%d", len(err.Error()))
 	}
+}
+
+func TestHTTPTransportConcurrentStateAccess(t *testing.T) {
+	tr := newTestHTTPTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = tr.SendAndWait(context.Background(), []byte(`{}`), 2*time.Second)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 20; j++ {
+			_ = tr.IsConnected()
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 20; j++ {
+			_ = tr.Close()
+		}
+	}()
+	wg.Wait()
 }

@@ -245,7 +245,10 @@ func (t *HTTPTransport) IsConnected() bool {
 
 // SendAndWait sends a message and waits for a single response (for request-response pattern)
 func (t *HTTPTransport) SendAndWait(ctx context.Context, message []byte, timeout time.Duration) ([]byte, error) {
-	if !t.connected {
+	t.mu.Lock()
+	connected := t.connected
+	t.mu.Unlock()
+	if !connected {
 		return nil, fmt.Errorf("not connected")
 	}
 
