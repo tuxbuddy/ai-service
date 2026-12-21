@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
@@ -26,9 +27,10 @@ type StdioTransport struct {
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	stderr io.ReadCloser
-	reader *NewlineDelimitedReader
-	writer *NewlineDelimitedWriter
-	mu     sync.Mutex
+	reader      *NewlineDelimitedReader
+	writer      *NewlineDelimitedWriter
+	processDone chan struct{}
+	mu          sync.Mutex
 
 	connected bool
 
@@ -141,8 +143,11 @@ func (t *StdioTransport) Connect(ctx context.Context) error {
 	// Start goroutine to log stderr
 	async.GoSafe(t.logStderr)
 
-	// Monitor process exit in background
-	async.GoSafe(t.monitorProcess)
+	// Monitor process exit in background. processDone is closed after cmd.Wait
+	// returns so Close() can wait for reaping without calling Wait a second time.
+	done := make(chan struct{})
+	t.processDone = done
+	async.GoSafe(func() { t.monitorProcess(done) })
 
 	return nil
 }
@@ -151,7 +156,8 @@ func (t *StdioTransport) Connect(ctx context.Context) error {
 // The exit error (and exit code) is captured into the transport so subsequent
 // Send/Receive failures can include actionable context like "process exited
 // with status N: <last stderr line>".
-func (t *StdioTransport) monitorProcess() {
+func (t *StdioTransport) monitorProcess(done chan struct{}) {
+	defer close(done)
 	if t.cmd == nil {
 		return
 	}
@@ -363,58 +369,72 @@ func (t *StdioTransport) Receive(ctx context.Context) ([]byte, error) {
 	}
 }
 
-// Close closes the transport
+// Close closes the transport.
+//
+// cmd.Wait is owned by monitorProcess (a goroutine started in Connect); it
+// closes processDone once the child is reaped. Close therefore must not call
+// cmd.Wait itself (concurrent Wait on the same *exec.Cmd is undefined) and
+// must release t.mu before waiting, otherwise monitorProcess would deadlock
+// trying to update connected.
 func (t *StdioTransport) Close() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
 	if !t.connected {
+		t.mu.Unlock()
 		return nil
 	}
+	wasConnected := t.connected
+	t.connected = false
+	stdin, stdout, stderr := t.stdin, t.stdout, t.stderr
+	cmd, done := t.cmd, t.processDone
+	t.mu.Unlock()
+	_ = wasConnected
 
 	var errs []error
 
 	// Close stdin
-	if t.stdin != nil {
-		if err := t.stdin.Close(); err != nil {
+	if stdin != nil {
+		if err := stdin.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to close stdin: %w", err))
 		}
 	}
 
 	// Close stdout
-	if t.stdout != nil {
-		if err := t.stdout.Close(); err != nil {
+	if stdout != nil {
+		if err := stdout.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to close stdout: %w", err))
 		}
 	}
 
 	// Close stderr
-	if t.stderr != nil {
-		if err := t.stderr.Close(); err != nil {
+	if stderr != nil {
+		if err := stderr.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to close stderr: %w", err))
 		}
 	}
 
 	// Kill the entire process group (we set Setpgid in Connect) so that
 	// any grandchildren spawned by the MCP server are also reaped.
-	if t.cmd != nil && t.cmd.Process != nil {
-		pid := t.cmd.Process.Pid
+	if cmd != nil && cmd.Process != nil {
+		pid := cmd.Process.Pid
 		// Negative PID == kill the whole pgid we set up at start.
 		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 			// Fall back to direct kill if pgid signalling fails
 			// (e.g. permission denied on some restricted setups).
-			if err2 := t.cmd.Process.Kill(); err2 != nil {
+			if err2 := cmd.Process.Kill(); err2 != nil {
 				errs = append(errs, fmt.Errorf("failed to kill process: %w (pgid kill: %v)", err2, err))
 			}
 		}
 	}
 
-	// Wait for the process to exit
-	if t.cmd != nil {
-		_ = t.cmd.Wait() // Ignore error since we killed it
+	// Wait for monitorProcess to reap the child (bounded so a wedged child
+	// cannot block shutdown forever).
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			errs = append(errs, fmt.Errorf("timed out waiting for process exit"))
+		}
 	}
-
-	t.connected = false
 
 	if len(errs) > 0 {
 		return fmt.Errorf("errors closing transport: %v", errs)
