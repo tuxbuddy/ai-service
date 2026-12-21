@@ -100,7 +100,7 @@ func (t *HTTPTransport) Send(ctx context.Context, message []byte) error {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, mcpErrorBodyLimit))
 		resp.Body.Close()
 		return fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
 	}
@@ -179,6 +179,10 @@ func (t *HTTPTransport) Receive(ctx context.Context) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 }
+
+// mcpErrorBodyLimit 错误响应体读取上限（错误文案只需状态码与短错误体，
+// 防止异常服务端用超大 body 撑爆内存）。
+const mcpErrorBodyLimit = 4 << 10
 
 // readLineLimited reads a single newline-terminated line from r but
 // returns an error once it has buffered limit bytes without seeing a
@@ -276,14 +280,18 @@ func (t *HTTPTransport) SendAndWait(ctx context.Context, message []byte, timeout
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, mcpErrorBodyLimit))
 		return nil, fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
 	}
 
-	// Read response body
-	body, err := io.ReadAll(resp.Body)
+	// Read response body with the same MaxMessageBytes cap as streaming
+	// Receive: a misbehaving server must not be able to exhaust memory.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxMessageBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(body) > MaxMessageBytes {
+		return nil, fmt.Errorf("response exceeds max size %d", MaxMessageBytes)
 	}
 
 	return body, nil
