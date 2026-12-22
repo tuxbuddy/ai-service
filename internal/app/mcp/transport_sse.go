@@ -103,6 +103,10 @@ func (t *SSETransport) Connect(ctx context.Context) error {
 	}
 
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return fmt.Errorf("transport closed")
+	}
 	t.lastActivity = time.Now()
 	hb := t.config.HeartbeatInterval
 	t.mu.Unlock()
@@ -115,10 +119,11 @@ func (t *SSETransport) Connect(ctx context.Context) error {
 // Connect and Reconnect. The caller-supplied ctx controls setup timeout;
 // the underlying request uses streamCtx so it can be cancelled by Close().
 func (t *SSETransport) connectOnce(ctx context.Context) error {
+	// Tear down any previous (broken) connection before re-dialing. Do not
+	// hold t.mu across dialing/waitForEndpoint: Close() needs the lock to
+	// cancel streamCtx, and waitForEndpoint also locks t.mu (holding it here
+	// deadlocks every SSE connection).
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	// Tear down any previous (broken) connection before re-dialing.
 	if t.resp != nil && t.resp.Body != nil {
 		_ = t.resp.Body.Close()
 		t.resp = nil
@@ -126,6 +131,8 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 	}
 	t.connected = false
 	t.closed = false
+	streamCtx := t.streamCtx
+	t.mu.Unlock()
 
 	// SPEC-B1 Layer 1: validate the configured stream URL before
 	// dialing. The dialer-layer guard catches DNS-rebinding races,
@@ -135,7 +142,6 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 		return fmt.Errorf("MCP SSE endpoint blocked by SSRF guard: %w", err)
 	}
 
-	streamCtx := t.streamCtx
 	if streamCtx == nil {
 		// Defensive: should never happen after Connect, but keep
 		// connectOnce usable in isolation.
@@ -168,6 +174,7 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 	})
 
 	// Wait for connection or timeout
+	var resp *http.Response
 	select {
 	case result := <-resultChan:
 		if result.err != nil {
@@ -177,22 +184,41 @@ func (t *SSETransport) connectOnce(ctx context.Context) error {
 			result.resp.Body.Close()
 			return fmt.Errorf("unexpected status code: %d", result.resp.StatusCode)
 		}
-		t.resp = result.resp
-		t.frames = sse.NewFrameReader(result.resp.Body)
+		resp = result.resp
 	case <-ctx.Done():
-		// Cancel the request by closing the client's idle connections
+		// Cancel the request by closing idle connections and make sure a
+		// late response body does not leak.
 		t.client.CloseIdleConnections()
+		async.GoSafe(func() {
+			result := <-resultChan
+			if result.resp != nil && result.resp.Body != nil {
+				_ = result.resp.Body.Close()
+			}
+		})
 		return fmt.Errorf("connection timeout")
 	}
 
-	t.connected = true
-	t.closed = false
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		_ = resp.Body.Close()
+		return fmt.Errorf("transport closed")
+	}
+	t.resp = resp
+	t.frames = sse.NewFrameReader(resp.Body)
+	t.mu.Unlock()
 
-	// Wait for the 'endpoint' event to get the POST URL
-	// This is required by the MCP SSE protocol
+	// Wait for the 'endpoint' event to get the POST URL. This is required
+	// by the MCP SSE protocol; waitForEndpoint takes t.mu itself.
 	if err := t.waitForEndpoint(ctx); err != nil {
-		t.resp.Body.Close()
+		t.mu.Lock()
+		if t.resp == resp {
+			t.resp = nil
+			t.frames = nil
+		}
 		t.connected = false
+		t.mu.Unlock()
+		_ = resp.Body.Close()
 		return fmt.Errorf("failed to get endpoint: %w", err)
 	}
 
@@ -233,6 +259,10 @@ func (t *SSETransport) Reconnect(ctx context.Context) error {
 		err := t.connectOnce(ctx)
 		if err == nil {
 			t.mu.Lock()
+			if t.closed {
+				t.mu.Unlock()
+				return fmt.Errorf("transport closed")
+			}
 			t.lastActivity = time.Now()
 			t.mu.Unlock()
 			t.startHeartbeat(hb)
@@ -252,6 +282,10 @@ func (t *SSETransport) startHeartbeat(interval time.Duration) {
 		return
 	}
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
 	if t.heartbeatDone != nil {
 		// Signal any previous watcher to stop before starting a new one.
 		close(t.heartbeatDone)
@@ -310,6 +344,9 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 	t.mu.Lock()
 	frames := t.frames
 	t.mu.Unlock()
+	if frames == nil {
+		return fmt.Errorf("transport not connected")
+	}
 
 	async.GoSafe(func() {
 		for {
@@ -335,11 +372,18 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 	select {
 	case endpoint := <-endpointChan:
 		// Resolve relative URL
+		resolved := endpoint
 		if strings.HasPrefix(endpoint, "/") {
-			t.postURL = t.baseURL + endpoint
-		} else {
-			t.postURL = endpoint
+			resolved = t.baseURL + endpoint
 		}
+		t.mu.Lock()
+		if t.closed || t.frames == nil {
+			t.mu.Unlock()
+			return fmt.Errorf("transport closed while waiting for endpoint")
+		}
+		t.postURL = resolved
+		t.connected = true
+		t.mu.Unlock()
 		return nil
 	case err := <-errChan:
 		return err
@@ -348,9 +392,11 @@ func (t *SSETransport) waitForEndpoint(ctx context.Context) error {
 		// blocked reading t.frames. Without this, the goroutine remains
 		// blocked even after ctx is cancelled — the outer select returns
 		// but the parser keeps waiting for SSE data that will never arrive.
+		t.mu.Lock()
 		if t.resp != nil && t.resp.Body != nil {
 			_ = t.resp.Body.Close()
 		}
+		t.mu.Unlock()
 		return fmt.Errorf("timeout waiting for endpoint event")
 	}
 }
