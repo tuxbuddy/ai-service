@@ -254,24 +254,105 @@ func (t *ManagerListProjectsTool) Name() string { return "manage_list_projects" 
 func (t *ManagerListProjectsTool) RiskLevel() RiskLevel { return RiskLow }
 
 func (t *ManagerListProjectsTool) Description() string {
-	return "列出当前用户可见的项目（部门）及其 ID。需要按项目统计或查询主机时，先用它拿到 project_id。"
+	return "列出当前用户可见的项目（部门）及其 ID。按项目查询主机时先获取 project_id。若有 next_offset，用相同关键词和该 offset 继续查询。"
 }
 func (t *ManagerListProjectsTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"keyword": map[string]any{"type": "string", "description": "可选：按项目名称/英文简称过滤"},
+		"offset":  map[string]any{"type": "integer", "minimum": 0, "description": "起始位置，首次省略，续查传上次返回的 next_offset"},
 	})
 }
 
 func (t *ManagerListProjectsTool) Execute(ctx context.Context, args json.RawMessage, tctx *ToolContext) (any, error) {
 	var in struct {
 		Keyword string `json:"keyword"`
+		Offset  int    `json:"offset"`
 	}
-	_ = json.Unmarshal(args, &in)
-	path := "/api/v1/projects?page=1&page_size=200"
-	if strings.TrimSpace(in.Keyword) != "" {
-		path += "&keyword=" + url.QueryEscape(strings.TrimSpace(in.Keyword))
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &in); err != nil {
+			return nil, fmt.Errorf("invalid project query: %w", err)
+		}
 	}
-	return t.Client.get(ctx, path, tctx)
+	if in.Offset < 0 {
+		return nil, fmt.Errorf("offset must be non-negative")
+	}
+	// Manage 每页最多 100 行。只返回定位部门所需的字段，给聊天服务的
+	// 16000 字节结果上限留出汇总空间。单个大部门列表可以按 offset 续查。
+	const listBudget = 15000
+	size := 100
+	rows := make([]any, 0, size)
+	seen := make(map[uint64]bool)
+	used := 0
+	offset := in.Offset
+	keyword := strings.TrimSpace(in.Keyword)
+	for {
+		page := offset/size + 1
+		path := fmt.Sprintf("/api/v1/projects?page=%d&page_size=%d", page, size)
+		if keyword != "" {
+			path += "&keyword=" + url.QueryEscape(keyword)
+		}
+		res, err := t.Client.get(ctx, path, tctx)
+		if err != nil {
+			return nil, err
+		}
+		data, _ := res.(map[string]any)
+		// ManagerClient.get 通过 json.Unmarshal 解码，计数应为非负整数。
+		count, ok := data["total"].(float64)
+		if !ok || count < 0 || float64(int(count)) != count {
+			return nil, fmt.Errorf("invalid manager project list")
+		}
+		total := int(count)
+		if actual := int(numField(data, "page_size")); actual > 0 && actual < size {
+			size = actual
+			if page != offset/size+1 {
+				continue
+			}
+		}
+		if actual := int(numField(data, "page")); actual > 0 && actual != page {
+			return nil, fmt.Errorf("manager returned project page %d, expected %d", actual, page)
+		}
+		items := toSlice(data)
+		start := offset % size
+		if len(items) > size || (len(items) > 0 && offset-start > total-len(items)) {
+			return nil, fmt.Errorf("manager project page %d exceeds reported size or total", page)
+		}
+		if offset < total && len(items) <= start {
+			return nil, fmt.Errorf("manager project page %d ended before total %d", page, total)
+		}
+		for i := start; i < len(items); i++ {
+			item, _ := items[i].(map[string]any)
+			id := numField(item, "id")
+			if id == 0 || seen[id] {
+				return nil, fmt.Errorf("invalid or repeated project on page %d, please refresh", page)
+			}
+			row := map[string]any{"id": id, "name": strField(item, "name")}
+			for _, key := range []string{"en_name", "my_role"} {
+				if value := strField(item, key); value != "" {
+					row[key] = value
+				}
+			}
+			encoded, err := json.Marshal(row)
+			if err != nil {
+				return nil, err
+			}
+			if used+len(encoded)+1 > listBudget {
+				if len(rows) == 0 {
+					return nil, fmt.Errorf("project %d exceeds result size limit", id)
+				}
+				return map[string]any{"list": rows, "total": total, "offset": in.Offset, "returned": len(rows), "complete": false, "next_offset": offset}, nil
+			}
+			seen[id] = true
+			used += len(encoded) + 1
+			rows = append(rows, row)
+			offset++
+		}
+		if offset >= total {
+			return map[string]any{"list": rows, "total": total, "offset": in.Offset, "returned": len(rows), "complete": true}, nil
+		}
+		if len(items) != size {
+			return nil, fmt.Errorf("incomplete manager project page %d", page)
+		}
+	}
 }
 
 // ManagerListInstancesTool 实例列表：支持按项目/状态/关键字过滤，是主机计数与在线率统计的入口。

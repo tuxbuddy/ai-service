@@ -61,7 +61,8 @@ func newFixtureEngine(t *testing.T, engine string, chunks []string) (*Service, *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
-	g, err := sqlitedrv.Open("file:" + filepath.Join(tmp, "t.db") + "?_pragma=busy_timeout(5000)")
+	// 首条消息和取消标记可能同时写入，沿用服务的 WAL 和 immediate 事务设置。
+	g, err := sqlitedrv.Open(db.SQLiteDSN(filepath.Join(tmp, "t.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

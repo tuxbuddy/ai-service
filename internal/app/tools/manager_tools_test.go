@@ -3,9 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tuxbuddy/ai-service/internal/conf"
@@ -146,7 +149,7 @@ func TestListProjectsTool(t *testing.T) {
 	if !containsStr(out, "43集群") {
 		t.Fatalf("unexpected output: %s", out)
 	}
-	if gotPath != "/api/v1/projects?page=1&page_size=200&keyword=43+%E9%9B%86%E7%BE%A4" {
+	if gotPath != "/api/v1/projects?page=1&page_size=100&keyword=43+%E9%9B%86%E7%BE%A4" {
 		t.Fatalf("unexpected path: %s", gotPath)
 	}
 }
@@ -230,5 +233,135 @@ func TestListInstancesPageSizeDescriptionMatchesServerClamp(t *testing.T) {
 	}
 	if strings.Contains(desc, "500") {
 		t.Fatalf("page_size 描述不应再写已废弃的 500: %q", desc)
+	}
+}
+
+// 组合部署使用内部地址时可用，独立部署显式清空地址时不注册。
+func TestManagerToolsRegistration(t *testing.T) {
+	reg := NewRegistry()
+	if RegisterManagerTools(reg, &conf.IntegrationConfig{}) || len(reg.Names()) != 0 {
+		t.Fatal("empty manager URL must leave the registry untouched")
+	}
+	if !RegisterManagerTools(reg, &conf.IntegrationConfig{ManagerBaseURL: "http://manage-service:18080"}) {
+		t.Fatal("manager tools not registered")
+	}
+	for _, name := range []string{"manage_list_projects", "manage_list_instances", "manage_get_instance_asset_context"} {
+		if _, ok := reg.Get(name); !ok {
+			t.Errorf("missing tool %s", name)
+		}
+	}
+}
+
+// 通过与线上相同的工具注册和用户委托路径，覆盖单页边界、小服务端页长和长列表续查。
+func TestProjectListPagination(t *testing.T) {
+	for _, tc := range []struct{ total, size, calls int }{
+		{0, 100, 1}, {100, 100, 1}, {101, 100, 2}, {205, 100, 3}, {101, 40, 3}, {620, 100, 0}, {620, 40, 0},
+	} {
+		t.Run(fmt.Sprintf("%d_size_%d", tc.total, tc.size), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.URL.Path != "/api/v1/projects" || q.Get("keyword") != "研发 & QA" || r.Header.Get("Authorization") != "Bearer delegated" {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				page, _ := strconv.Atoi(q.Get("page"))
+				requested, _ := strconv.Atoi(q.Get("page_size"))
+				if page <= 0 || requested <= 0 || requested > 100 {
+					t.Errorf("invalid paging: %s", r.URL)
+					w.WriteHeader(400)
+					return
+				}
+				size := min(tc.size, requested)
+				calls.Add(1)
+				list := make([]any, 0, size)
+				for i := (page-1)*size + 1; i <= min(page*size, tc.total); i++ {
+					list = append(list, map[string]any{"id": i, "name": fmt.Sprintf("研发-%d", i), "my_role": "member", "description": strings.Repeat("x", 300)})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"list": list, "total": tc.total, "page": page, "page_size": size}})
+			}))
+			defer srv.Close()
+			reg := NewRegistry()
+			if !RegisterManagerTools(reg, &conf.IntegrationConfig{ManagerBaseURL: srv.URL}) {
+				t.Fatal("manager tools not registered")
+			}
+			got := 0
+			for attempt := 0; ; attempt++ {
+				if attempt >= 10 {
+					t.Fatal("pagination did not terminate")
+				}
+				args, _ := json.Marshal(map[string]any{"keyword": " 研发 & QA ", "offset": got})
+				raw, err := reg.Execute(context.Background(), "manage_list_projects", args, &ToolContext{RawJWT: "delegated"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(raw) > 16000 {
+					t.Fatalf("tool reply exceeds chat limit: %d", len(raw))
+				}
+				var result struct {
+					List []struct {
+						ID   int
+						Name string
+					}
+					Offset, Total, Returned int
+					Next                    int `json:"next_offset"`
+					Complete                bool
+				}
+				if err := json.Unmarshal([]byte(raw), &result); err != nil {
+					t.Fatal(err)
+				}
+				if result.Total != tc.total || result.Returned != len(result.List) || result.Offset != got {
+					t.Fatalf("wrong pagination metadata, got offset=%d, total=%d, returned=%d", result.Offset, result.Total, result.Returned)
+				}
+				for _, row := range result.List {
+					got++
+					if row.ID != got || row.Name != fmt.Sprintf("研发-%d", got) {
+						t.Fatalf("row %d = %+v", got, row)
+					}
+				}
+				if result.Complete {
+					break
+				}
+				if result.Next != got || result.Next <= result.Offset {
+					t.Fatalf("invalid continuation: %d", result.Next)
+				}
+			}
+			if count := int(calls.Load()); got != tc.total || (tc.calls > 0 && count != tc.calls) {
+				t.Fatalf("received=%d calls=%d", got, count)
+			}
+		})
+	}
+}
+
+func TestProjectListRejectsIncompleteResult(t *testing.T) {
+	for _, mode := range []string{"error", "repeated", "empty", "invalid total", "wrong page", "inconsistent total"} {
+		t.Run(mode, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "2" {
+					switch mode {
+					case "error":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					case "empty":
+						_, _ = w.Write([]byte(`{"list":[],"total":2,"page_size":1}`))
+						return
+					case "invalid total":
+						_, _ = w.Write([]byte(`{"list":[],"total":"invalid","page_size":1}`))
+						return
+					case "wrong page":
+						_, _ = w.Write([]byte(`{"list":[{"id":2}],"total":2,"page":1,"page_size":1}`))
+						return
+					case "inconsistent total":
+						_, _ = w.Write([]byte(`{"list":[{"id":2}],"total":1,"page_size":1}`))
+						return
+					}
+				}
+				_, _ = w.Write([]byte(`{"list":[{"id":1,"name":"alpha"}],"total":2,"page_size":1}`))
+			}))
+			defer srv.Close()
+			tool := ManagerListProjectsTool{Client: NewManagerClient(&conf.IntegrationConfig{ManagerBaseURL: srv.URL})}
+			if out, err := tool.Execute(context.Background(), nil, nil); err == nil || out != nil {
+				t.Fatalf("partial output returned as complete: %+v err=%v", out, err)
+			}
+		})
 	}
 }
