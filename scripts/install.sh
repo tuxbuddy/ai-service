@@ -70,7 +70,7 @@ fi
 echo "==> 配置 $CONF_DIR"
 install -d -m 750 "$CONF_DIR"
 if [ ! -f "$CONF_DIR/config.yaml" ]; then
-  install -m 640 "$repo/configs/config.yaml.example" "$CONF_DIR/config.yaml"
+  install -m 640 "$repo/etc/config.yaml.example" "$CONF_DIR/config.yaml"
   echo "    已生成 $CONF_DIR/config.yaml（请按需修改 AUTH_JWT_SECRET / LLM_* 等）"
 else
   echo "    保留已有 $CONF_DIR/config.yaml"

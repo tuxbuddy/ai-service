@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
+	oekitconfig "github.com/oekit/core/config"
 	"github.com/tuxbuddy/ai-service/internal/diag/ansible"
 	"github.com/tuxbuddy/ai-service/internal/diag/manage"
 	"github.com/tuxbuddy/ai-service/internal/diag/tms"
-	"gopkg.in/yaml.v3"
 )
 
 type Root struct {
@@ -67,16 +67,12 @@ type RAG struct {
 }
 
 func Load(path string) (*Root, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	configDir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
 	var c Root
-	if err := yaml.Unmarshal(raw, &c); err != nil {
+	if err := oekitconfig.LoadFile(path, &c); err != nil {
 		return nil, err
 	}
 	if c.Listen == "" {

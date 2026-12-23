@@ -40,7 +40,7 @@ make build            # 产出 bin/ai-service bin/diaglite bin/diagagent
 make run              # 本地运行（默认 sqlite：data/ai-service.db，端口 18000）
 ```
 
-配置：`cp configs/config.yaml.example configs/config.yaml`，或全部走环境变量：
+配置：`cp etc/config.yaml.example etc/config.yaml`（或按环境使用 `etc/config-{env}.yaml`，`CONFIG_ENV` 缺省 `local`；也可用 `CONFIG_PATH` 指定显式路径），优先级为环境变量 > YAML > 内置默认，或全部走环境变量：
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
@@ -64,7 +64,7 @@ cmd/diaglite        监控诊断任务网关（原 ops-mate/diaglite）
 cmd/diagagent       多轮 LLM 诊断 Agent（原 ops-mate/diagagent）
 internal/app/{chat,llm,tools,mcp,skills,session,pref,memory,logstore}
 internal/diag       diaglite/diagagent 的实现包
-internal/conf       配置加载（env 优先，CONFIG_PATH YAML 叠加）
+internal/conf       配置加载（oekit YAML 加载：etc/config*.yaml 或 CONFIG_PATH，env 优先）
 internal/repo/db    gormx 数据层（sqlite / mysql / postgres）
 internal/transport  HTTP handler + JWT 中间件
 deploy/systemd      服务单元

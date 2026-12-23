@@ -31,7 +31,7 @@ import (
 const shutdownGrace = 30 * time.Second
 
 func main() {
-	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
+	cfgPath := flag.String("config", "etc/diaglite.yaml", "配置文件路径（默认 etc/diaglite.yaml）")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)

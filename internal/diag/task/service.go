@@ -121,7 +121,7 @@ func (s *Service) resolveHosts(req CreateRequest) ([]string, error) {
 	if g != "" {
 		list, ok := s.inv[g]
 		if !ok {
-			return nil, fmt.Errorf("未知 inventory_group %q（请在 config.yaml ansible.inventory_groups 中配置）", g)
+			return nil, fmt.Errorf("未知 inventory_group %q（请在 etc/diaglite.yaml 的 ansible.inventory_groups 中配置）", g)
 		}
 		out := executor.NormalizeHosts(append([]string{}, list...))
 		if len(out) == 0 {

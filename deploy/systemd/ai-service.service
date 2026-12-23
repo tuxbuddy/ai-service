@@ -9,6 +9,7 @@ User=ai
 Group=ai
 WorkingDirectory=/var/lib/ai-service
 EnvironmentFile=-/etc/ai-service/ai-service.env
+Environment=CONFIG_PATH=/etc/ai-service/config.yaml
 ExecStart=__BIN_DIR__/ai-service
 Restart=on-failure
 RestartSec=5
