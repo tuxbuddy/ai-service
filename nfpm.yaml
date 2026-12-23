@@ -24,13 +24,13 @@ contents:
     dst: /usr/local/bin/diaglite
   - src: bin/diagagent
     dst: /usr/local/bin/diagagent
-  - src: configs/config.yaml.example
+  - src: etc/config.yaml.example
     dst: /etc/ai-service/config.yaml
     type: config
-  - src: configs/diaglite.yaml.example
+  - src: etc/diaglite.yaml.example
     dst: /etc/ai-service/diaglite.yaml.example
     type: config
-  - src: configs/diagagent.yaml.example
+  - src: etc/diagagent.yaml.example
     dst: /etc/ai-service/diagagent.yaml.example
     type: config
   - src: deploy/systemd/ai-service.service

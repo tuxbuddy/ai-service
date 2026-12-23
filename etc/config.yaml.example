@@ -1,6 +1,6 @@
 # ai-service 配置样例。环境变量始终优先于本文件（12-factor）。
-# 本地开发：cp configs/config.yaml.example configs/config.yaml 后按需修改。
-# ${VAR} 形态支持环境变量展开；未设置的变量保持字面量。
+# 本地开发：cp etc/config.yaml.example etc/config.yaml（或 etc/config-{env}.yaml，CONFIG_ENV 缺省 local）后按需修改。
+# ${VAR}/${VAR:default} 形态支持环境变量展开；未设置的变量保持字面量。
 
 app:
   name: ai-service

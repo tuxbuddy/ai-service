@@ -1,4 +1,4 @@
-# 复制为 config.yaml 后按需修改
+# 复制为 etc/diaglite.yaml 后按需修改
 listen: ":8787"
 sqlite_path: "./data/diaglite.sqlite"
 

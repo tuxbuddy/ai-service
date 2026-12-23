@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	oekitconfig "github.com/oekit/core/config"
 	"github.com/tuxbuddy/ai-service/internal/app/incident"
-	"gopkg.in/yaml.v3"
 )
 
 // Root diagagent 独立配置：仅依赖外部 LLM HTTP 与本机/远端 diaglite HTTP（含 RAG）。
@@ -59,12 +59,8 @@ type Root struct {
 }
 
 func Load(path string) (*Root, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var c Root
-	if err := yaml.Unmarshal(raw, &c); err != nil {
+	if err := oekitconfig.LoadFile(path, &c); err != nil {
 		return nil, err
 	}
 	if c.LLM.Temperature == 0 {

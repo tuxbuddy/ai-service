@@ -1,4 +1,5 @@
-// Package conf 加载服务配置：env 优先（oekit/core/config），支持 CONFIG_PATH YAML 叠加。
+// Package conf 加载服务配置：YAML（oekit/core/config，etc/config.yaml 或 CONFIG_PATH）
+// 提供默认底，env 覆盖 YAML，内置默认兜底。
 package conf
 
 import (
@@ -279,150 +280,150 @@ func Init(configPaths ...string) error {
 	return nil
 }
 
-// expandEnvPlaceholders 仅展开 ${VAR} 形态；未设置变量与 $VAR/$$ 等 shell 特殊写法保持字面量。
-func expandEnvPlaceholders(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '$' && i+2 < len(s) && s[i+1] == '{' {
-			rel := s[i+2:]
-			if j := strings.IndexByte(rel, '}'); j >= 0 {
-				key := rel[:j]
-				if key != "" {
-					if v, ok := os.LookupEnv(key); ok {
-						b.WriteString(v)
-					} else {
-						b.WriteString(s[i : i+3+j])
-					}
-					i += 3 + j
-					continue
-				}
-			}
+// anyConfigFileExists 报告 oekit LoadBootstrap 的候选文件是否存在：
+// etc/config.yaml 优先，其次 etc/config-{env}.yaml。用于区分「候选全部缺失
+// （可选，纯 env 启动）」与「存在但内容非法（启动即失败）」。
+func anyConfigFileExists(env string) bool {
+	for _, p := range []string{"etc/config.yaml", "etc/config-" + env + ".yaml"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
 		}
-		b.WriteByte(s[i])
-		i++
 	}
-	return b.String()
+	return false
 }
 
-func loadYAMLExpanded(path string, dst any) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
+// loadFileConfig 读取 YAML 配置：CONFIG_PATH 显式路径走 oekit config.LoadFile；
+// 未设置时按 CONFIG_ENV（缺省 local）走 oekit config.LoadBootstrap（etc/config.yaml
+// 或 etc/config-{env}.yaml，自带 ${VAR}/${VAR:default} 展开）。文件缺失视为可选。
+func loadFileConfig() (fileConfig, error) {
+	var fileCfg fileConfig
+	if path := config.Get("CONFIG_PATH"); path != "" {
+		// 显式路径不存在时保持历史行为：忽略（纯 env 部署不阻断）。
+		if _, err := os.Stat(path); err == nil {
+			if err := config.LoadFile(path, &fileCfg); err != nil {
+				return fileConfig{}, fmt.Errorf("load config file %s: %w", path, err)
+			}
+		}
+		return fileCfg, nil
 	}
-	return config.Unmarshal([]byte(expandEnvPlaceholders(string(data))), dst)
+	env := strings.TrimSpace(config.Get("CONFIG_ENV"))
+	if env == "" {
+		env = "local"
+	}
+	loaded, err := config.LoadBootstrap[fileConfig](env)
+	if err != nil {
+		if !anyConfigFileExists(env) {
+			return fileCfg, nil
+		}
+		return fileConfig{}, fmt.Errorf("load config file etc/config.yaml or etc/config-%s.yaml: %w", env, err)
+	}
+	return *loaded, nil
 }
 
 func Load() (*Config, error) {
-	// 本地 YAML 底（可选）：存在才读，失败不阻断（纯 env 部署）
-	path := config.Get("CONFIG_PATH")
-	if path == "" {
-		path = "configs/config.yaml"
+	fileCfg, err := loadFileConfig()
+	if err != nil {
+		return nil, err
 	}
-	if path != "" {
-		if _, err := os.Stat(path); err == nil {
-			var fileCfg map[string]any
-			if err := loadYAMLExpanded(path, &fileCfg); err != nil {
-				return nil, fmt.Errorf("load config file %s: %w", path, err)
-			}
-		}
-	}
+	fileDefaults := defaultFileDefaults()
+	applyFileDefaults(&fileDefaults, &fileCfg)
 
 	cfg := &Config{
 		App: AppConfig{
-			Name:    config.GetStringWithDefault("APP_NAME", "ai-service"),
-			Version: config.GetStringWithDefault("APP_VERSION", "0.1.0"),
+			Name:    config.GetStringWithDefault("APP_NAME", fileDefaults.appName),
+			Version: config.GetStringWithDefault("APP_VERSION", fileDefaults.appVersion),
 		},
 		Server: ServerConfig{
-			Host: config.GetStringWithDefault("SERVER_HOST", "0.0.0.0"),
-			Port: config.GetIntWithDefault("SERVER_PORT", 18000),
-			Mode: config.GetStringWithDefault("SERVER_MODE", "debug"),
+			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
+			Port: config.GetIntWithDefault("SERVER_PORT", fileDefaults.serverPort),
+			Mode: config.GetStringWithDefault("SERVER_MODE", fileDefaults.serverMode),
 			// 写超时 0 = 不限制：SSE 对话流可能长时间静默。
-			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
-			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 0),
+			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", fileDefaults.serverReadTimeout),
+			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", fileDefaults.serverWriteTimeout),
 		},
 		Database: DatabaseConfig{
-			Driver:   config.GetStringWithDefault("DB_DRIVER", "sqlite"),
-			Host:     config.GetStringWithDefault("DB_HOST", "127.0.0.1"),
-			Port:     config.GetIntWithDefault("DB_PORT", 3306),
-			User:     config.GetStringWithDefault("DB_USER", "ai"),
-			Password: config.GetStringWithDefault("DB_PASSWORD", ""),
-			DBName:   config.GetStringWithDefault("DB_NAME", "data/ai-service.db"),
-			DSN:      config.GetStringWithDefault("DB_DSN", ""),
+			Driver:   config.GetStringWithDefault("DB_DRIVER", fileDefaults.dbDriver),
+			Host:     config.GetStringWithDefault("DB_HOST", fileDefaults.dbHost),
+			Port:     config.GetIntWithDefault("DB_PORT", fileDefaults.dbPort),
+			User:     config.GetStringWithDefault("DB_USER", fileDefaults.dbUser),
+			Password: config.GetStringWithDefault("DB_PASSWORD", fileDefaults.dbPassword),
+			DBName:   config.GetStringWithDefault("DB_NAME", fileDefaults.dbName),
+			DSN:      config.GetStringWithDefault("DB_DSN", fileDefaults.dbDSN),
 		},
 		Auth: AuthConfig{
-			JWTSecret:      config.GetStringWithDefault("AUTH_JWT_SECRET", ""),
-			JWTAlgorithm:   config.GetStringWithDefault("AUTH_JWT_ALGORITHM", "HS256"),
-			Issuer:         config.GetStringWithDefault("AUTH_ISSUER", ""),
-			Audience:       config.GetStringWithDefault("AUTH_JWT_AUDIENCE", ""),
-			LeewaySeconds:  config.GetIntWithDefault("AUTH_LEEWAY_SECONDS", 30),
-			JWTHeadKey:     config.GetStringWithDefault("AUTH_JWT_HEAD_KEY", "Authorization"),
-			AuthMethods:    csv(config.Get("AUTH_METHODS")),
-			PassSignSecret: config.GetStringWithDefault("PASS_SIGN_SECRET", ""),
+			JWTSecret:      config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
+			JWTAlgorithm:   config.GetStringWithDefault("AUTH_JWT_ALGORITHM", fileDefaults.authJWTAlgorithm),
+			Issuer:         config.GetStringWithDefault("AUTH_ISSUER", fileDefaults.authIssuer),
+			Audience:       config.GetStringWithDefault("AUTH_JWT_AUDIENCE", fileDefaults.authAudience),
+			LeewaySeconds:  config.GetIntWithDefault("AUTH_LEEWAY_SECONDS", fileDefaults.authLeewaySeconds),
+			JWTHeadKey:     config.GetStringWithDefault("AUTH_JWT_HEAD_KEY", fileDefaults.authJWTHeadKey),
+			AuthMethods:    envCSVOrFile("AUTH_METHODS", fileDefaults.authMethods),
+			PassSignSecret: config.GetStringWithDefault("PASS_SIGN_SECRET", fileDefaults.authPassSignSecret),
 		},
 		Embedding: EmbeddingConfig{
 			// BaseURL/APIKey 缺省复用 LLM（同一网关）；Model 必须显式配置才启用。
 			BaseURL:    "",
 			Model:      "",
-			TimeoutSec: 20,
+			TimeoutSec: fileDefaults.embeddingTimeoutSec,
 		},
 		LLM: LLMConfig{
-			Name:             config.GetStringWithDefault("LLM_NAME", "default"),
-			Provider:         config.GetStringWithDefault("LLM_PROVIDER", "openai"),
-			DisplayName:      config.GetStringWithDefault("LLM_DISPLAY_NAME", "Default LLM"),
-			Description:      config.GetStringWithDefault("LLM_DESCRIPTION", "OpenAI-compatible chat model"),
-			BaseURL:          strings.TrimRight(config.GetStringWithDefault("LLM_BASE_URL", ""), "/"),
-			APIKey:           config.GetStringWithDefault("LLM_API_KEY", ""),
-			Model:            config.GetStringWithDefault("LLM_MODEL", ""),
-			SystemPrompt:     config.GetStringWithDefault("LLM_SYSTEM_PROMPT", ""),
-			DeepThink:        boolWithDefault("LLM_DEEP_THINK", false),
-			TimeoutSec:       config.GetIntWithDefault("LLM_TIMEOUT_SEC", 300),
-			MaxToolHops:      config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", 16),
-			MaxToolCalls:     config.GetIntWithDefault("LLM_MAX_TOOL_CALLS", 0),
-			ForceFinalPrompt: config.GetStringWithDefault("LLM_FORCE_FINAL_PROMPT", ""),
-			Temperature:      floatWithDefault("LLM_TEMPERATURE", 0.7),
-			MaxTokens:        config.GetIntWithDefault("LLM_MAX_TOKENS", 0),
-			ExtraYAML:        config.GetStringWithDefault("LLM_EXTRA_YAML", ""),
+			Name:             config.GetStringWithDefault("LLM_NAME", fileDefaults.llmName),
+			Provider:         config.GetStringWithDefault("LLM_PROVIDER", fileDefaults.llmProvider),
+			DisplayName:      config.GetStringWithDefault("LLM_DISPLAY_NAME", fileDefaults.llmDisplayName),
+			Description:      config.GetStringWithDefault("LLM_DESCRIPTION", fileDefaults.llmDescription),
+			BaseURL:          strings.TrimRight(config.GetStringWithDefault("LLM_BASE_URL", fileDefaults.llmBaseURL), "/"),
+			APIKey:           config.GetStringWithDefault("LLM_API_KEY", fileDefaults.llmAPIKey),
+			Model:            config.GetStringWithDefault("LLM_MODEL", fileDefaults.llmModel),
+			SystemPrompt:     config.GetStringWithDefault("LLM_SYSTEM_PROMPT", fileDefaults.llmSystemPrompt),
+			DeepThink:        boolWithDefault("LLM_DEEP_THINK", fileDefaults.llmDeepThink),
+			TimeoutSec:       config.GetIntWithDefault("LLM_TIMEOUT_SEC", fileDefaults.llmTimeoutSec),
+			MaxToolHops:      config.GetIntWithDefault("LLM_MAX_TOOL_HOPS", fileDefaults.llmMaxToolHops),
+			MaxToolCalls:     config.GetIntWithDefault("LLM_MAX_TOOL_CALLS", fileDefaults.llmMaxToolCalls),
+			ForceFinalPrompt: config.GetStringWithDefault("LLM_FORCE_FINAL_PROMPT", fileDefaults.llmForceFinalPrompt),
+			Temperature:      floatWithDefault("LLM_TEMPERATURE", fileDefaults.llmTemperature),
+			MaxTokens:        config.GetIntWithDefault("LLM_MAX_TOKENS", fileDefaults.llmMaxTokens),
+			ExtraYAML:        config.GetStringWithDefault("LLM_EXTRA_YAML", fileDefaults.llmExtraYAML),
 		},
 		Integration: IntegrationConfig{
-			ManagerBaseURL:        strings.TrimRight(config.GetStringWithDefault("MANAGER_BASE_URL", ""), "/"),
-			ManagerToken:          config.GetStringWithDefault("MANAGER_TOKEN", ""),
-			MsgETLBaseURL:         strings.TrimRight(config.GetStringWithDefault("MSG_ETL_BASE_URL", ""), "/"),
-			PermissionProviderURL: strings.TrimRight(config.GetStringWithDefault("PERMISSION_PROVIDER_URL", ""), "/"),
+			ManagerBaseURL:        strings.TrimRight(config.GetStringWithDefault("MANAGER_BASE_URL", fileDefaults.integrationManagerBaseURL), "/"),
+			ManagerToken:          config.GetStringWithDefault("MANAGER_TOKEN", fileDefaults.integrationManagerToken),
+			MsgETLBaseURL:         strings.TrimRight(config.GetStringWithDefault("MSG_ETL_BASE_URL", fileDefaults.integrationMsgETLBaseURL), "/"),
+			PermissionProviderURL: strings.TrimRight(config.GetStringWithDefault("PERMISSION_PROVIDER_URL", fileDefaults.integrationPermissionProviderURL), "/"),
 		},
 		Diag: DiagConfig{
-			DiagliteBaseURL:          strings.TrimRight(config.GetStringWithDefault("DIAGLITE_BASE_URL", ""), "/"),
-			DiagagentBaseURL:         strings.TrimRight(config.GetStringWithDefault("DIAGAGENT_BASE_URL", ""), "/"),
-			AuthHeader:               config.GetStringWithDefault("DIAG_AUTH_HEADER", ""),
-			DefaultSessionTimeoutSec: config.GetIntWithDefault("DIAG_DEFAULT_SESSION_TIMEOUT", 1800),
-			PollIntervalSec:          floatWithDefault("DIAG_POLL_INTERVAL_SECONDS", 5.0),
-			RequestTimeoutSec:        config.GetIntWithDefault("DIAG_REQUEST_TIMEOUT_SECONDS", 15),
+			DiagliteBaseURL:          strings.TrimRight(config.GetStringWithDefault("DIAGLITE_BASE_URL", fileDefaults.diagDiagliteBaseURL), "/"),
+			DiagagentBaseURL:         strings.TrimRight(config.GetStringWithDefault("DIAGAGENT_BASE_URL", fileDefaults.diagDiagagentBaseURL), "/"),
+			AuthHeader:               config.GetStringWithDefault("DIAG_AUTH_HEADER", fileDefaults.diagAuthHeader),
+			DefaultSessionTimeoutSec: config.GetIntWithDefault("DIAG_DEFAULT_SESSION_TIMEOUT", fileDefaults.diagDefaultSessionTimeoutSec),
+			PollIntervalSec:          floatWithDefault("DIAG_POLL_INTERVAL_SECONDS", fileDefaults.diagPollIntervalSec),
+			RequestTimeoutSec:        config.GetIntWithDefault("DIAG_REQUEST_TIMEOUT_SECONDS", fileDefaults.diagRequestTimeoutSec),
 		},
 		Agent: AgentBehaviorConfig{
-			SuggestedQuestions:   csvOrYAML(config.Get("AGENT_SUGGESTED_QUESTIONS")),
-			SkillDirectories:     csv(config.Get("AGENT_SKILL_DIRECTORIES")),
-			MCPConfigFile:        config.GetStringWithDefault("AGENT_MCP_CONFIG_FILE", ""),
-			ReloadIntervalSec:    config.GetIntWithDefault("AGENT_RELOAD_INTERVAL_SEC", 60),
-			SessionSummary:       boolWithDefault("AGENT_SESSION_SUMMARY", true),
-			KeepAliveIntervalSec: config.GetIntWithDefault("AGENT_KEEPALIVE_INTERVAL_SEC", 15),
-			ContextWindowTurns:   config.GetIntWithDefault("CONTEXT_WINDOW_TURNS", 0),
-			ContextBudgetTokens:  config.GetIntWithDefault("CONTEXT_BUDGET_TOKENS", 0),
-			SessionDeadlineSec:   config.GetIntWithDefault("SESSION_DEADLINE_SEC", 1800),
-			DrainBudgetSec:       config.GetIntWithDefault("DRAIN_BUDGET_SEC", 10),
-			CorpusDir:            config.GetStringWithDefault("AGENT_CORPUS_DIR", "corpus"),
-			AttachmentDir:        config.GetStringWithDefault("AGENT_ATTACHMENT_DIR", "data/attachments"),
-			SpillDir:             config.GetStringWithDefault("AGENT_SPILL_DIR", "data/spill"),
+			SuggestedQuestions:   envCSVOrFile("AGENT_SUGGESTED_QUESTIONS", fileDefaults.agentSuggestedQuestions),
+			SkillDirectories:     envCSVOrFile("AGENT_SKILL_DIRECTORIES", fileDefaults.agentSkillDirectories),
+			MCPConfigFile:        config.GetStringWithDefault("AGENT_MCP_CONFIG_FILE", fileDefaults.agentMCPConfigFile),
+			ReloadIntervalSec:    config.GetIntWithDefault("AGENT_RELOAD_INTERVAL_SEC", fileDefaults.agentReloadIntervalSec),
+			SessionSummary:       boolWithDefault("AGENT_SESSION_SUMMARY", fileDefaults.agentSessionSummary),
+			KeepAliveIntervalSec: config.GetIntWithDefault("AGENT_KEEPALIVE_INTERVAL_SEC", fileDefaults.agentKeepAliveIntervalSec),
+			ContextWindowTurns:   config.GetIntWithDefault("CONTEXT_WINDOW_TURNS", fileDefaults.agentContextWindowTurns),
+			ContextBudgetTokens:  config.GetIntWithDefault("CONTEXT_BUDGET_TOKENS", fileDefaults.agentContextBudgetTokens),
+			SessionDeadlineSec:   config.GetIntWithDefault("SESSION_DEADLINE_SEC", fileDefaults.agentSessionDeadlineSec),
+			DrainBudgetSec:       config.GetIntWithDefault("DRAIN_BUDGET_SEC", fileDefaults.agentDrainBudgetSec),
+			CorpusDir:            config.GetStringWithDefault("AGENT_CORPUS_DIR", fileDefaults.agentCorpusDir),
+			AttachmentDir:        config.GetStringWithDefault("AGENT_ATTACHMENT_DIR", fileDefaults.agentAttachmentDir),
+			SpillDir:             config.GetStringWithDefault("AGENT_SPILL_DIR", fileDefaults.agentSpillDir),
 			// 案例保留期（#7 判据 3）：诊断结论 ≥180 天；下限夹紧在 incident 包单源。
-			CaseRetentionDays: config.GetIntWithDefault("CASE_RETENTION_DAYS", 180),
+			CaseRetentionDays: config.GetIntWithDefault("CASE_RETENTION_DAYS", fileDefaults.caseRetentionDays),
 			// 回合编排引擎（#3）：缺省 runtime（agentloop 收敛形态）；legacy 为回退面。
-			Engine: config.GetStringWithDefault("CHAT_ENGINE", "runtime"),
+			Engine: config.GetStringWithDefault("CHAT_ENGINE", fileDefaults.agentEngine),
 		},
-		ShutdownTimeout: time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", 10)) * time.Second,
+		ShutdownTimeout:  time.Duration(config.GetIntWithDefault("SHUTDOWN_TIMEOUT_SEC", fileDefaults.shutdownTimeoutSec)) * time.Second,
+		CORSAllowOrigins: envCSVOrFile("CORS_ALLOW_ORIGINS", fileDefaults.corsAllowOrigins),
 		Tracing: TracingConfig{
-			Endpoint:   config.GetStringWithDefault("TRACING_ENDPOINT", ""),
-			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", "grpc"),
-			Insecure:   true,
-			SampleRate: 1.0,
+			Endpoint:   config.GetStringWithDefault("TRACING_ENDPOINT", fileDefaults.tracingEndpoint),
+			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", fileDefaults.tracingProtocol),
+			Insecure:   fileDefaults.tracingInsecure,
+			SampleRate: fileDefaults.tracingSampleRate,
 		},
 	}
 
@@ -443,34 +444,31 @@ func Load() (*Config, error) {
 	// 零值 = fail closed（按工具风险级放行/审批，不默认放行——issue #10）；
 	// 显式值（yolo / 白名单 / 黑名单 / 规则）按值判定，见 PermgateConfig 注释。
 	cfg.Permgate = PermgateConfig{
-		Mode:            config.GetStringWithDefault("PERMGATE_MODE", "default"),
-		AllowedTools:    csv(config.Get("PERMGATE_ALLOWED_TOOLS")),
-		DisallowedTools: csv(config.Get("PERMGATE_DISALLOWED_TOOLS")),
-		SubjectKeys:     csv(config.Get("PERMGATE_SUBJECT_KEYS")),
+		Mode:            config.GetStringWithDefault("PERMGATE_MODE", fileDefaults.permgateMode),
+		AllowedTools:    envCSVOrFile("PERMGATE_ALLOWED_TOOLS", fileDefaults.permgateAllowedTools),
+		DisallowedTools: envCSVOrFile("PERMGATE_DISALLOWED_TOOLS", fileDefaults.permgateDisallowedTools),
+		SubjectKeys:     envCSVOrFile("PERMGATE_SUBJECT_KEYS", fileDefaults.permgateSubjectKeys),
+		Rules:           fileDefaults.permgateRules,
 	}
 
-	// CORS 白名单：逗号分隔。
-	if origins := config.Get("CORS_ALLOW_ORIGINS"); origins != "" {
-		cfg.CORSAllowOrigins = csv(origins)
-	}
-
-	// Redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用。
-	redisAddr := config.Get("REDIS_ADDR")
-	enabledRedis := false
+	// Redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用；YAML redis 段
+	// 可提供地址/密码/DB 默认值并隐含开启（显式 ENABLE_REDIS=false 仍可关闭）。
+	redisAddr := config.GetStringWithDefault("REDIS_ADDR", fileDefaults.redisAddr)
+	enabledRedis := fileDefaults.redisEnabled
 	if v, ok := config.GetBool("ENABLE_REDIS"); ok {
 		enabledRedis = v
 	}
 	if enabledRedis && redisAddr != "" {
 		cfg.Redis = &RedisConfig{
 			Addr:     redisAddr,
-			Password: config.GetStringWithDefault("REDIS_PASSWORD", ""),
-			DB:       config.GetIntWithDefault("REDIS_DB", 1),
+			Password: config.GetStringWithDefault("REDIS_PASSWORD", fileDefaults.redisPassword),
+			DB:       config.GetIntWithDefault("REDIS_DB", fileDefaults.redisDB),
 		}
 	}
 
-	// 免鉴权路径：默认健康检查，可 CSV 追加。
+	// 免鉴权路径：默认健康检查，可 CSV/YAML 追加。
 	cfg.Auth.PassPaths = []string{"/health", "/api/v2/ai/health", "/metrics", "/ping"}
-	for _, p := range csv(config.Get("AUTH_PASS_PATHS")) {
+	for _, p := range envCSVOrFile("AUTH_PASS_PATHS", fileDefaults.authPassPaths) {
 		cfg.Auth.PassPaths = append(cfg.Auth.PassPaths, p)
 	}
 
@@ -488,12 +486,567 @@ func Load() (*Config, error) {
 
 	// 向量化端点：默认复用 LLM 的 BaseURL/APIKey（同一网关），只要求显式给模型名。
 	cfg.Embedding.BaseURL = strings.TrimRight(
-		config.GetStringWithDefault("EMBEDDING_BASE_URL", cfg.LLM.BaseURL), "/")
-	cfg.Embedding.APIKey = config.GetStringWithDefault("EMBEDDING_API_KEY", cfg.LLM.APIKey)
-	cfg.Embedding.Model = strings.TrimSpace(config.GetStringWithDefault("EMBEDDING_MODEL", ""))
-	cfg.Embedding.TimeoutSec = config.GetIntWithDefault("EMBEDDING_TIMEOUT_SEC", 20)
+		config.GetStringWithDefault("EMBEDDING_BASE_URL", firstNonEmpty(fileDefaults.embeddingBaseURL, cfg.LLM.BaseURL)), "/")
+	cfg.Embedding.APIKey = config.GetStringWithDefault("EMBEDDING_API_KEY", firstNonEmpty(fileDefaults.embeddingAPIKey, cfg.LLM.APIKey))
+	cfg.Embedding.Model = strings.TrimSpace(config.GetStringWithDefault("EMBEDDING_MODEL", fileDefaults.embeddingModel))
+	cfg.Embedding.TimeoutSec = config.GetIntWithDefault("EMBEDDING_TIMEOUT_SEC", fileDefaults.embeddingTimeoutSec)
 
 	return cfg, nil
+}
+
+// fileConfig 是 etc/config*.yaml 的结构（仅作 env 缺省底）。
+type fileConfig struct {
+	App struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	} `yaml:"app"`
+	Server struct {
+		Host         string `yaml:"host"`
+		Port         int    `yaml:"port"`
+		Mode         string `yaml:"mode"`
+		ReadTimeout  int    `yaml:"read_timeout"`
+		WriteTimeout int    `yaml:"write_timeout"`
+	} `yaml:"server"`
+	Database struct {
+		Driver   string `yaml:"driver"`
+		Host     string `yaml:"host"`
+		Port     int    `yaml:"port"`
+		User     string `yaml:"user"`
+		Password string `yaml:"password"`
+		DBName   string `yaml:"db_name"`
+		DSN      string `yaml:"dsn"`
+	} `yaml:"database"`
+	Redis *struct {
+		Addr     string `yaml:"addr"`
+		Password string `yaml:"password"`
+		DB       *int   `yaml:"db"`
+	} `yaml:"redis"`
+	Auth struct {
+		JWTSecret      string   `yaml:"jwt_secret"`
+		JWTAlgorithm   string   `yaml:"jwt_algorithm"`
+		Issuer         string   `yaml:"issuer"`
+		Audience       string   `yaml:"audience"`
+		LeewaySeconds  int      `yaml:"leeway_seconds"`
+		PassPaths      []string `yaml:"pass_paths"`
+		JWTHeadKey     string   `yaml:"jwt_head_key"`
+		AuthMethods    []string `yaml:"auth_methods"`
+		PassSignSecret string   `yaml:"pass_sign_secret"`
+		TokenTTLHours  int      `yaml:"token_ttl_hours"` // 兼容样例键；当前无对应运行时字段
+	} `yaml:"auth"`
+	Embedding struct {
+		BaseURL    string `yaml:"base_url"`
+		APIKey     string `yaml:"api_key"`
+		Model      string `yaml:"model"`
+		TimeoutSec int    `yaml:"timeout_sec"`
+	} `yaml:"embedding"`
+	LLM struct {
+		Name             string   `yaml:"name"`
+		Provider         string   `yaml:"provider"`
+		DisplayName      string   `yaml:"display_name"`
+		Description      string   `yaml:"description"`
+		BaseURL          string   `yaml:"base_url"`
+		APIKey           string   `yaml:"api_key"`
+		Model            string   `yaml:"model"`
+		SystemPrompt     string   `yaml:"system_prompt"`
+		DeepThink        *bool    `yaml:"deep_think"`
+		TimeoutSec       int      `yaml:"timeout_sec"`
+		MaxToolHops      int      `yaml:"max_tool_hops"`
+		MaxToolCalls     int      `yaml:"max_tool_calls"`
+		ForceFinalPrompt string   `yaml:"force_final_prompt"`
+		Temperature      *float64 `yaml:"temperature"`
+		MaxTokens        int      `yaml:"max_tokens"`
+		ExtraYAML        string   `yaml:"extra_yaml"`
+	} `yaml:"llm"`
+	Integration struct {
+		ManagerBaseURL        string `yaml:"manager_base_url"`
+		ManagerToken          string `yaml:"manager_token"`
+		DiagliteBaseURL       string `yaml:"diaglite_base_url"`
+		DiagagentBaseURL      string `yaml:"diagagent_base_url"`
+		DiagAuthToken         string `yaml:"diag_auth_token"`
+		DiagAuthHeader        string `yaml:"diag_auth_header"`
+		IMGatewayBaseURL      string `yaml:"im_gateway_base_url"` // 兼容样例键；当前无对应运行时字段
+		MsgETLBaseURL         string `yaml:"msg_etl_base_url"`
+		PermissionProviderURL string `yaml:"permission_provider_url"`
+		PermissionToken       string `yaml:"permission_token"` // 兼容样例键；当前无对应运行时字段
+	} `yaml:"integration"`
+	Diag struct {
+		DiagliteBaseURL          string  `yaml:"diaglite_base_url"`
+		DiagagentBaseURL         string  `yaml:"diagagent_base_url"`
+		AuthHeader               string  `yaml:"auth_header"`
+		DefaultSessionTimeoutSec int     `yaml:"default_session_timeout_sec"`
+		PollIntervalSec          float64 `yaml:"poll_interval_sec"`
+		RequestTimeoutSec        int     `yaml:"request_timeout_sec"`
+	} `yaml:"diag"`
+	Agent struct {
+		SuggestedQuestions   []string `yaml:"suggested_questions"`
+		SkillDirectories     []string `yaml:"skill_directories"`
+		MCPConfigFile        string   `yaml:"mcp_config_file"`
+		ReloadIntervalSec    int      `yaml:"reload_interval_sec"`
+		SessionSummary       *bool    `yaml:"session_summary"`
+		KeepAliveIntervalSec int      `yaml:"keepalive_interval_sec"`
+		ContextWindowTurns   int      `yaml:"context_window_turns"`
+		ContextBudgetTokens  int      `yaml:"context_budget_tokens"`
+		SessionDeadlineSec   int      `yaml:"session_deadline_sec"`
+		DrainBudgetSec       int      `yaml:"drain_budget_sec"`
+		CorpusDir            string   `yaml:"corpus_dir"`
+		AttachmentDir        string   `yaml:"attachment_dir"`
+		SpillDir             string   `yaml:"spill_dir"`
+		CaseRetentionDays    int      `yaml:"case_retention_days"`
+		Engine               string   `yaml:"engine"`
+	} `yaml:"agent"`
+	Permgate struct {
+		Mode            string   `yaml:"mode"`
+		AllowedTools    []string `yaml:"allowed_tools"`
+		DisallowedTools []string `yaml:"disallowed_tools"`
+		SubjectKeys     []string `yaml:"subject_keys"`
+		Rules           struct {
+			Allow []PermgateRuleConfig `yaml:"allow"`
+			Ask   []PermgateRuleConfig `yaml:"ask"`
+			Deny  []PermgateRuleConfig `yaml:"deny"`
+		} `yaml:"rules"`
+	} `yaml:"permgate"`
+	ShutdownTimeoutSec *int     `yaml:"shutdown_timeout_sec"`
+	CORSAllowOrigins   []string `yaml:"cors_allow_origins"`
+	Tracing            struct {
+		Endpoint   string   `yaml:"endpoint"`
+		Protocol   string   `yaml:"protocol"`
+		Insecure   *bool    `yaml:"insecure"`
+		SampleRate *float64 `yaml:"sample_rate"`
+	} `yaml:"tracing"`
+}
+
+// fileConfigDefaults 承载 YAML 解析出的默认底（env 命中仍优先）。
+type fileConfigDefaults struct {
+	appName    string
+	appVersion string
+
+	serverHost         string
+	serverPort         int
+	serverMode         string
+	serverReadTimeout  int
+	serverWriteTimeout int
+
+	dbDriver   string
+	dbHost     string
+	dbPort     int
+	dbUser     string
+	dbPassword string
+	dbName     string
+	dbDSN      string
+
+	redisEnabled  bool
+	redisAddr     string
+	redisPassword string
+	redisDB       int
+
+	authJWTSecret      string
+	authJWTAlgorithm   string
+	authIssuer         string
+	authAudience       string
+	authLeewaySeconds  int
+	authPassPaths      []string
+	authJWTHeadKey     string
+	authMethods        []string
+	authPassSignSecret string
+
+	embeddingBaseURL    string
+	embeddingAPIKey     string
+	embeddingModel      string
+	embeddingTimeoutSec int
+
+	llmName             string
+	llmProvider         string
+	llmDisplayName      string
+	llmDescription      string
+	llmBaseURL          string
+	llmAPIKey           string
+	llmModel            string
+	llmSystemPrompt     string
+	llmDeepThink        bool
+	llmTimeoutSec       int
+	llmMaxToolHops      int
+	llmMaxToolCalls     int
+	llmForceFinalPrompt string
+	llmTemperature      float64
+	llmMaxTokens        int
+	llmExtraYAML        string
+
+	integrationManagerBaseURL        string
+	integrationManagerToken          string
+	integrationMsgETLBaseURL         string
+	integrationPermissionProviderURL string
+
+	diagDiagliteBaseURL          string
+	diagDiagagentBaseURL         string
+	diagAuthHeader               string
+	diagDefaultSessionTimeoutSec int
+	diagPollIntervalSec          float64
+	diagRequestTimeoutSec        int
+
+	agentSuggestedQuestions   []string
+	agentSkillDirectories     []string
+	agentMCPConfigFile        string
+	agentReloadIntervalSec    int
+	agentSessionSummary       bool
+	agentKeepAliveIntervalSec int
+	agentContextWindowTurns   int
+	agentContextBudgetTokens  int
+	agentSessionDeadlineSec   int
+	agentDrainBudgetSec       int
+	agentCorpusDir            string
+	agentAttachmentDir        string
+	agentSpillDir             string
+	caseRetentionDays         int
+	agentEngine               string
+
+	permgateMode            string
+	permgateAllowedTools    []string
+	permgateDisallowedTools []string
+	permgateSubjectKeys     []string
+	permgateRules           PermgateRulesConfig
+
+	shutdownTimeoutSec int
+	corsAllowOrigins   []string
+
+	tracingEndpoint   string
+	tracingProtocol   string
+	tracingInsecure   bool
+	tracingSampleRate float64
+}
+
+// defaultFileDefaults 无 YAML（或 YAML 未覆盖）时的内置默认值。
+func defaultFileDefaults() fileConfigDefaults {
+	return fileConfigDefaults{
+		appName:                      "ai-service",
+		appVersion:                   "0.1.0",
+		serverHost:                   "0.0.0.0",
+		serverPort:                   18000,
+		serverMode:                   "debug",
+		serverReadTimeout:            120,
+		serverWriteTimeout:           0,
+		dbDriver:                     "sqlite",
+		dbHost:                       "127.0.0.1",
+		dbPort:                       3306,
+		dbUser:                       "ai",
+		dbName:                       "data/ai-service.db",
+		redisDB:                      1,
+		authJWTAlgorithm:             "HS256",
+		authLeewaySeconds:            30,
+		authJWTHeadKey:               "Authorization",
+		embeddingTimeoutSec:          20,
+		llmName:                      "default",
+		llmProvider:                  "openai",
+		llmDisplayName:               "Default LLM",
+		llmDescription:               "OpenAI-compatible chat model",
+		llmTimeoutSec:                300,
+		llmMaxToolHops:               16,
+		llmTemperature:               0.7,
+		diagDefaultSessionTimeoutSec: 1800,
+		diagPollIntervalSec:          5.0,
+		diagRequestTimeoutSec:        15,
+		agentReloadIntervalSec:       60,
+		agentSessionSummary:          true,
+		agentKeepAliveIntervalSec:    15,
+		agentSessionDeadlineSec:      1800,
+		agentDrainBudgetSec:          10,
+		agentCorpusDir:               "corpus",
+		agentAttachmentDir:           "data/attachments",
+		agentSpillDir:                "data/spill",
+		caseRetentionDays:            180,
+		agentEngine:                  "runtime",
+		permgateMode:                 "default",
+		shutdownTimeoutSec:           10,
+		tracingProtocol:              "grpc",
+		tracingInsecure:              true,
+		tracingSampleRate:            1.0,
+	}
+}
+
+// applyFileDefaults 把 YAML 显式提供的值填入默认底；未提供的键保留内置默认。
+func applyFileDefaults(fd *fileConfigDefaults, f *fileConfig) {
+	if f.App.Name != "" {
+		fd.appName = f.App.Name
+	}
+	if f.App.Version != "" {
+		fd.appVersion = f.App.Version
+	}
+	if f.Server.Host != "" {
+		fd.serverHost = f.Server.Host
+	}
+	if f.Server.Port != 0 {
+		fd.serverPort = f.Server.Port
+	}
+	if f.Server.Mode != "" {
+		fd.serverMode = f.Server.Mode
+	}
+	if f.Server.ReadTimeout != 0 {
+		fd.serverReadTimeout = f.Server.ReadTimeout
+	}
+	if f.Server.WriteTimeout != 0 {
+		fd.serverWriteTimeout = f.Server.WriteTimeout
+	}
+	if f.Database.Driver != "" {
+		fd.dbDriver = f.Database.Driver
+	}
+	if f.Database.Host != "" {
+		fd.dbHost = f.Database.Host
+	}
+	if f.Database.Port != 0 {
+		fd.dbPort = f.Database.Port
+	}
+	if f.Database.User != "" {
+		fd.dbUser = f.Database.User
+	}
+	if f.Database.Password != "" {
+		fd.dbPassword = f.Database.Password
+	}
+	if f.Database.DBName != "" {
+		fd.dbName = f.Database.DBName
+	}
+	if f.Database.DSN != "" {
+		fd.dbDSN = f.Database.DSN
+	}
+	if f.Redis != nil {
+		fd.redisEnabled = true
+		if f.Redis.Addr != "" {
+			fd.redisAddr = f.Redis.Addr
+		}
+		if f.Redis.Password != "" {
+			fd.redisPassword = f.Redis.Password
+		}
+		if f.Redis.DB != nil {
+			fd.redisDB = *f.Redis.DB
+		}
+	}
+	if f.Auth.JWTSecret != "" {
+		fd.authJWTSecret = f.Auth.JWTSecret
+	}
+	if f.Auth.JWTAlgorithm != "" {
+		fd.authJWTAlgorithm = f.Auth.JWTAlgorithm
+	}
+	if f.Auth.Issuer != "" {
+		fd.authIssuer = f.Auth.Issuer
+	}
+	if f.Auth.Audience != "" {
+		fd.authAudience = f.Auth.Audience
+	}
+	if f.Auth.LeewaySeconds != 0 {
+		fd.authLeewaySeconds = f.Auth.LeewaySeconds
+	}
+	if len(f.Auth.PassPaths) > 0 {
+		fd.authPassPaths = f.Auth.PassPaths
+	}
+	if f.Auth.JWTHeadKey != "" {
+		fd.authJWTHeadKey = f.Auth.JWTHeadKey
+	}
+	if len(f.Auth.AuthMethods) > 0 {
+		fd.authMethods = f.Auth.AuthMethods
+	}
+	if f.Auth.PassSignSecret != "" {
+		fd.authPassSignSecret = f.Auth.PassSignSecret
+	}
+	if f.Embedding.BaseURL != "" {
+		fd.embeddingBaseURL = f.Embedding.BaseURL
+	}
+	if f.Embedding.APIKey != "" {
+		fd.embeddingAPIKey = f.Embedding.APIKey
+	}
+	if f.Embedding.Model != "" {
+		fd.embeddingModel = f.Embedding.Model
+	}
+	if f.Embedding.TimeoutSec != 0 {
+		fd.embeddingTimeoutSec = f.Embedding.TimeoutSec
+	}
+	if f.LLM.Name != "" {
+		fd.llmName = f.LLM.Name
+	}
+	if f.LLM.Provider != "" {
+		fd.llmProvider = f.LLM.Provider
+	}
+	if f.LLM.DisplayName != "" {
+		fd.llmDisplayName = f.LLM.DisplayName
+	}
+	if f.LLM.Description != "" {
+		fd.llmDescription = f.LLM.Description
+	}
+	if f.LLM.BaseURL != "" {
+		fd.llmBaseURL = f.LLM.BaseURL
+	}
+	if f.LLM.APIKey != "" {
+		fd.llmAPIKey = f.LLM.APIKey
+	}
+	if f.LLM.Model != "" {
+		fd.llmModel = f.LLM.Model
+	}
+	if f.LLM.SystemPrompt != "" {
+		fd.llmSystemPrompt = f.LLM.SystemPrompt
+	}
+	if f.LLM.DeepThink != nil {
+		fd.llmDeepThink = *f.LLM.DeepThink
+	}
+	if f.LLM.TimeoutSec != 0 {
+		fd.llmTimeoutSec = f.LLM.TimeoutSec
+	}
+	if f.LLM.MaxToolHops != 0 {
+		fd.llmMaxToolHops = f.LLM.MaxToolHops
+	}
+	if f.LLM.MaxToolCalls != 0 {
+		fd.llmMaxToolCalls = f.LLM.MaxToolCalls
+	}
+	if f.LLM.ForceFinalPrompt != "" {
+		fd.llmForceFinalPrompt = f.LLM.ForceFinalPrompt
+	}
+	if f.LLM.Temperature != nil {
+		fd.llmTemperature = *f.LLM.Temperature
+	}
+	if f.LLM.MaxTokens != 0 {
+		fd.llmMaxTokens = f.LLM.MaxTokens
+	}
+	if f.LLM.ExtraYAML != "" {
+		fd.llmExtraYAML = f.LLM.ExtraYAML
+	}
+	if f.Integration.ManagerBaseURL != "" {
+		fd.integrationManagerBaseURL = f.Integration.ManagerBaseURL
+	}
+	if f.Integration.ManagerToken != "" {
+		fd.integrationManagerToken = f.Integration.ManagerToken
+	}
+	if f.Integration.MsgETLBaseURL != "" {
+		fd.integrationMsgETLBaseURL = f.Integration.MsgETLBaseURL
+	}
+	if f.Integration.PermissionProviderURL != "" {
+		fd.integrationPermissionProviderURL = f.Integration.PermissionProviderURL
+	}
+	if f.Integration.DiagliteBaseURL != "" {
+		fd.diagDiagliteBaseURL = f.Integration.DiagliteBaseURL
+	}
+	if f.Integration.DiagagentBaseURL != "" {
+		fd.diagDiagagentBaseURL = f.Integration.DiagagentBaseURL
+	}
+	if f.Integration.DiagAuthHeader != "" {
+		fd.diagAuthHeader = f.Integration.DiagAuthHeader
+	} else if f.Integration.DiagAuthToken != "" {
+		fd.diagAuthHeader = f.Integration.DiagAuthToken
+	}
+	if f.Diag.DiagliteBaseURL != "" {
+		fd.diagDiagliteBaseURL = f.Diag.DiagliteBaseURL
+	}
+	if f.Diag.DiagagentBaseURL != "" {
+		fd.diagDiagagentBaseURL = f.Diag.DiagagentBaseURL
+	}
+	if f.Diag.AuthHeader != "" {
+		fd.diagAuthHeader = f.Diag.AuthHeader
+	}
+	if f.Diag.DefaultSessionTimeoutSec != 0 {
+		fd.diagDefaultSessionTimeoutSec = f.Diag.DefaultSessionTimeoutSec
+	}
+	if f.Diag.PollIntervalSec != 0 {
+		fd.diagPollIntervalSec = f.Diag.PollIntervalSec
+	}
+	if f.Diag.RequestTimeoutSec != 0 {
+		fd.diagRequestTimeoutSec = f.Diag.RequestTimeoutSec
+	}
+	if len(f.Agent.SuggestedQuestions) > 0 {
+		fd.agentSuggestedQuestions = f.Agent.SuggestedQuestions
+	}
+	if len(f.Agent.SkillDirectories) > 0 {
+		fd.agentSkillDirectories = f.Agent.SkillDirectories
+	}
+	if f.Agent.MCPConfigFile != "" {
+		fd.agentMCPConfigFile = f.Agent.MCPConfigFile
+	}
+	if f.Agent.ReloadIntervalSec != 0 {
+		fd.agentReloadIntervalSec = f.Agent.ReloadIntervalSec
+	}
+	if f.Agent.SessionSummary != nil {
+		fd.agentSessionSummary = *f.Agent.SessionSummary
+	}
+	if f.Agent.KeepAliveIntervalSec != 0 {
+		fd.agentKeepAliveIntervalSec = f.Agent.KeepAliveIntervalSec
+	}
+	if f.Agent.ContextWindowTurns != 0 {
+		fd.agentContextWindowTurns = f.Agent.ContextWindowTurns
+	}
+	if f.Agent.ContextBudgetTokens != 0 {
+		fd.agentContextBudgetTokens = f.Agent.ContextBudgetTokens
+	}
+	if f.Agent.SessionDeadlineSec != 0 {
+		fd.agentSessionDeadlineSec = f.Agent.SessionDeadlineSec
+	}
+	if f.Agent.DrainBudgetSec != 0 {
+		fd.agentDrainBudgetSec = f.Agent.DrainBudgetSec
+	}
+	if f.Agent.CorpusDir != "" {
+		fd.agentCorpusDir = f.Agent.CorpusDir
+	}
+	if f.Agent.AttachmentDir != "" {
+		fd.agentAttachmentDir = f.Agent.AttachmentDir
+	}
+	if f.Agent.SpillDir != "" {
+		fd.agentSpillDir = f.Agent.SpillDir
+	}
+	if f.Agent.CaseRetentionDays != 0 {
+		fd.caseRetentionDays = f.Agent.CaseRetentionDays
+	}
+	if f.Agent.Engine != "" {
+		fd.agentEngine = f.Agent.Engine
+	}
+	if f.Permgate.Mode != "" {
+		fd.permgateMode = f.Permgate.Mode
+	}
+	if len(f.Permgate.AllowedTools) > 0 {
+		fd.permgateAllowedTools = f.Permgate.AllowedTools
+	}
+	if len(f.Permgate.DisallowedTools) > 0 {
+		fd.permgateDisallowedTools = f.Permgate.DisallowedTools
+	}
+	if len(f.Permgate.SubjectKeys) > 0 {
+		fd.permgateSubjectKeys = f.Permgate.SubjectKeys
+	}
+	if len(f.Permgate.Rules.Allow) > 0 {
+		fd.permgateRules.Allow = f.Permgate.Rules.Allow
+	}
+	if len(f.Permgate.Rules.Ask) > 0 {
+		fd.permgateRules.Ask = f.Permgate.Rules.Ask
+	}
+	if len(f.Permgate.Rules.Deny) > 0 {
+		fd.permgateRules.Deny = f.Permgate.Rules.Deny
+	}
+	if f.ShutdownTimeoutSec != nil {
+		fd.shutdownTimeoutSec = *f.ShutdownTimeoutSec
+	}
+	if len(f.CORSAllowOrigins) > 0 {
+		fd.corsAllowOrigins = f.CORSAllowOrigins
+	}
+	if f.Tracing.Endpoint != "" {
+		fd.tracingEndpoint = f.Tracing.Endpoint
+	}
+	if f.Tracing.Protocol != "" {
+		fd.tracingProtocol = f.Tracing.Protocol
+	}
+	if f.Tracing.Insecure != nil {
+		fd.tracingInsecure = *f.Tracing.Insecure
+	}
+	if f.Tracing.SampleRate != nil {
+		fd.tracingSampleRate = *f.Tracing.SampleRate
+	}
+}
+
+// envCSVOrFile 读取 env CSV 列表；env 未设置/为空时回落到 YAML 列表。
+func envCSVOrFile(key string, fileDefault []string) []string {
+	if v := config.Get(key); v != "" {
+		return csv(v)
+	}
+	return fileDefault
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func csv(s string) []string {
@@ -507,13 +1060,6 @@ func csv(s string) []string {
 		}
 	}
 	return out
-}
-
-func csvOrYAML(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return csv(s)
 }
 
 // boolWithDefault / floatWithDefault：core/config 只有 bool/float 的双返回变体。

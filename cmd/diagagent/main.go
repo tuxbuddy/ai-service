@@ -25,7 +25,7 @@ import (
 const sessionShutdownGrace = 30 * time.Second
 
 func main() {
-	cfgPath := flag.String("config", "diagagent.example.yaml", "配置文件路径（可复制为 diagagent.yaml 再改密钥）")
+	cfgPath := flag.String("config", "etc/diagagent.yaml", "配置文件路径（默认 etc/diagagent.yaml，可复制 etc/diagagent.yaml.example）")
 	listen := flag.String("listen", "", "HTTP 监听地址，覆盖配置文件 listen（如 :8788）")
 	ip := flag.String("ip", "", "CLI：目标机 IP")
 	q := flag.String("q", "", "CLI：用户问题 / 现象描述")
@@ -35,7 +35,7 @@ func main() {
 	cfg, err := diagagent.Load(*cfgPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			log.Fatalf("加载配置: %v\n提示: 在仓库 diaglite 目录执行:\n  cp diagagent.example.yaml diagagent.yaml\n然后编辑 diagagent.yaml 中的 llm.api_key，或使用 -config diagagent.example.yaml 并设置 DIAGAGENT_LLM_API_KEY。", err)
+			log.Fatalf("加载配置: %v\n提示: 在仓库根目录执行:\n  cp etc/diagagent.yaml.example etc/diagagent.yaml\n然后编辑 etc/diagagent.yaml 中的 llm.api_key，或使用 -config etc/diagagent.yaml.example 并设置 DIAGAGENT_LLM_API_KEY。", err)
 		}
 		log.Fatalf("加载配置: %v", err)
 	}
@@ -49,7 +49,7 @@ func main() {
 	cliMode := strings.TrimSpace(*ip) != "" || strings.TrimSpace(*q) != ""
 	if cliMode {
 		if strings.TrimSpace(*ip) == "" || strings.TrimSpace(*q) == "" {
-			fmt.Fprintf(os.Stderr, "CLI 用法: diagagent [-config diagagent.yaml] -ip <IP> -q \"问题描述\"\n")
+			fmt.Fprintf(os.Stderr, "CLI 用法: diagagent [-config etc/diagagent.yaml] -ip <IP> -q \"问题描述\"\n")
 			fmt.Fprintf(os.Stderr, "HTTP 服务: 在配置中设置 listen（如 :8788）或 -listen :8788，然后 POST /v1/agent/sessions\n")
 			fmt.Fprintf(os.Stderr, "环境变量 DIAGAGENT_LLM_API_KEY 可覆盖配置文件中的 llm.api_key。\n")
 			os.Exit(2)

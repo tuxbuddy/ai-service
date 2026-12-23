@@ -1,0 +1,252 @@
+package conf
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// clearConfEnv 清空可能影响 Load 的环境变量，避免宿主环境污染断言。
+func clearConfEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{
+		"CONFIG_PATH", "CONFIG_ENV",
+		"APP_NAME", "APP_VERSION",
+		"SERVER_HOST", "SERVER_PORT", "SERVER_MODE", "SERVER_READ_TIMEOUT", "SERVER_WRITE_TIMEOUT",
+		"DB_DRIVER", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME", "DB_DSN",
+		"ENABLE_REDIS", "REDIS_ADDR", "REDIS_PASSWORD", "REDIS_DB",
+		"AUTH_JWT_SECRET", "AUTH_JWT_ALGORITHM", "AUTH_ISSUER", "AUTH_JWT_AUDIENCE",
+		"AUTH_LEEWAY_SECONDS", "AUTH_JWT_HEAD_KEY", "AUTH_METHODS", "PASS_SIGN_SECRET", "AUTH_PASS_PATHS",
+		"EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL", "EMBEDDING_TIMEOUT_SEC",
+		"LLM_NAME", "LLM_PROVIDER", "LLM_DISPLAY_NAME", "LLM_DESCRIPTION", "LLM_BASE_URL",
+		"LLM_API_KEY", "LLM_MODEL", "LLM_SYSTEM_PROMPT", "LLM_DEEP_THINK", "LLM_TIMEOUT_SEC",
+		"LLM_MAX_TOOL_HOPS", "LLM_MAX_TOOL_CALLS", "LLM_FORCE_FINAL_PROMPT", "LLM_TEMPERATURE",
+		"LLM_MAX_TOKENS", "LLM_EXTRA_YAML",
+		"MANAGER_BASE_URL", "MANAGER_TOKEN", "MSG_ETL_BASE_URL", "PERMISSION_PROVIDER_URL",
+		"DIAGLITE_BASE_URL", "DIAGAGENT_BASE_URL", "DIAG_AUTH_HEADER",
+		"DIAG_DEFAULT_SESSION_TIMEOUT", "DIAG_POLL_INTERVAL_SECONDS", "DIAG_REQUEST_TIMEOUT_SECONDS",
+		"AGENT_SUGGESTED_QUESTIONS", "AGENT_SKILL_DIRECTORIES", "AGENT_MCP_CONFIG_FILE",
+		"AGENT_RELOAD_INTERVAL_SEC", "AGENT_SESSION_SUMMARY", "AGENT_KEEPALIVE_INTERVAL_SEC",
+		"CONTEXT_WINDOW_TURNS", "CONTEXT_BUDGET_TOKENS", "SESSION_DEADLINE_SEC", "DRAIN_BUDGET_SEC",
+		"AGENT_CORPUS_DIR", "AGENT_ATTACHMENT_DIR", "AGENT_SPILL_DIR", "CASE_RETENTION_DAYS", "CHAT_ENGINE",
+		"PERMGATE_MODE", "PERMGATE_ALLOWED_TOOLS", "PERMGATE_DISALLOWED_TOOLS", "PERMGATE_SUBJECT_KEYS",
+		"SHUTDOWN_TIMEOUT_SEC", "CORS_ALLOW_ORIGINS",
+		"TRACING_ENDPOINT", "TRACING_PROTOCOL", "TRACING_INSECURE", "TRACING_SAMPLE_RATE_PCT", "TRACING_SAMPLE_RATE",
+	} {
+		t.Setenv(k, "")
+	}
+}
+
+// YAML 值必须真正生效（CONFIG_PATH 显式路径），且 env 优先于 YAML。
+func TestLoadYAMLValuesAndEnvPrecedence(t *testing.T) {
+	clearConfEnv(t)
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "config.yaml")
+	body := `app:
+  name: yaml-app
+server:
+  host: 127.0.0.2
+  port: 19001
+  mode: debug
+  read_timeout: 44
+  write_timeout: 55
+database:
+  driver: postgres
+  host: db.example
+  port: 5433
+  user: yamluser
+  password: yamlpass
+  db_name: yamldb
+redis:
+  addr: 127.0.0.1:6399
+  password: redispass
+  db: 3
+auth:
+  jwt_secret: yaml-secret
+  issuer: yaml-issuer
+  auth_methods: [jwt, pass]
+llm:
+  base_url: http://llm.example/v1/
+  api_key: yaml-key
+  model: yaml-model
+  system_prompt: yaml-prompt
+  deep_think: true
+  timeout_sec: 99
+  max_tool_hops: 7
+  temperature: 0.3
+integration:
+  manager_base_url: http://manager.example/
+  manager_token: yaml-token
+  diaglite_base_url: http://diaglite.example/
+  diagagent_base_url: http://diagagent.example/
+  diag_auth_token: "Bearer yaml-diag"
+  msg_etl_base_url: http://etl.example/
+  permission_provider_url: http://perm.example/
+permgate:
+  rules:
+    allow:
+      - tool: manage_list_memories
+    deny:
+      - tool: manage_confirm_probe
+        content: "prefix:*"
+shutdown_timeout_sec: 42
+cors_allow_origins:
+  - https://a.example
+  - https://b.example
+tracing:
+  endpoint: http://otel.example
+  protocol: http
+  insecure: false
+  sample_rate: 0.25
+`
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+	t.Setenv("CONFIG_PATH", yamlPath)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.App.Name != "yaml-app" {
+		t.Errorf("App.Name=%q want yaml-app", cfg.App.Name)
+	}
+	if cfg.Server.Host != "127.0.0.2" || cfg.Server.Port != 19001 || cfg.Server.ReadTimeout != 44 || cfg.Server.WriteTimeout != 55 {
+		t.Errorf("Server=%+v", cfg.Server)
+	}
+	if cfg.Database.Driver != "postgres" || cfg.Database.Host != "db.example" || cfg.Database.Port != 5433 ||
+		cfg.Database.User != "yamluser" || cfg.Database.Password != "yamlpass" || cfg.Database.DBName != "yamldb" {
+		t.Errorf("Database=%+v", cfg.Database)
+	}
+	if cfg.Redis == nil || cfg.Redis.Addr != "127.0.0.1:6399" || cfg.Redis.Password != "redispass" || cfg.Redis.DB != 3 {
+		t.Errorf("Redis=%+v", cfg.Redis)
+	}
+	if cfg.Auth.JWTSecret != "yaml-secret" || cfg.Auth.Issuer != "yaml-issuer" || len(cfg.Auth.AuthMethods) != 2 {
+		t.Errorf("Auth=%+v", cfg.Auth)
+	}
+	if cfg.LLM.BaseURL != "http://llm.example/v1" || cfg.LLM.APIKey != "yaml-key" || cfg.LLM.Model != "yaml-model" ||
+		cfg.LLM.SystemPrompt != "yaml-prompt" || !cfg.LLM.DeepThink || cfg.LLM.TimeoutSec != 99 ||
+		cfg.LLM.MaxToolHops != 7 || cfg.LLM.Temperature != 0.3 {
+		t.Errorf("LLM=%+v", cfg.LLM)
+	}
+	if cfg.Integration.ManagerBaseURL != "http://manager.example" || cfg.Integration.ManagerToken != "yaml-token" ||
+		cfg.Integration.MsgETLBaseURL != "http://etl.example" || cfg.Integration.PermissionProviderURL != "http://perm.example" {
+		t.Errorf("Integration=%+v", cfg.Integration)
+	}
+	if cfg.Diag.DiagliteBaseURL != "http://diaglite.example" || cfg.Diag.DiagagentBaseURL != "http://diagagent.example" ||
+		cfg.Diag.AuthHeader != "Bearer yaml-diag" {
+		t.Errorf("Diag=%+v", cfg.Diag)
+	}
+	if len(cfg.Permgate.Rules.Allow) != 1 || cfg.Permgate.Rules.Allow[0].Tool != "manage_list_memories" ||
+		len(cfg.Permgate.Rules.Deny) != 1 || cfg.Permgate.Rules.Deny[0].Content != "prefix:*" {
+		t.Errorf("Permgate.Rules=%+v", cfg.Permgate.Rules)
+	}
+	if cfg.ShutdownTimeout.Seconds() != 42 {
+		t.Errorf("ShutdownTimeout=%v want 42s", cfg.ShutdownTimeout)
+	}
+	if len(cfg.CORSAllowOrigins) != 2 || cfg.CORSAllowOrigins[0] != "https://a.example" {
+		t.Errorf("CORSAllowOrigins=%v", cfg.CORSAllowOrigins)
+	}
+	if cfg.Tracing.Endpoint != "http://otel.example" || cfg.Tracing.Protocol != "http" ||
+		cfg.Tracing.Insecure || cfg.Tracing.SampleRate != 0.25 {
+		t.Errorf("Tracing=%+v", cfg.Tracing)
+	}
+
+	// env 优先于 YAML。
+	t.Setenv("SERVER_PORT", "19002")
+	t.Setenv("LLM_MODEL", "env-model")
+	cfg2, err := Load()
+	if err != nil {
+		t.Fatalf("Load env override: %v", err)
+	}
+	if cfg2.Server.Port != 19002 {
+		t.Errorf("env 未覆盖 YAML port: %d", cfg2.Server.Port)
+	}
+	if cfg2.LLM.Model != "env-model" {
+		t.Errorf("env 未覆盖 YAML model: %q", cfg2.LLM.Model)
+	}
+	if cfg2.App.Name != "yaml-app" {
+		t.Errorf("YAML 其他值丢失: %q", cfg2.App.Name)
+	}
+}
+
+// 未设 CONFIG_PATH 时按 CONFIG_ENV 发现 etc/config-{env}.yaml；文件缺失回落内置默认。
+func TestLoadDefaultDiscovery(t *testing.T) {
+	clearConfEnv(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	// 文件全缺失：纯 env 启动仍可用，回落内置默认。
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load without file: %v", err)
+	}
+	if cfg.Server.Port != 18000 || cfg.App.Name != "ai-service" {
+		t.Errorf("defaults=%+v / %+v", cfg.Server, cfg.App)
+	}
+
+	if err := os.MkdirAll("etc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("etc/config-local.yaml", []byte("server:\n  port: 19111\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load etc/config-local.yaml: %v", err)
+	}
+	if cfg.Server.Port != 19111 {
+		t.Errorf("port=%d want 19111", cfg.Server.Port)
+	}
+
+	if err := os.WriteFile("etc/config-prod.yaml", []byte("server:\n  port: 19222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_ENV", "prod")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load etc/config-prod.yaml: %v", err)
+	}
+	if cfg.Server.Port != 19222 {
+		t.Errorf("port=%d want 19222", cfg.Server.Port)
+	}
+}
+
+// CONFIG_PATH 指向不存在文件保持历史行为：忽略，不阻断启动。
+func TestLoadMissingConfigPathIgnored(t *testing.T) {
+	clearConfEnv(t)
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "nope.yaml"))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Port != 18000 {
+		t.Errorf("port=%d want 18000", cfg.Server.Port)
+	}
+}
+
+// 显式路径存在但 YAML 非法时必须启动即失败（不能静默降级）。
+func TestLoadInvalidYAMLFileFails(t *testing.T) {
+	clearConfEnv(t)
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("server: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", bad)
+	if _, err := Load(); err == nil {
+		t.Fatal("非法 YAML 应返回错误")
+	}
+
+	t.Chdir(dir)
+	if err := os.MkdirAll("etc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("etc/config-local.yaml", []byte("server: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("默认发现路径下非法 YAML 应返回错误")
+	}
+}
