@@ -85,6 +85,8 @@ func eqNum(v any, want int) bool {
 // resolveAgentID 支持 agent_id 直接给出，或用 ip/sn/hostname 经 quick-search 解析。
 // 注意 manage-service 的 quick-search 检索参数名为 keyword，且实例视图的 id 是数字。
 func (c *ManagerClient) resolveAgentID(ctx context.Context, tctx *ToolContext, agentID, ip string) (string, error) {
+	agentID = strings.TrimSpace(agentID)
+	ip = strings.TrimSpace(ip)
 	if agentID != "" {
 		return agentID, nil
 	}
@@ -100,8 +102,9 @@ func (c *ManagerClient) resolveAgentID(ctx context.Context, tctx *ToolContext, a
 		if !ok {
 			continue
 		}
-		// 精确匹配 ip 字段，避免 LIKE 命中主机名等近邻行。
-		if rowIP := strField(m, "ip"); rowIP != "" && rowIP != ip {
+		// 精确匹配 ip 字段：缺少 ip 或 ip 不一致都不能当作命中，避免 LIKE
+		// 命中的主机名/缺失字段行把任务派到错误主机。
+		if rowIP := strings.TrimSpace(strField(m, "ip")); rowIP == "" || rowIP != ip {
 			continue
 		}
 		if id := strField(m, "agent_id", "agentId"); id != "" {
