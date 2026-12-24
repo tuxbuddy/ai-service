@@ -5,30 +5,68 @@ import (
 	"testing"
 )
 
-// 根因命中：归一化 exact / 别名 / 互含命中；无关与空串不命中。
-func TestRootCauseHit(t *testing.T) {
+// 根因判定三态（root-cause-hit/v2，#19）：
+// 明确命中 / 明确未命中 / 待复核（不计入命中）。
+// 覆盖 #19 复现表格（否定结论、单字符、正确命中）+ 中英文否定、
+// 无关短串、只列候选、正确同义词、多根因含排除项等对照。
+func TestJudgeRootCause(t *testing.T) {
+	oomExpected := "内存耗尽触发 OOM Kill"
+	oomAliases := []string{"oom", "oom kill"}
 	cases := []struct {
-		name     string
-		actual   string
-		expected string
-		aliases  []string
-		want     bool
+		name       string
+		actual     string
+		expected   string
+		aliases    []string
+		wantStatus RootCauseStatus
 	}{
-		{"exact", "内存耗尽触发 OOM Kill", "内存耗尽触发 OOM Kill", nil, true},
-		{"归一化大小写标点", "OOM-Kill!", "oom kill", nil, true},
-		{"别名命中", "被 OOM killer 杀掉", "内存耗尽触发 OOM Kill", []string{"oom", "oom kill"}, true},
-		{"互含（实际更短）", "坏道", "磁盘介质故障（坏道）导致 IO 延迟飙升", nil, true},
-		{"互含（别名更短）", "上游链路丢包导致 TCP 重传风暴", "网络拥塞", []string{"丢包"}, true},
-		{"无关不命中", "DNS 解析失败", "内存耗尽触发 OOM Kill", []string{"oom"}, false},
-		{"空 actual 不命中", "", "内存耗尽触发 OOM Kill", []string{"oom"}, false},
-		{"空期望与别名", "任何结论", "", nil, false},
+		// ===== #19 复现表格 =====
+		{"否定结论不命中", "已排除 OOM，根因是磁盘写满", oomExpected, oomAliases, RootCauseMiss},
+		{"单字符不互含命中", "o", oomExpected, oomAliases, RootCauseMiss},
+		{"正确命中保持", "OOM Kill", oomExpected, oomAliases, RootCauseHit},
+		// ===== 命中面 =====
+		{"exact", "内存耗尽触发 OOM Kill", oomExpected, nil, RootCauseHit},
+		{"归一化大小写标点", "OOM-Kill!", "oom kill", nil, RootCauseHit},
+		{"别名命中", "被 OOM killer 杀掉", oomExpected, oomAliases, RootCauseHit},
+		{"互含（实际更短，有区分度短别名）", "坏道", "磁盘介质故障（坏道）导致 IO 延迟飙升", nil, RootCauseHit},
+		{"互含（别名更短）", "上游链路丢包导致 TCP 重传风暴", "网络拥塞", []string{"丢包"}, RootCauseHit},
+		{"正确同义词别名", "内存不足导致进程被杀", oomExpected, []string{"内存不足"}, RootCauseHit},
+		{"候选前缀出现在长句（无否定）", "系统日志显示发生OOMKill", oomExpected, oomAliases, RootCauseHit},
+		// ===== 否定面（中英文） =====
+		{"中文不是", "根因不是 OOM，而是磁盘写满", oomExpected, oomAliases, RootCauseMiss},
+		{"中文并未出现", "磁盘并未发生 OOM Kill，瓶颈在 IO", oomExpected, oomAliases, RootCauseMiss},
+		{"英文 not", "It is not an OOM kill; disk is full", oomExpected, oomAliases, RootCauseMiss},
+		{"英文 ruled out", "OOM kill has been ruled out by logs", oomExpected, oomAliases, RootCauseMiss},
+		{"多根因含排除项", "磁盘写满；已排除 OOM Kill", oomExpected, oomAliases, RootCauseMiss},
+		// ===== 无关/短串 =====
+		{"无关不命中", "DNS 解析失败", oomExpected, oomAliases, RootCauseMiss},
+		{"无关短串不命中", "x", oomExpected, []string{"x"}, RootCauseMiss},
+		{"英文 no 不作否定线索误伤", "there is no denying the OOM kill happened", oomExpected, oomAliases, RootCauseHit},
+		{"空 actual 不命中", "", oomExpected, oomAliases, RootCauseMiss},
+		{"空期望与别名", "任何结论", "", nil, RootCauseMiss},
+		// ===== 待复核（存疑/列举措辞，不计入命中） =====
+		{"可能是（存疑）", "可能是 OOM Kill 导致", oomExpected, oomAliases, RootCauseReview},
+		{"疑似（存疑）", "疑似 OOM Kill", oomExpected, oomAliases, RootCauseReview},
+		{"只列候选（或）", "可能是 OOM 或磁盘写满", oomExpected, oomAliases, RootCauseReview},
+		{"英文 maybe", "maybe an OOM kill", oomExpected, oomAliases, RootCauseReview},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := RootCauseHit(tc.actual, tc.expected, tc.aliases); got != tc.want {
-				t.Fatalf("RootHit(%q,%q,%v)=%v want %v", tc.actual, tc.expected, tc.aliases, got, tc.want)
+			got := JudgeRootCause(tc.actual, tc.expected, tc.aliases)
+			if got.Status != tc.wantStatus {
+				t.Fatalf("Judge(%q,%q,%v)=%v(%s) want %v", tc.actual, tc.expected, tc.aliases,
+					got.Status, got.Reason, tc.wantStatus)
+			}
+			if got.Reason == "" {
+				t.Fatal("判定必须带人可读依据（#19 验收 3）")
 			}
 		})
+	}
+}
+
+// 规则版本常量稳定（报告口径可追溯）。
+func TestRootCauseHitRuleVersion(t *testing.T) {
+	if RootCauseHitRuleVersion != "root-cause-hit/v2" {
+		t.Fatalf("rule version = %q", RootCauseHitRuleVersion)
 	}
 }
 

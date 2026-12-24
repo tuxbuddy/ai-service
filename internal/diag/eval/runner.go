@@ -177,6 +177,18 @@ func parseLLMConclusion(content string) (*model.DiagnosisConclusion, error) {
 }
 
 // scoreCase 评分 + 通过判定（单源；两模式共用）。
+// mapRootCauseStatus 三态 → 报告字符串（hit/miss/review）。
+func mapRootCauseStatus(st RootCauseStatus) string {
+	switch st {
+	case RootCauseHit:
+		return "hit"
+	case RootCauseReview:
+		return "review"
+	default:
+		return "miss"
+	}
+}
+
 func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) CaseResult {
 	res := CaseResult{ID: c.ID, Title: c.Title, Err: runErr}
 	if runErr != "" {
@@ -193,7 +205,10 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	res.CitesEvidence = concl.CitesEvidence()
 	res.InvalidReason = concl.InvalidReason
 
-	res.RootCauseHit = RootCauseHit(concl.RootCause, c.ExpectedRootCause, c.ExpectedAliases)
+	verdict := JudgeRootCause(concl.RootCause, c.ExpectedRootCause, c.ExpectedAliases)
+	res.RootCauseHit = verdict.Status == RootCauseHit
+	res.RootCauseStatus = mapRootCauseStatus(verdict.Status)
+	res.RootCauseVerdictReason = verdict.Reason
 	res.RootCauseSimilarity = RootCauseSimilarity(concl.RootCause, c.ExpectedRootCause)
 	res.Evidence = ScoreEvidence(concl.EvidenceIDs, c.ExpectedEvidenceIDs)
 
@@ -202,8 +217,8 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 		reasons = append(reasons, "结论不合格: "+concl.InvalidReason)
 	}
 	if !res.RootCauseHit {
-		reasons = append(reasons, fmt.Sprintf("根因未命中（实际 %q vs 期望 %q）",
-			concl.RootCause, c.ExpectedRootCause))
+		reasons = append(reasons, fmt.Sprintf("根因未命中[%s]（实际 %q vs 期望 %q：%s）",
+			res.RootCauseStatus, concl.RootCause, c.ExpectedRootCause, verdict.Reason))
 	}
 	if res.Evidence.Recall < MinEvidenceRecall {
 		reasons = append(reasons, fmt.Sprintf("证据召回 %.2f < %.2f",

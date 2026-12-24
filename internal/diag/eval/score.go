@@ -1,16 +1,70 @@
 package eval
 
 // score.go 评分口径（单源；测试锚定）：
-// 根因命中（exact/别名/互含）+ 相似度（字符 bigram Dice）+ 证据覆盖
-//（precision/recall/F1）→ 单用例通过判定。
+// 根因命中（exact/别名/互含 + 否定/存疑语义判定，三态）+ 相似度
+//（字符 bigram Dice）+ 证据覆盖（precision/recall/F1）→ 单用例通过判定。
 
 import (
 	"strings"
 	"unicode"
 )
 
+// RootCauseHitRuleVersion 根因命中评分规则版本（#19）。
+// v1 = 归一化后纯双向子串互含：否定结论（"已排除 OOM"）与单字符短串
+// （"o"）都被误判命中；v2 = 词长下限 + 否定/存疑语义窗 + 三态判定。
+// 报告产物携带本版本，规则升级时分数口径可追溯。
+const RootCauseHitRuleVersion = "root-cause-hit/v2"
+
+// RootCauseStatus 根因判定三态（#19 验收 2）：待复核不计入命中。
+type RootCauseStatus int
+
+const (
+	// RootCauseMiss 明确未命中：无候选出现，或候选只出现在否定语义中。
+	RootCauseMiss RootCauseStatus = iota
+	// RootCauseReview 信息不足待复核：候选出现但被存疑/列举措辞包裹
+	//（"可能是 OOM 或磁盘写满"）——保留待复核原因，不计入命中。
+	RootCauseReview
+	// RootCauseHit 明确命中。
+	RootCauseHit
+)
+
+// RootCauseVerdict 单条根因判定结果：状态 + 人可读判断依据
+// （#19 验收 3：报告逐用例输出判断依据）。
+type RootCauseVerdict struct {
+	Status RootCauseStatus
+	Reason string
+}
+
+// 否定/存疑线索（归一化形态，即只含字母数字与 CJK）。
+// 中文覆盖常见书面/口语否定与存疑措辞；英文覆盖结论常用句式。
+// 匹配语义：线索出现在候选提及点的紧邻前窗（negationWindow）内才生效，
+// 避免全文出现"排除"字样误伤无关候选。
+var (
+	negationCues = []string{
+		"排除", "不是", "并非", "而不是", "而非", "没有", "未发生", "未出现",
+		"不存在", "不符合", "不支持", "无异常", "无迹象", "已解",
+		// 英文线索刻意不收 "no"：归一化后作为子串会命中 know/now/notable
+		// 等无关词；否定语义由 not/without/ruledout/... 覆盖。
+		"ruledout", "not", "without", "denied", "excluded", "negative",
+	}
+	hedgeCues = []string{
+		"可能", "或许", "大概", "疑似", "怀疑", "猜测", "不确定", "待查", "待定",
+		"或", "是否", "可疑",
+		"possible", "possibly", "maybe", "suspected", "might", "couldbe",
+		"unclear", "uncertain",
+	}
+	// negationWindow 是候选提及点之前参与线索判定的归一化 rune 窗口长度。
+	// "已排除oom"（提到点前 3 字）、"并不是磁盘写满"（前 3 字）都能覆盖；
+	// 不设全窗口防误伤（如"排除xx后怀疑yy"里 yy 的前窗是"怀疑"而非"排除"）。
+	negationWindow = 8
+	// negationSuffixWindow 是提及点之后的否定线索窗口（英文后置否定
+	// "X has been ruled out"，短语较长，窗口取 24 个 rune）。
+	negationSuffixWindow = 24
+)
+
 // normalizeRootCause 根因归一化：小写、去空白与标点（中英混排通用，
-// 只保留字母数字与 CJK）。
+// 只保留字母数字与 CJK）。返回归一化串与 r原串字符的偏移映射中不需要
+// 的部分——评分只用归一化串。
 func normalizeRootCause(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
@@ -22,27 +76,107 @@ func normalizeRootCause(s string) string {
 	return b.String()
 }
 
-// RootCauseHit 根因命中判定：
-//  1. 归一化后与期望或任一别名完全一致；
-//  2. 或归一化后互为包含（"oom kill" ⊃ "oom" 这类措辞粒度差）。
+// isNegatedOrHedged 判定 candidate 在 actual 中某次出现是否落在否定/存疑
+// 语义窗内。返回 (negated, hedged)。
+// 全部按 rune 切窗（中文 1 字 = 3 字节，字节窗会截断线索导致漏判）；
+// 前窗覆盖中文否定（"已排除 X"），后窗覆盖英文后置否定
+// （"X has been ruled out"）。存疑线索只看前窗（后置的 "可能" 少见，
+// 且 "X maybe Y" 语义多为主语另一候选）。
+func isNegatedOrHedged(runes []rune, candidate string, runeIdx int) (bool, bool) {
+	start := runeIdx - negationWindow
+	if start < 0 {
+		start = 0
+	}
+	prefix := string(runes[start:runeIdx])
+	for _, cue := range negationCues {
+		if strings.Contains(prefix, cue) {
+			return true, false
+		}
+	}
+	for _, cue := range hedgeCues {
+		if strings.Contains(prefix, cue) {
+			return false, true
+		}
+	}
+	suffix := runes[runeIdx:]
+	if len(suffix) > negationSuffixWindow {
+		suffix = suffix[:negationSuffixWindow]
+	}
+	suffixStr := string(suffix)
+	for _, cue := range negationCues {
+		if strings.Contains(suffixStr, cue) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// JudgeRootCause 根因命中三态判定（v2，替代 v1 的纯互含）：
+//
+//  1. 归一化后与期望或任一别名完全一致 → Hit（精确匹配，无词长限制）；
+//  2. 互含（任一方向）需两侧归一化长度 ≥ minContainRunes——单字符
+//     （"o"）这类无区分度短串不得靠互含命中（"坏道" 等有区分度短别名
+//     保留）；候选出现点紧邻前窗命中否定线索 → 该候选被显式排除；
+//     命中存疑线索 → 该候选为列举/不确定措辞，归入待复核；
+//  3. 任一候选以非否定方式出现 → Hit；全部候选仅被否定 → Miss
+//     （模型明确排除了期望根因）；全部候选仅存疑出现 → Review。
 //
 // 空 actual 永不命中。
-func RootCauseHit(actual, expected string, aliases []string) bool {
+func JudgeRootCause(actual, expected string, aliases []string) RootCauseVerdict {
 	a := normalizeRootCause(actual)
 	if a == "" {
-		return false
+		return RootCauseVerdict{Status: RootCauseMiss, Reason: "结论根因为空"}
 	}
-	for _, cand := range append([]string{expected}, aliases...) {
+	aRunes := []rune(a)
+	cands := append([]string{expected}, aliases...)
+	sawNegated, sawHedged := false, false
+	for _, cand := range cands {
 		c := normalizeRootCause(cand)
 		if c == "" {
 			continue
 		}
-		if a == c || strings.Contains(a, c) || strings.Contains(c, a) {
-			return true
+		// 命中（精确或互含）都要求候选本身有区分度（≥ minContainRunes）：
+		// 挡 "o"=="o" 的平凡精确与 "o" ⊂ "oomkill" 的平凡互含；
+		// "坏道"/"丢包" 等有区分度短别名不受影响。
+		if len([]rune(c)) < minContainRunes {
+			continue
+		}
+		if a == c {
+			return RootCauseVerdict{Status: RootCauseHit, Reason: "精确匹配（归一化）"}
+		}
+		if idx := strings.Index(a, c); idx >= 0 {
+			negated, hedged := isNegatedOrHedged(aRunes, c, len([]rune(a[:idx])))
+			switch {
+			case negated:
+				sawNegated = true
+			case hedged:
+				sawHedged = true
+			default:
+				return RootCauseVerdict{Status: RootCauseHit, Reason: "互含命中（候选出现于结论）"}
+			}
+			continue
+		}
+		if strings.Contains(c, a) {
+			// actual 更短（"坏道" ⊂ 期望长句）：actual 自身即完整结论且
+			// 长度 ≥ minContainRunes 才有区分度；无措辞窗可言，直接视为出现。
+			if len(aRunes) >= minContainRunes {
+				return RootCauseVerdict{Status: RootCauseHit, Reason: "互含命中（结论为候选子串）"}
+			}
 		}
 	}
-	return false
+	switch {
+	case sawHedged:
+		return RootCauseVerdict{Status: RootCauseReview, Reason: "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）"}
+	case sawNegated:
+		return RootCauseVerdict{Status: RootCauseMiss, Reason: "候选仅出现在否定语义中（期望根因被结论显式排除）"}
+	default:
+		return RootCauseVerdict{Status: RootCauseMiss, Reason: "期望根因及其别名均未出现"}
+	}
 }
+
+// minContainRunes 是互含命中对被包含侧（needle）归一化长度的下限（rune 数）。
+// 2 = 中文最短有区分度别名（"坏道"/"丢包"）仍可互含，单字符（"o"）不行。
+const minContainRunes = 2
 
 // RootCauseSimilarity 字符 bigram Sørensen–Dice 相似度（0~1）。
 // 中英混排均可（按 rune 切 bigram）；任一侧不足 2 个字符时退化为

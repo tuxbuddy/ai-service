@@ -13,8 +13,13 @@ import (
 type CaseResult struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	// RootCauseHit 根因命中（exact/别名/互含）。
+	// RootCauseHit 根因命中（exact/别名/互含，待复核不计入，#19）。
 	RootCauseHit bool `json:"root_cause_hit"`
+	// RootCauseStatus 判定三态：hit / miss / review（review=信息不足待复核，
+	// 不计入命中；#19 验收 2）。序列化为字符串便于人读。
+	RootCauseStatus string `json:"root_cause_status"`
+	// RootCauseVerdictReason 判定依据（#19 验收 3：逐用例可解释）。
+	RootCauseVerdictReason string `json:"root_cause_verdict_reason,omitempty"`
 	// RootCauseSimilarity 字符 bigram Dice 相似度（0~1，部分得分参考）。
 	RootCauseSimilarity float64 `json:"root_cause_similarity"`
 	// Evidence 证据覆盖评分。
@@ -43,9 +48,15 @@ type Report struct {
 	CorpusSize  int       `json:"corpus_size"`
 	Passed      int       `json:"passed"`
 	PassRate    float64   `json:"pass_rate"`
-	// RootCauseHits / RootCauseHitRate 根因命中数与命中率（#9 核心指标）。
+	// RootCauseHits / RootCauseHitRate 根因命中数与命中率（#9 核心指标；
+	// 待复核不计入命中，#19）。
 	RootCauseHits    int     `json:"root_cause_hits"`
 	RootCauseHitRate float64 `json:"root_cause_hit_rate"`
+	// RootCauseReviews 待复核用例数（候选仅以存疑/列举措辞出现；#19）。
+	RootCauseReviews int `json:"root_cause_reviews"`
+	// RootCauseHitRuleVersion 根因命中评分规则版本（#19 验收 3：
+	// 分数口径可追溯，规则升级时新旧报告可对比）。
+	RootCauseHitRuleVersion string `json:"root_cause_hit_rule_version"`
 	// Mean* 平均相似度 / 证据覆盖。
 	MeanRootCauseSimilarity float64 `json:"mean_root_cause_similarity"`
 	MeanEvidenceRecall      float64 `json:"mean_evidence_recall"`
@@ -77,6 +88,9 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 		if c.RootCauseHit {
 			r.RootCauseHits++
 		}
+		if c.RootCauseStatus == "review" {
+			r.RootCauseReviews++
+		}
 		if !c.ConclusionValid {
 			r.InvalidConclusions++
 		}
@@ -90,6 +104,7 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	n := float64(len(results))
 	r.PassRate = float64(r.Passed) / n
 	r.RootCauseHitRate = float64(r.RootCauseHits) / n
+	r.RootCauseHitRuleVersion = RootCauseHitRuleVersion
 	r.MeanRootCauseSimilarity = simSum / n
 	r.MeanEvidenceRecall = recSum / n
 	r.MeanEvidencePrecision = precSum / n
@@ -113,7 +128,7 @@ func (r *Report) Markdown() string {
 	b.WriteString("## 汇总\n\n")
 	fmt.Fprintf(&b, "| 指标 | 值 |\n| --- | --- |\n")
 	fmt.Fprintf(&b, "| 通过率 | %d/%d (%.0f%%) |\n", r.Passed, r.CorpusSize, r.PassRate*100)
-	fmt.Fprintf(&b, "| 根因命中率 | %d/%d (%.0f%%) |\n", r.RootCauseHits, r.CorpusSize, r.RootCauseHitRate*100)
+	fmt.Fprintf(&b, "| 根因命中率 | %d/%d (%.0f%%)（规则 %s，待复核 %d 条不计入命中） |\n", r.RootCauseHits, r.CorpusSize, r.RootCauseHitRate*100, r.RootCauseHitRuleVersion, r.RootCauseReviews)
 	fmt.Fprintf(&b, "| 平均根因相似度 | %.3f |\n", r.MeanRootCauseSimilarity)
 	fmt.Fprintf(&b, "| 平均证据召回 | %.3f |\n", r.MeanEvidenceRecall)
 	fmt.Fprintf(&b, "| 平均证据精确率 | %.3f |\n", r.MeanEvidencePrecision)
@@ -121,18 +136,21 @@ func (r *Report) Markdown() string {
 	fmt.Fprintf(&b, "| 不合格结论数 | %d |\n", r.InvalidConclusions)
 
 	b.WriteString("\n## 逐用例\n\n")
-	b.WriteString("| ID | 根因命中 | 相似度 | 证据召回 | 结论合格 | 通过 | 失败原因 |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| ID | 根因命中 | 判定依据 | 相似度 | 证据召回 | 结论合格 | 通过 | 失败原因 |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range r.Cases {
-		hit := mark(c.RootCauseHit)
+		hit := c.RootCauseStatus
+		if hit == "" {
+			hit = mark(c.RootCauseHit)
+		}
 		valid := mark(c.ConclusionValid)
 		pass := mark(c.Pass)
 		reason := strings.Join(c.FailReasons, "；")
 		if c.Err != "" {
 			reason = "运行错误: " + c.Err
 		}
-		fmt.Fprintf(&b, "| %s | %s | %.2f | %.2f | %s | %s | %s |\n",
-			c.ID, hit, c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, reason)
+		fmt.Fprintf(&b, "| %s | %s | %s | %.2f | %.2f | %s | %s | %s |\n",
+			c.ID, hit, c.RootCauseVerdictReason, c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, reason)
 	}
 	return b.String()
 }
