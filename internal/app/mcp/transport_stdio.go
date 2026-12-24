@@ -22,11 +22,11 @@ const stderrLogTailBytes = 4 * 1024
 
 // StdioTransport implements Transport for stdio-based communication (subprocess)
 type StdioTransport struct {
-	config StdioTransportConfig
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
+	config      StdioTransportConfig
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stdout      io.ReadCloser
+	stderr      io.ReadCloser
 	reader      *NewlineDelimitedReader
 	writer      *NewlineDelimitedWriter
 	processDone chan struct{}
