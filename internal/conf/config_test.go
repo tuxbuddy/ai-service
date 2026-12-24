@@ -3,8 +3,12 @@ package conf
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/oekit/core/config"
 )
 
 // clearConfEnv 清空可能影响 Load 的环境变量，避免宿主环境污染断言。
@@ -348,5 +352,107 @@ func TestLoadInvalidYAMLFileFails(t *testing.T) {
 	t.Setenv("CONFIG_PATH", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("默认发现路径下非法 YAML 应返回错误")
+	}
+}
+
+// exampleExamplePath 仓库内样例配置路径（测试 cwd = internal/conf）。
+func exampleConfigPath(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join("..", "..", "etc", "config.yaml.example")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("样例配置缺失: %v", err)
+	}
+	return path
+}
+
+// 样例 YAML 必须通过严格模式加载（issue #35）：example 里出现过的键
+// 全部是 fileConfig 已知键——死键/改名残留直接红。
+func TestExampleConfigStrictLoad(t *testing.T) {
+	var fc fileConfig
+	if err := config.LoadFile(exampleConfigPath(t), &fc, config.WithStrict()); err != nil {
+		t.Fatalf("etc/config.yaml.example 严格加载失败: %v", err)
+	}
+	if fc.Server.Port != 18000 || fc.LLM.MaxToolHops != 8 || fc.ShutdownTimeoutSec == nil || *fc.ShutdownTimeoutSec != 10 {
+		t.Fatalf("样例活动键取值异常: server=%+v llm=%+v shutdown=%+v", fc.Server, fc.LLM, fc.ShutdownTimeoutSec)
+	}
+}
+
+// yamlKeysOf 递归收集结构体（含指针/嵌套）的全部 yaml 键名。
+func yamlKeysOf(t reflect.Type) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	var out []string
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		tag := strings.Split(f.Tag.Get("yaml"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		out = append(out, tag)
+		out = append(out, yamlKeysOf(f.Type)...)
+	}
+	return out
+}
+
+// 样例必须覆盖 fileConfig 全部段与键（issue #35）：注释态也算——
+// 文档价值在于让用户看到可用项；段内按块扫描，防止跨段同名键漏报。
+func TestExampleConfigCoversAllFileConfigKeys(t *testing.T) {
+	ft := reflect.TypeOf(fileConfig{})
+	if ft.Kind() != reflect.Struct {
+		t.Fatal("fileConfig 应为结构体")
+	}
+	raw, err := os.ReadFile(exampleConfigPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+
+	// 顶层段头（含注释态）：`seg:` / `seg: 值` 或 `# seg:`，其后缩进行/注释行都属于该段。
+	// 注释头只认 `# ` 单空格形态（段内注释键是 `#   key:` 不会误配）。
+	headerRe := regexp.MustCompile(`^# ?([a-z_]+):`)
+	activeRe := regexp.MustCompile(`^([a-z_]+):`)
+	type block struct{ start, end int }
+	blocks := map[string]*block{}
+	order := []string{}
+	for i, ln := range lines {
+		var seg string
+		if m := activeRe.FindStringSubmatch(ln); m != nil {
+			seg = m[1]
+		} else if m := headerRe.FindStringSubmatch(ln); m != nil {
+			seg = m[1]
+		}
+		if seg == "" {
+			continue
+		}
+		blocks[seg] = &block{start: i, end: len(lines)}
+		order = append(order, seg)
+	}
+	for i, seg := range order {
+		if i+1 < len(order) {
+			blocks[seg].end = blocks[order[i+1]].start
+		}
+	}
+
+	for i := 0; i < ft.NumField(); i++ {
+		f := ft.Field(i)
+		seg := strings.Split(f.Tag.Get("yaml"), ",")[0]
+		if seg == "" || seg == "-" {
+			continue
+		}
+		blk, ok := blocks[seg]
+		if !ok {
+			t.Errorf("样例缺顶层段 %q（fileConfig 已支持，注释态即可）", seg)
+			continue
+		}
+		body := strings.Join(lines[blk.start:blk.end], "\n")
+		for _, key := range yamlKeysOf(f.Type) {
+			if !strings.Contains(body, key) {
+				t.Errorf("样例段 %q 缺键 %q", seg, key)
+			}
+		}
 	}
 }

@@ -1,9 +1,13 @@
 # ai-service 配置样例。环境变量始终优先于本文件（12-factor）。
 # 本地开发：cp etc/config.yaml.example etc/config.yaml（或 etc/config-{env}.yaml，CONFIG_ENV 缺省 local）后按需修改。
 # ${VAR}/${VAR:default} 形态支持环境变量展开；未设置的变量保持字面量。
+# YAML 严格解码（issue #29）：未知键启动即拒载（错误带该层合法键清单与近似
+# 拼写建议）。历史死键 auth.token_ttl_hours / integration.im_gateway_base_url /
+# integration.permission_token 已删除（无运行时语义），配置里残留会拒载。
 
 app:
   name: ai-service
+  # version: 0.1.0
 
 server:
   host: 0.0.0.0
@@ -14,7 +18,7 @@ server:
 
 database:
   driver: sqlite         # sqlite | mysql | postgres
-  # sqlite: DB_NAME 为文件路径
+  # sqlite: db_name 为文件路径
   db_name: data/ai-service.db
   # mysql / postgres 示例：
   # host: 127.0.0.1
@@ -22,8 +26,9 @@ database:
   # user: ai
   # password: ${DB_PASSWORD}
   # db_name: ai
+  # dsn: ""              # 显式 DSN；非空时优先于上面字段拼装
 
-# redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用
+# redis 可选：ENABLE_REDIS=true 且 REDIS_ADDR 非空才启用；本段可提供地址/密码/DB 默认值并隐含开启
 # redis:
 #   addr: 127.0.0.1:6379
 #   password: ""
@@ -32,6 +37,21 @@ database:
 auth:
   jwt_secret: ""         # 生产必填（release 模式空密钥拒绝启动）
   issuer: ai-service
+  # jwt_algorithm: HS256         # HS256（缺省）| RS256（jwt_secret 为 PEM 公钥）
+  # audience: ""                 # 可选 aud 校验；空 = 不校验
+  # leeway_seconds: 30           # 时钟偏移容忍
+  # pass_paths: []               # 免鉴权路径追加（健康检查/metrics 默认在内）
+  # jwt_head_key: Authorization  # 转发上游时携带已验证 JWT 的头名
+  # auth_methods: [jwt]          # jwt（默认）、pass（信任网关 HMAC 头）
+  # pass_sign_secret: ""         # pass 方式 HMAC-SHA256 签名密钥（对 "{User}:{UserID}"）
+
+# 向量化端点（知识库语义检索）；model 为空 = 关闭（纯 BM25）。
+# base_url/api_key 缺省复用 llm 段（同一网关），只需给模型名即可启用。
+# embedding:
+#   base_url: ""
+#   api_key: ""
+#   model: ""
+#   timeout_sec: 20
 
 # OpenAI 兼容推理服务；base_url 为空时对话接口返回未配置错误
 llm:
@@ -41,20 +61,75 @@ llm:
   system_prompt: ""
   timeout_sec: 120
   max_tool_hops: 8
+  # name: default
+  # provider: openai           # 仅作展示（openai/glm/deepseek/…）
+  # display_name: ""
+  # description: ""
+  # deep_think: false          # models 列表的 deep_think 标记
+  # max_tool_calls: 0          # 工具调用总数上限；0 = 不限
+  # force_final_prompt: ""     # 额度耗尽的强制收尾提示词
+  # temperature: 0.7
+  # max_tokens: 0              # 每次补全上限；0 = 上游默认
+  # extra_yaml: ""             # 额外 LLM 段（YAML 数组，与默认 provider 合并注册）
 
 # 外部集成；base_url 为空 = 该集成关闭，运行时不拨号
 integration:
-  # 管控面（manage-service / 旧系统控制面 语义 REST）
+  # 管控面（manage-service / 旧系统控制面 语义 REST；启用 manage_* 工具）
   manager_base_url: ""
   manager_token: ""
-  # 监控诊断（diaglite + diagagent；随本仓库 cmd/ 一同部署）
-  diaglite_base_url: ""
-  diagagent_base_url: ""
-  diag_auth_token: ""
   # 存量平台时序指标旁路（启用 manage_metrics_* 工具）
   msg_etl_base_url: ""
   # 上游密钥解析（query_jwt_secret）；空 = 使用本地 jwt_secret
   permission_provider_url: ""
+  # 监控诊断（diaglite + diagagent；随本仓库 cmd/ 一同部署）
+  # diaglite_base_url: ""
+  # diagagent_base_url: ""
+  # diag_auth_token: ""        # 形如 "Bearer xxx"
+  # diag_auth_header: ""       # 完整鉴权头；优先于 diag_auth_token
+
+# 监控诊断（diaglite 任务网关 + diagagent 多轮诊断）；diagagent_base_url 空 = diag 工具组不注册
+# diag:
+#   diaglite_base_url: ""
+#   diagagent_base_url: ""
+#   auth_header: ""
+#   default_session_timeout_sec: 1800   # diagagent 会话默认等待上限
+#   poll_interval_sec: 5.0              # 轮询间隔
+#   request_timeout_sec: 15             # HTTP 请求超时
+
+# 服务侧行为参数
+# agent:
+#   suggested_questions: []             # 建议问题列表
+#   skill_directories: []               # 额外技能目录
+#   mcp_config_file: ""                 # Claude Desktop 兼容 mcp.json 路径；空 = 配置目录旁 mcp.json
+#   reload_interval_sec: 60             # 配置热加载轮询间隔；0 = 关闭
+#   session_summary: true               # 后台会话摘要生成
+#   keepalive_interval_sec: 15          # SSE 保活注释帧间隔
+#   context_window_turns: 0             # 历史滚动窗口（问答轮数）；0 = 不限
+#   context_budget_tokens: 0            # 会话段 token 预算；0 = 关闭裁剪
+#   session_deadline_sec: 1800          # 会话级墙钟；0 = 无会话级时限
+#   drain_budget_sec: 10                # 停机排水预算
+#   corpus_dir: corpus                  # 本地知识库语料目录；不存在则关闭检索
+#   attachment_dir: data/attachments    # 聊天附件落盘目录
+#   spill_dir: data/spill               # 超预算工具结果溢出存档目录
+#   case_retention_days: 180            # 故障案例保留天数（下限 180）
+#   engine: runtime                     # runtime（缺省）| legacy（回退面）
+
+# 工具调用许可判定（guardx/permgate 判据单源）。零值 fail closed：
+# 未配置任何键时按工具风险级收敛（低危放行、高危/未声明走审批）；想默认
+# 放行必须显式配置（mode: yolo 直通，压不过 NeedsConfirm 与黑名单，或逐个加白）。
+# permgate:
+#   mode: default                       # default / readonly / yolo
+#   allowed_tools: []                   # 配置级白名单（压过只读档与 project ask，压不过黑名单）
+#   disallowed_tools: []                # 配置级黑名单（压过 yolo、确认段与白名单）
+#   subject_keys: []                    # 内容匹配字段清单（工具输入 schema 的字段名）
+#   rules:                              # 三档规则集（tool + content 两字段）
+#     allow:
+#       - tool: manage_list_memories
+#     ask:
+#       - tool: manage_confirm_probe
+#         content: "prefix:*"           # 精确 / "prefix:*" 前缀 / "*" 通配，三形态不可混用
+#     deny:
+#       - tool: manage_confirm_probe
 
 shutdown_timeout_sec: 10
 
