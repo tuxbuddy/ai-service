@@ -35,6 +35,9 @@ const (
 type Event struct {
 	Type string `json:"event"`
 	Data any    `json:"data,omitempty"`
+	// ID SSE id 帧内容（"{turnID}:{seq}"，issue #47 断线续传）。由续传
+	// 日志在 broker 泵里统一回填；json:"-"——id 走 SSE id: 字段，不进 data。
+	ID string `json:"-"`
 }
 
 // TerminalEvent 构造 done 终态事件——finish_reason/session_id/query_id

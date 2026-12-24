@@ -257,16 +257,38 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 			return
 		}
 
-		events, sessionID, err := d.Chat.Stream(ctx, &req, uctx)
-		if err != nil {
-			respError(ctx, c, http.StatusBadRequest, "CHAT_REJECTED", err.Error())
-			return
+		// 断线续传（issue #47）：客户端重连携带 Last-Event-ID（SSE 规范头，
+		// ai-agent 断线重连与浏览器 EventSource 均会带）→ 按 id 从续传日志
+		// 重放缺失事件并接上在途流，不重复起轮。找不到轮（过期/跨实例/重启）
+		// → 显式回落全新一轮，X-SSE-Resume: miss 让客户端可判定续传未生效
+		//（头不再被静默吞噬）。
+		var events <-chan chat.Event
+		var replay []chat.Event
+		sessionID := ""
+		resume := ""
+		if lastID := strings.TrimSpace(string(c.GetHeader("Last-Event-ID"))); lastID != "" {
+			if missed, evCh, sid, ok := d.Chat.ResumeTurn(lastID); ok {
+				events, sessionID, resume, replay = evCh, sid, "ok", missed
+			} else {
+				resume = "miss"
+			}
+		}
+		if events == nil {
+			evCh, sid, err := d.Chat.Stream(ctx, &req, uctx)
+			if err != nil {
+				respError(ctx, c, http.StatusBadRequest, "CHAT_REJECTED", err.Error())
+				return
+			}
+			events, sessionID = evCh, sid
 		}
 
 		// SSE 头（对齐上游 chat_stream 头）。
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
+		if resume != "" {
+			c.Header("X-SSE-Resume", resume)
+		}
 		if sessionID != "" {
 			c.Header("X-Session-Id", sessionID)
 		}
@@ -275,9 +297,25 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 		stream := hertzsse.NewStream(c)
 		defer stream.Close()
 		// 首个 data prelude：session_id（对齐上游首个事件；事件名单源 chat.EventData）。
+		// 续传路径同样发（ai-agent 以 X-Session-Id 头为准，幂等）。
 		prelude, _ := json.Marshal(map[string]any{"session_id": sessionID})
 		if err := stream.SendRaw("", chat.EventData, prelude); err != nil {
 			return
+		}
+		// sendEvent 事件写出（id 帧 = 续传锚点；SendRaw 空 id 不写 id 字段——
+		// prelude/异常路径安全）。payload 自行序列化以走 SendRaw。
+		sendEvent := func(ev chat.Event) bool {
+			payload, err := json.Marshal(ev.Data)
+			if err != nil {
+				return false
+			}
+			return stream.SendRaw(ev.ID, ev.Type, payload) == nil
+		}
+		// 重放缺失历史（续传路径；全内存快照，无需 keepalive）。
+		for _, ev := range replay {
+			if !sendEvent(ev) {
+				return
+			}
 		}
 		// keepalive 注释帧（对齐上游 : keepalive）。
 		ka := time.Duration(d.KeepAliveSec) * time.Second
@@ -292,7 +330,7 @@ func chatStream(d *AiDeps) app.HandlerFunc {
 				if !ok {
 					return
 				}
-				if err := stream.Send(ev.Type, ev.Data); err != nil {
+				if !sendEvent(ev) {
 					return
 				}
 			case <-keepalive.C:

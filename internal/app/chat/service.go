@@ -130,6 +130,10 @@ type Service struct {
 	// 覆盖面按原料重组，缺省面走 buildSysBlocks 同一段代码保证逐字节不变）。
 	identityPrompt     string
 	alwaysSkillsPrompt string
+
+	// journals SSE 断线续传日志（issue #47）：逐轮事件 ring + Last-Event-ID
+	// 重放定位。进程内单实例口径；跨实例 miss 显式回落（见 journal.go）。
+	journals *turnJournalRegistry
 }
 
 // Turns 暴露活跃轮注册表（bootstrap 停机排水用，drain.SessionTurns）。
@@ -176,8 +180,9 @@ func NewService(sessions *session.Store, logs *logstore.Store, registry *tools.R
 			MaxToolCalls: cfg.LLM.MaxToolCalls,
 			Policy:       roundguard.PolicyForceFinal,
 		},
-		engine:  normalizeEngine(cfg.Agent.Engine),
-		rtTurns: map[string]*rtTurn{},
+		engine:   normalizeEngine(cfg.Agent.Engine),
+		rtTurns:  map[string]*rtTurn{},
+		journals: newTurnJournalRegistry(),
 	}
 	// runtime 引擎（#3 缺省）：装配进度快照存储（进程内 CAS——历史面每次
 	// 从会话存储重建，Fields 非真相面，序号只需进程内单调；见 engine_store.go
@@ -706,7 +711,9 @@ func toString(v any) string {
 	return ""
 }
 
-// Stream 执行一轮对话；返回 SSE 事件通道（关闭即结束）。
+// Stream 执行一轮对话；返回 SSE 事件通道（关闭即结束）。每个事件带
+// id 帧（"{turnID}:{seq}"，issue #47 断线续传的重放定位锚点）；轮执行
+// 与 HTTP 请求解耦——写出端断开后轮继续跑到自然终点，重连走 ResumeTurn。
 // 整个生命周期：会话解析 → 持久化用户消息 → ReAct 循环 → 持久化助手消息。
 func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContext) (<-chan Event, string, error) {
 	out := make(chan Event, 128)
@@ -724,6 +731,7 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	turnDeadline := s.deadlineFor(p)
 
 	// 过期锚点：deny-by-default，直接 timed_out 收敛，不进编排（kernel/deadline）。
+	turnID := "turn_" + uidgen.UUIDWithHyphen()
 	if turnDeadline > 0 && s.anchors.Remaining(sess.SessionID, turnDeadline) <= 0 {
 		async.GoSafe(func() {
 			defer close(out)
@@ -732,10 +740,18 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 			emit(out, MetricsEvent(0, llm.Usage{}))
 			emit(out, TerminalEvent("timed_out", sess.SessionID, req.QueryID))
 		})
-		return out, sess.SessionID, nil
+		return s.journalize(turnID, sess.SessionID, out), sess.SessionID, nil
 	}
 
-	// llmCtx 独立于 HTTP 请求生命周期（SSE 断开即取消）。
+	// 轮执行与 HTTP 请求生命周期解耦（issue #47）：SSE 写出端断开不再取消
+	// 生成——这是断线续传的前提（重连时轮还活着，才能重放缺失事件后接上
+	// 在途流；否则轮已死，续传无从谈起）。轮的自然终点不变：模型收尾 /
+	// 会话墙钟 / 显式 Cancel / steer 接管。WithoutCancel 保留 ctx 携带的
+	// 全部 value（profile 等），只摘除取消传播。事件通道由续传 broker 泵
+	// 持续排空——下游断开也不会让 emit 阻塞（顺带消除旧实现「写出端退出
+	// 后 runLoop 卡死在 emit」的泄漏面）。
+	ctx = context.WithoutCancel(ctx)
+
 	// kernel 机制叠层：steer 协作中止信号 → 会话墙钟（锚点余量，cause=ErrSessionDeadline）。
 	steerCtx, steerCancel := steer.Signal(ctx)
 	var llmCtx context.Context
@@ -753,7 +769,6 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 	// 共享注册表登记（issue #1 跨副本）：另一副本的 Cancel/Steer 查共享
 	// 注册表发现本副本的在途轮。登记失败降级单副本（本副本执行不受影响，
 	// 跨副本取消/接管不可用），告警不中断——与锚点读失败同口径。
-	turnID := "turn_" + uidgen.UUIDWithHyphen()
 	deadlineAt := time.Time{}
 	if turnDeadline > 0 {
 		deadlineAt = started.Add(turnRem)
@@ -813,7 +828,45 @@ func (s *Service) Stream(ctx context.Context, req *ChatRequest, uctx *UserContex
 		<-ch
 		close(out)
 	})
-	return out, sess.SessionID, nil
+	// 续传日志（issue #47）：broker 排空 out、回填 id 帧并扇出订阅者；
+	// 返回首个订阅通道（当前 SSE 写出端）。
+	return s.journalize(turnID, sess.SessionID, out), sess.SessionID, nil
+}
+
+// journalize 把事件通道接入续传日志：broker 泵排空 out（回填 id 帧 +
+// 扇出订阅者），out 关闭（轮终态）后标记日志终态并关闭订阅者。
+// 返回首个订阅者的在途通道（当前 SSE 写出端；全新订阅无重放）。
+func (s *Service) journalize(turnID, sessionID string, out chan Event) <-chan Event {
+	jr := s.journals.create(turnID, sessionID)
+	sub, _ := jr.subscribe(0)
+	async.GoSafe(func() {
+		defer jr.close()
+		for ev := range out {
+			jr.append(ev)
+		}
+	})
+	return sub.Live
+}
+
+// ResumeTurn 按 Last-Event-ID 续传（issue #47）：Replay = 断点之后的全部
+// 缺失事件快照（先于 Live 泵出），Live = 在途扇出流（轮已终态时立即关闭，
+// 重放到尾自然 EOF）。找不到轮 / 序号有缺口（ring 淘汰）/ 跨实例 →
+// ok=false，调用方显式回落全新一轮（响应头标注，不静默吞噬）。
+// 重放只读原轮日志——不会也不该产生新一轮生成。
+func (s *Service) ResumeTurn(lastEventID string) (replay []Event, live <-chan Event, sessionID string, ok bool) {
+	turnID, seq, valid := ParseEventID(lastEventID)
+	if !valid {
+		return nil, nil, "", false
+	}
+	jr, found := s.journals.lookup(turnID)
+	if !found {
+		return nil, nil, "", false
+	}
+	sub, valid := jr.subscribe(seq)
+	if !valid {
+		return nil, nil, "", false
+	}
+	return sub.Replay, sub.Live, jr.sessionID, true
 }
 
 // releaseTurn 轮终止：停心跳 + 条件注销共享登记（turnID 不匹配 = 已有新一轮
