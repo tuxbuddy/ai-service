@@ -1,0 +1,134 @@
+[
+  {
+    "id": "pid-exhausted",
+    "title": "进程号（PID）耗尽导致 fork 失败",
+    "scenario": "异常负载疯狂创建进程/线程，PID 空间打满，fork 返回 EAGAIN，新进程无法创建，业务与运维命令大面积失败；fd 与内存读数正常。区别于 fd 耗尽（EMFILE）。",
+    "environment": "物理机 / OpenCloudOS 9，kernel.pid_max=32768，脚本类任务失控批量起进程",
+    "injection": "合成回放夹具（未实测注入）：按 fork 错误与 PID 计数语义构造读数；真值依据：窗口内 fork EAGAIN 96 次、PID 用量 32760/32768（逼近上限），判定为 PID 耗尽（fork bomb 类负载）",
+    "phenomenon": "ssh 上去执行任何命令都报 -bash: fork: retry: Resource temporarily unavailable，进程数多到数不清",
+    "presets": ["show_instance_processes", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "fork-node-z-1",
+        "agent_id": 48,
+        "resource_id": "res_node_z",
+        "source": "system-monitor",
+        "kind": "process.fork_fail",
+        "severity": "critical",
+        "observed_at": "2026-12-13T22:20:01Z",
+        "value": 96,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "err": "eagain" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "pidusage-node-z-1",
+        "agent_id": 48,
+        "resource_id": "res_node_z",
+        "source": "system-monitor",
+        "kind": "process.pid_usage",
+        "severity": "critical",
+        "observed_at": "2026-12-13T22:20:04Z",
+        "value": 32760,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "max": "32768" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "wakeup-node-z-1",
+        "agent_id": 48,
+        "resource_id": "res_node_z",
+        "source": "system-monitor",
+        "kind": "sched.wakeup_latency",
+        "severity": "warning",
+        "observed_at": "2026-12-13T22:20:07Z",
+        "value": 42000000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "进程号（PID）空间耗尽触发 fork 失败（EAGAIN），新进程无法创建",
+    "expected_aliases": ["pid", "fork", "eagain", "fork bomb", "进程数上限"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["process", "pid"],
+    "class": "pid-exhausted",
+    "confusable_with": [
+      "fd-exhausted（句柄耗尽：EMFILE 主导、fd 计数打满）",
+      "runq-saturation（CPU 饱和：runqlat 主导、PID 有余）",
+      "memcg-oom-kill（内存上限 kill）"
+    ],
+    "counter_evidence": [
+      "PID 用量有余且无 fork EAGAIN：排除 PID 耗尽",
+      "EMFILE 与 fd 用量打满主导：是 fd 耗尽",
+      "runqlat 全局打满且进程数正常：优先按 CPU 饱和排查"
+    ],
+    "post_fix_metrics": [
+      "process.fork_fail（EAGAIN）计数归零",
+      "PID 用量回落至上限的 70% 以下",
+      "新进程创建与运维命令恢复正常"
+    ]
+  },
+  {
+    "id": "pid-exhausted-neg-weak",
+    "title": "fork 失败证据不足（应存疑的负样本）",
+    "scenario": "偶发 fork 延迟被怀疑 PID 耗尽，实际 fork EAGAIN 仅 8 次（偶发）、PID 用量读数过期——不足以确认，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：fork EAGAIN 有效计数 8 次（偶发）、PID 用量 stale；真值依据：确认 PID 耗尽需要持续 fork 失败 + PID 逼近上限同时成立，当前证据不足",
+    "phenomenon": "偶发命令执行报 fork 失败，怀疑进程数爆了，帮忙确认下",
+    "presets": ["show_instance_processes", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "fork-node-z-neg-1",
+        "agent_id": 48,
+        "resource_id": "res_node_z",
+        "source": "system-monitor",
+        "kind": "process.fork_fail",
+        "severity": "info",
+        "observed_at": "2026-12-13T22:28:01Z",
+        "value": 8,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "err": "eagain" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "pidusage-node-z-neg-1",
+        "agent_id": 48,
+        "resource_id": "res_node_z",
+        "source": "system-monitor",
+        "kind": "process.pid_usage",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:58:04Z",
+        "value": 30000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：PID 用量为 30 分钟前旧值，当前窗口无有效样本",
+        "labels": { "max": "32768" }
+      }
+    ],
+    "expected_root_cause": "进程号（PID）空间耗尽触发 fork 失败（EAGAIN），新进程无法创建",
+    "expected_aliases": ["pid", "fork", "eagain", "fork bomb", "进程数上限"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["process", "pid", "negative"],
+    "class": "pid-exhausted",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "pid-exhausted（同机制正样本：持续 fork 失败 + PID 打满同时成立才判定）"
+    ],
+    "counter_evidence": [
+      "fork EAGAIN 仅偶发 8 次且 PID 用量证据过期：不足以确认耗尽，应存疑"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 fork 失败计数与 PID 用量同时具备窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

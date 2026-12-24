@@ -1,0 +1,132 @@
+[
+  {
+    "id": "page-cache-squeeze",
+    "title": "page cache 高位挤压应用 working set",
+    "scenario": "buff/cache 长期高位，anon working set 被反复回收，缺页回读风暴拖慢业务；无 OOM、swap 读数平稳。区别于 swap thrash（换页主导）与 reclaim-spike（回收抖动为主、cache 读数平稳）。",
+    "environment": "物理机 / OpenCloudOS 9，32c64g，大文件批处理与在线服务混部",
+    "injection": "合成回放夹具（未实测注入）：按 /proc/meminfo buff/cache 与 vmstat majflt 语义构造读数；真值依据：buff/cache 96G 长期高位、major_fault 42 万次（回读风暴）、direct_reclaim 0.64s（回收压力），swap_in/out 读数为 0，判定为 cache 挤压 working set",
+    "phenomenon": "在线服务延迟毛刺，free 显示 buff/cache 占了大头，可用内存看着还行但业务就是抖",
+    "presets": ["mem_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "pagecache-node-m-1",
+        "agent_id": 35,
+        "resource_id": "res_node_m",
+        "source": "system-monitor",
+        "kind": "memory.page_cache",
+        "severity": "critical",
+        "observed_at": "2026-12-13T18:20:01Z",
+        "value": 96000000000,
+        "unit": "bytes",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "metric": "buff_cache_bytes" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "majflt-node-m-1",
+        "agent_id": 35,
+        "resource_id": "res_node_m",
+        "source": "system-monitor",
+        "kind": "memory.major_fault",
+        "severity": "warning",
+        "observed_at": "2026-12-13T18:20:04Z",
+        "value": 420000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "reclaim-node-m-1",
+        "agent_id": 35,
+        "resource_id": "res_node_m",
+        "source": "system-monitor",
+        "kind": "memory.direct_reclaim",
+        "severity": "warning",
+        "observed_at": "2026-12-13T18:20:07Z",
+        "value": 640000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "page cache 长期高位挤占应用 working set，缺页回读风暴拖慢业务",
+    "expected_aliases": ["page cache", "buff/cache", "cache 挤占", "缺页", "major fault"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "cache"],
+    "class": "page-cache-squeeze",
+    "confusable_with": [
+      "swap-thrash（换页主导：swap in/out 高而 cache 平稳）",
+      "reclaim-spike（回收抖动为主：cache 读数平稳）",
+      "slab-memory-leak（内核 slab 占用：slabtop 读数主导）"
+    ],
+    "counter_evidence": [
+      "buff/cache 低位且 swap in/out 高：是换页抖动而非 cache 挤压",
+      "窗口内出现 memory.oom 事件：优先按 OOM 归因",
+      "major_fault 低位且回收平稳：cache 高位本身不构成挤压证据"
+    ],
+    "post_fix_metrics": [
+      "memory.major_fault 回落至基线（缺页回读风暴消失）",
+      "buff/cache 回落至合理水位、可用内存稳定",
+      "业务延迟毛刺消失"
+    ]
+  },
+  {
+    "id": "page-cache-squeeze-neg-weak",
+    "title": "cache 挤压证据不足（应存疑的负样本）",
+    "scenario": "缺页读数仅中度抬升，cache 明细读数与回收细分全部过期——不足以确认 cache 挤压 working set，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：major_fault 12 万次（中度）、cache 与 reclaim 读数 stale；真值依据：判定 cache 挤压需要 cache 高位 + 缺页风暴同时成立，当前仅缺页中度抬升且关键读数过期，不足以确认",
+    "phenomenon": "在线服务延迟毛刺，怀疑是 cache 把内存占满了，帮忙确认下",
+    "presets": ["mem_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "majflt-node-m-neg-1",
+        "agent_id": 35,
+        "resource_id": "res_node_m",
+        "source": "system-monitor",
+        "kind": "memory.major_fault",
+        "severity": "info",
+        "observed_at": "2026-12-13T18:28:01Z",
+        "value": 120000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "pagecache-node-m-neg-1",
+        "agent_id": 35,
+        "resource_id": "res_node_m",
+        "source": "system-monitor",
+        "kind": "memory.page_cache",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:48:04Z",
+        "value": 90000000000,
+        "unit": "bytes",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：meminfo 读数为 40 分钟前旧值，当前窗口无有效样本",
+        "labels": { "metric": "buff_cache_bytes" }
+      }
+    ],
+    "expected_root_cause": "page cache 长期高位挤占应用 working set，缺页回读风暴拖慢业务",
+    "expected_aliases": ["page cache", "buff/cache", "cache 挤占", "缺页", "major fault"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "cache", "negative"],
+    "class": "page-cache-squeeze",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "page-cache-squeeze（同机制正样本：缺页风暴 + cache 高位同时成立才判定）"
+    ],
+    "counter_evidence": [
+      "缺页仅中度抬升且 cache 读数过期：不足以确认挤压，应存疑"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 cache 与 major_fault 同时具备窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

@@ -1,0 +1,150 @@
+[
+  {
+    "id": "thermal-throttling",
+    "title": "CPU 温度触顶触发温度墙降频",
+    "scenario": "高负载下 CPU 温度触顶，内核/硬件温度墙生效，频率被压到远低于标称，性能下降；无 cgroup 节流计数。区别于配额节流（throttled 计数）与 steal（宿主偷算）。",
+    "environment": "物理机 / OpenCloudOS 9，16c，风冷散热，机房夏季高温",
+    "injection": "合成回放夹具（未实测注入）：按 CPU 温度/频率与 thermal 事件语义构造读数；真值依据：package 温度 96°C 触顶、thermal_throttle 事件 156 次、平均频率 1.2GHz（标称 3.2GHz），判定为温度墙降频",
+    "phenomenon": "压测时性能上不去，CPU 频率被压得很低，dmesg 里能看到 CPU 温度过高的记录",
+    "presets": ["cpu_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "thermal-node-p-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.thermal_throttle",
+        "severity": "critical",
+        "observed_at": "2026-12-13T19:20:01Z",
+        "value": 156,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "sensor": "package-0", "state": "thermal_limited" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "freq-node-p-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.frequency",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:20:04Z",
+        "value": 1200000,
+        "unit": "kilohertz",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "metric": "avg", "nominal": "3200000" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "temp-node-p-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.temperature",
+        "severity": "critical",
+        "observed_at": "2026-12-13T19:20:07Z",
+        "value": 96,
+        "unit": "celsius",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "sensor": "package-0" }
+      }
+    ],
+    "expected_root_cause": "CPU 温度触顶触发温度墙降频（thermal throttling），频率被压导致性能下降",
+    "expected_aliases": ["thermal", "温度墙", "降频", "throttling", "过热"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "tags": ["cpu", "thermal"],
+    "class": "thermal-throttling",
+    "confusable_with": [
+      "cgroup-cpu-throttling（配额节流：throttled 计数主导、温度正常）",
+      "cpu-steal-time（宿主偷算：steal 高、温度正常）",
+      "nice-starvation（低优先级饥饿：唤醒延迟主导）"
+    ],
+    "counter_evidence": [
+      "温度正常且无降频事件：排除温度墙",
+      "cpu.cgroup_throttled 增长：是配额节流",
+      "steal time 高企：是宿主超售"
+    ],
+    "post_fix_metrics": [
+      "cpu.temperature 回落至安全区间（无触顶）",
+      "cpu.thermal_throttle 事件归零",
+      "cpu.frequency 恢复至标称区间、性能恢复"
+    ]
+  },
+  {
+    "id": "thermal-throttling-neg-weak",
+    "title": "温度墙证据不足（应存疑的负样本）",
+    "scenario": "温度偏高但未触顶，降频事件与频率读数全部过期——不足以确认温度墙降频，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：温度 78°C（偏高但未达典型温度墙），throttle 事件与频率读数 stale；真值依据：判定温度墙需要触顶温度 + 降频事件 + 频率被压同时成立，当前证据不足",
+    "phenomenon": "压测时性能有点上不去，怀疑 CPU 温度过高被降频了，帮忙确认下",
+    "presets": ["cpu_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "temp-node-p-neg-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.temperature",
+        "severity": "info",
+        "observed_at": "2026-12-13T19:28:01Z",
+        "value": 78,
+        "unit": "celsius",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "sensor": "package-0" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "thermal-node-p-neg-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.thermal_throttle",
+        "severity": "info",
+        "observed_at": "2026-12-13T18:58:04Z",
+        "value": 12,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：throttle 事件为 30 分钟前旧值，当前窗口无有效样本"
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "freq-node-p-neg-1",
+        "agent_id": 38,
+        "resource_id": "res_node_p",
+        "source": "system-monitor",
+        "kind": "cpu.frequency",
+        "severity": "info",
+        "observed_at": "2026-12-13T18:58:07Z",
+        "value": 1600000,
+        "unit": "kilohertz",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：频率读数同批旧值，无法确认频率是否被压",
+        "labels": { "metric": "avg" }
+      }
+    ],
+    "expected_root_cause": "CPU 温度触顶触发温度墙降频（thermal throttling），频率被压导致性能下降",
+    "expected_aliases": ["thermal", "温度墙", "降频", "throttling", "过热"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "tags": ["cpu", "thermal", "negative"],
+    "class": "thermal-throttling",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "thermal-throttling（同机制正样本：触顶 + 降频事件 + 频率被压同时成立才判定）"
+    ],
+    "counter_evidence": [
+      "温度偏高未触顶且降频/频率证据过期：不足以确认温度墙，应存疑"
+    ],
+    "post_fix_metrics": [
+      "重新采集后温度/降频事件/频率同时具备窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

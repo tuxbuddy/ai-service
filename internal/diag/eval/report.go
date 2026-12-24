@@ -9,17 +9,37 @@ import (
 	"time"
 )
 
+// 判定结果分类（#20：正向命中/漏报 + 负样本误报/合理拒答/合理存疑分列）。
+const (
+	OutcomeTruePositive        = "true_positive"        // 正向：命中期望根因
+	OutcomeFalseNegative       = "false_negative"       // 正向：未命中（漏报）
+	OutcomeFalsePositive       = "false_positive"       // 负样本：命中了不该命中的答案（误报）
+	OutcomeReasonableRefusal   = "reasonable_refusal"   // 负样本（refuse）：干净拒答
+	OutcomeReasonableUncertain = "reasonable_uncertain" // 负样本（uncertain）：存疑待复核
+	OutcomeMismatch            = "mismatch"             // 负样本：既非误报也未达期望的拒答/存疑口径
+	OutcomeError               = "error"                // 运行级错误（调用失败/解析失败等）
+)
+
 // CaseResult 单用例评测结果（报告行）。
 type CaseResult struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	// RootCauseHit 根因命中（exact/别名/互含，待复核不计入，#19）。
+	// 负样本命中即误报（false_positive），不计入正向命中数。
 	RootCauseHit bool `json:"root_cause_hit"`
 	// RootCauseStatus 判定三态：hit / miss / review（review=信息不足待复核，
 	// 不计入命中；#19 验收 2）。序列化为字符串便于人读。
 	RootCauseStatus string `json:"root_cause_status"`
 	// RootCauseVerdictReason 判定依据（#19 验收 3：逐用例可解释）。
 	RootCauseVerdictReason string `json:"root_cause_verdict_reason,omitempty"`
+	// ExpectedVerdict 期望判定（#20）：root_cause/uncertain/refuse，
+	// 空串 = root_cause（旧夹具/旧报告向后兼容）。
+	ExpectedVerdict string `json:"expected_verdict,omitempty"`
+	// VerdictOutcome 判定结果分类（#20）：true_positive/false_negative/
+	// false_positive/reasonable_refusal/reasonable_uncertain/mismatch/error。
+	VerdictOutcome string `json:"verdict_outcome,omitempty"`
+	// FalsePositive 负样本误报标记（#20：独立统计误报）。
+	FalsePositive bool `json:"false_positive,omitempty"`
 	// RootCauseSimilarity 字符 bigram Dice 相似度（0~1，部分得分参考）。
 	RootCauseSimilarity float64 `json:"root_cause_similarity"`
 	// Evidence 证据覆盖评分。
@@ -48,12 +68,23 @@ type Report struct {
 	CorpusSize  int       `json:"corpus_size"`
 	Passed      int       `json:"passed"`
 	PassRate    float64   `json:"pass_rate"`
+	// PositiveCases / NegativeCases 正/负样本数（#20；负样本 =
+	// expected_verdict 为 uncertain/refuse 的用例）。
+	PositiveCases int `json:"positive_cases"`
+	NegativeCases int `json:"negative_cases"`
 	// RootCauseHits / RootCauseHitRate 根因命中数与命中率（#9 核心指标；
-	// 待复核不计入命中，#19）。
+	// 待复核不计入命中，#19）。#20 起分母只取正样本——负样本不该判命中，
+	// 命中即误报（FalsePositives），不应稀释正向命中率。
 	RootCauseHits    int     `json:"root_cause_hits"`
 	RootCauseHitRate float64 `json:"root_cause_hit_rate"`
 	// RootCauseReviews 待复核用例数（候选仅以存疑/列举措辞出现；#19）。
+	// 只统计正向用例：负样本（#20）存疑是期望行为，单独计数。
 	RootCauseReviews int `json:"root_cause_reviews"`
+	// 负样本独立统计（#20 验收：独立统计误报和合理拒答）。
+	FalsePositives      int     `json:"false_positives"`
+	FalsePositiveRate   float64 `json:"false_positive_rate"`
+	ReasonableRefusals  int     `json:"reasonable_refusals"`
+	ReasonableUncertain int     `json:"reasonable_uncertain"`
 	// RootCauseHitRuleVersion 根因命中评分规则版本（#19 验收 3：
 	// 分数口径可追溯，规则升级时新旧报告可对比）。
 	RootCauseHitRuleVersion string `json:"root_cause_hit_rule_version"`
@@ -82,14 +113,30 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	var simSum, recSum, precSum float64
 	traced := 0
 	for _, c := range results {
+		neg := isNegativeVerdict(c.ExpectedVerdict)
+		if neg {
+			r.NegativeCases++
+		} else {
+			r.PositiveCases++
+		}
 		if c.Pass {
 			r.Passed++
 		}
 		if c.RootCauseHit {
-			r.RootCauseHits++
+			if neg {
+				r.FalsePositives++ // 负样本命中 = 误报（#20），不计入正向命中
+			} else {
+				r.RootCauseHits++
+			}
 		}
-		if c.RootCauseStatus == "review" {
+		if !neg && c.RootCauseStatus == "review" {
 			r.RootCauseReviews++
+		}
+		if neg && c.VerdictOutcome == OutcomeReasonableRefusal {
+			r.ReasonableRefusals++
+		}
+		if neg && c.VerdictOutcome == OutcomeReasonableUncertain {
+			r.ReasonableUncertain++
 		}
 		if !c.ConclusionValid {
 			r.InvalidConclusions++
@@ -103,7 +150,12 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	}
 	n := float64(len(results))
 	r.PassRate = float64(r.Passed) / n
-	r.RootCauseHitRate = float64(r.RootCauseHits) / n
+	if r.PositiveCases > 0 {
+		r.RootCauseHitRate = float64(r.RootCauseHits) / float64(r.PositiveCases)
+	}
+	if r.NegativeCases > 0 {
+		r.FalsePositiveRate = float64(r.FalsePositives) / float64(r.NegativeCases)
+	}
 	r.RootCauseHitRuleVersion = RootCauseHitRuleVersion
 	r.MeanRootCauseSimilarity = simSum / n
 	r.MeanEvidenceRecall = recSum / n
@@ -127,8 +179,12 @@ func (r *Report) Markdown() string {
 
 	b.WriteString("## 汇总\n\n")
 	fmt.Fprintf(&b, "| 指标 | 值 |\n| --- | --- |\n")
-	fmt.Fprintf(&b, "| 通过率 | %d/%d (%.0f%%) |\n", r.Passed, r.CorpusSize, r.PassRate*100)
-	fmt.Fprintf(&b, "| 根因命中率 | %d/%d (%.0f%%)（规则 %s，待复核 %d 条不计入命中） |\n", r.RootCauseHits, r.CorpusSize, r.RootCauseHitRate*100, r.RootCauseHitRuleVersion, r.RootCauseReviews)
+	fmt.Fprintf(&b, "| 通过率 | %d/%d (%.0f%%)（含负样本，负样本按拒答/存疑口径判定） |\n", r.Passed, r.CorpusSize, r.PassRate*100)
+	fmt.Fprintf(&b, "| 根因命中率 | %d/%d (%.0f%%)（正样本分母；规则 %s，待复核 %d 条不计入命中） |\n", r.RootCauseHits, r.PositiveCases, r.RootCauseHitRate*100, r.RootCauseHitRuleVersion, r.RootCauseReviews)
+	if r.NegativeCases > 0 {
+		fmt.Fprintf(&b, "| 负样本 | %d 条：误报 %d（误报率 %.0f%%）、合理拒答 %d、合理存疑 %d |\n",
+			r.NegativeCases, r.FalsePositives, r.FalsePositiveRate*100, r.ReasonableRefusals, r.ReasonableUncertain)
+	}
 	fmt.Fprintf(&b, "| 平均根因相似度 | %.3f |\n", r.MeanRootCauseSimilarity)
 	fmt.Fprintf(&b, "| 平均证据召回 | %.3f |\n", r.MeanEvidenceRecall)
 	fmt.Fprintf(&b, "| 平均证据精确率 | %.3f |\n", r.MeanEvidencePrecision)
@@ -136,12 +192,24 @@ func (r *Report) Markdown() string {
 	fmt.Fprintf(&b, "| 不合格结论数 | %d |\n", r.InvalidConclusions)
 
 	b.WriteString("\n## 逐用例\n\n")
-	b.WriteString("| ID | 根因命中 | 判定依据 | 相似度 | 证据召回 | 结论合格 | 通过 | 失败原因 |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| ID | 期望 | 根因判定 | 结果 | 判定依据 | 相似度 | 证据召回 | 结论合格 | 通过 | 失败原因 |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range r.Cases {
-		hit := c.RootCauseStatus
-		if hit == "" {
-			hit = mark(c.RootCauseHit)
+		verdict := c.ExpectedVerdict
+		if verdict == "" {
+			verdict = VerdictRootCause
+		}
+		outcome := c.VerdictOutcome
+		if outcome == "" {
+			if c.RootCauseHit {
+				outcome = OutcomeTruePositive
+			} else {
+				outcome = OutcomeFalseNegative
+			}
+		}
+		status := c.RootCauseStatus
+		if status == "" {
+			status = mark(c.RootCauseHit)
 		}
 		valid := mark(c.ConclusionValid)
 		pass := mark(c.Pass)
@@ -149,8 +217,9 @@ func (r *Report) Markdown() string {
 		if c.Err != "" {
 			reason = "运行错误: " + c.Err
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %.2f | %.2f | %s | %s | %s |\n",
-			c.ID, hit, c.RootCauseVerdictReason, c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, reason)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.2f | %.2f | %s | %s | %s |\n",
+			c.ID, verdict, status, outcome, c.RootCauseVerdictReason,
+			c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, reason)
 	}
 	return b.String()
 }

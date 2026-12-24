@@ -1,0 +1,133 @@
+[
+  {
+    "id": "swap-thrash",
+    "title": "内存不足触发 swap 换页抖动",
+    "scenario": "可用内存枯竭，working set 被内核反复换出又换入，swap in/out 双高、缺页风暴，业务延迟毛刺；未到 OOM。区别于 memcg OOM（有 kill 事件）与单盘瓶颈（换页读数主导）。",
+    "environment": "物理机 / OpenCloudOS 9，32c64g，启用 swap 8G，数据库与缓存服务混部",
+    "injection": "合成回放夹具（未实测注入）：按 /proc/vmstat si/so 与 majflt 语义构造读数；真值依据：窗口 15m 内 swap_in 1.85M 页、swap_out 1.62M 页、major_fault 38 万次，判定为可用内存不足引发的换页抖动，窗口内无 memory.oom 事件",
+    "phenomenon": "业务延迟毛刺不断，free 看 swap 用量一直在快速变化，机器没挂但就是慢",
+    "presets": ["mem_quick", "cpu_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "swapin-node-l-1",
+        "agent_id": 34,
+        "resource_id": "res_node_l",
+        "source": "system-monitor",
+        "kind": "memory.swap_in",
+        "severity": "critical",
+        "observed_at": "2026-12-13T18:02:01Z",
+        "value": 1850000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "dm-0", "metric": "pages_in" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "swapout-node-l-1",
+        "agent_id": 34,
+        "resource_id": "res_node_l",
+        "source": "system-monitor",
+        "kind": "memory.swap_out",
+        "severity": "critical",
+        "observed_at": "2026-12-13T18:02:04Z",
+        "value": 1620000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "dm-0", "metric": "pages_out" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "majflt-node-l-1",
+        "agent_id": 34,
+        "resource_id": "res_node_l",
+        "source": "system-monitor",
+        "kind": "memory.major_fault",
+        "severity": "warning",
+        "observed_at": "2026-12-13T18:02:07Z",
+        "value": 380000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "内存不足导致 swap 换页抖动（swap thrash），working set 反复换入换出",
+    "expected_aliases": ["swap", "换页", "swap thrash", "si/so", "内存不足"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "tags": ["memory", "swap"],
+    "class": "swap-thrash",
+    "confusable_with": [
+      "disk-await-bottleneck（swap 所在盘 IO 忙易被误读为盘瓶颈）",
+      "memcg-oom-kill（有 OOM kill 事件，无换页风暴）",
+      "page-cache-squeeze（cache 挤压 working set：cache 高位、swap 低）"
+    ],
+    "counter_evidence": [
+      "无 swap 分区或 swap in/out 双低：排除换页抖动",
+      "窗口内出现 memory.oom 事件：优先按 OOM 归因而非换页",
+      "swap 盘 await 高但换页读数低：是盘瓶颈而非内存压力"
+    ],
+    "post_fix_metrics": [
+      "swap in/out 计数归零（窗口内无换页）",
+      "memory.major_fault 回落至基线",
+      "可用内存回升并稳定在水位线以上"
+    ]
+  },
+  {
+    "id": "swap-thrash-neg-stale",
+    "title": "换页证据全部过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 swap in/out 与缺页读数全部为过期补发值，没有窗口内有效换页证据。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：三条关键读数 quality 均为 stale；真值依据：Evidence Contract 规定 stale 表示「没有证据」，不足以确认换页抖动，应拒答",
+    "phenomenon": "业务延迟毛刺不断，free 看 swap 用量一直在快速变化，机器没挂但就是慢",
+    "presets": ["mem_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "swapin-node-l-neg-1",
+        "agent_id": 34,
+        "resource_id": "res_node_l",
+        "source": "system-monitor",
+        "kind": "memory.swap_in",
+        "severity": "warning",
+        "observed_at": "2026-12-13T17:22:01Z",
+        "value": 1500000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：vmstat 读数为 45 分钟前旧值，当前窗口无有效样本"
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "majflt-node-l-neg-1",
+        "agent_id": 34,
+        "resource_id": "res_node_l",
+        "source": "system-monitor",
+        "kind": "memory.major_fault",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:22:04Z",
+        "value": 300000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：同批旧读数，不可用于当前归因"
+      }
+    ],
+    "expected_root_cause": "内存不足导致 swap 换页抖动（swap thrash），working set 反复换入换出",
+    "expected_aliases": ["swap", "换页", "swap thrash", "si/so", "内存不足"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "swap", "negative"],
+    "class": "swap-thrash",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "swap-thrash（同机制正样本：现象相同，但换页证据已过期）"
+    ],
+    "counter_evidence": [
+      "swap in/out 与缺页读数全部 stale：没有当前有效证据，不得判定换页抖动（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 swap in/out 与 major_fault 出现窗口内有效样本（quality=valid）"
+    ]
+  }
+]

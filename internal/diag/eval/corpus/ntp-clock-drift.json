@@ -1,0 +1,151 @@
+[
+  {
+    "id": "ntp-clock-drift",
+    "title": "NTP 未同步导致系统时钟漂移",
+    "scenario": "NTP 同步中断数小时，系统时钟慢 8.2 秒，下游 TLS 证书校验（not yet valid）与按时间戳的幂等判重误伤；CPU/内存/网络读数正常。区别于证书本身过期（证书到期时间在窗口外）。",
+    "environment": "虚机 / OpenCloudOS 9，chrony 同步内网 NTP，上游可达性波动后未恢复同步",
+    "injection": "合成回放夹具（未实测注入）：按时钟偏差与 NTP 同步状态语义构造读数；真值依据：clock offset -8.2s（秒级漂移）、NTP unsynced 持续 6h、TLS 握手证书错误 320 次（not yet valid），判定为时钟漂移",
+    "phenomenon": "业务偶发报证书校验失败和重复请求被误杀，机器上的时间好像和别的不太一样",
+    "presets": ["system_quick", "network_quick", "journal_errors"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "clock-node-ab-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "system.clock_skew",
+        "severity": "critical",
+        "observed_at": "2026-12-13T22:50:01Z",
+        "value": 8200,
+        "unit": "milliseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "source": "ntp", "direction": "behind" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "ntp-node-ab-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "system.ntp_sync",
+        "severity": "warning",
+        "observed_at": "2026-12-13T22:50:04Z",
+        "value": 0,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "state": "unsynced", "duration": "6h" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "tls-node-ab-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "tls.handshake_error",
+        "severity": "warning",
+        "observed_at": "2026-12-13T22:50:07Z",
+        "value": 320,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "reason": "certificate_not_yet_valid" }
+      }
+    ],
+    "expected_root_cause": "NTP 未同步导致系统时钟漂移（秒级偏差），下游证书校验与幂等判重误伤",
+    "expected_aliases": ["时钟漂移", "clock skew", "ntp", "时间不同步"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "tags": ["system", "clock"],
+    "class": "ntp-clock-drift",
+    "confusable_with": [
+      "dns-resolution-failure（域名解析问题：DNS 读数主导）",
+      "listen-backlog-overflow（建连队列问题）",
+      "证书自身过期（证书到期时间在窗口外，非时钟问题）"
+    ],
+    "counter_evidence": [
+      "时钟偏差在百毫秒级容差内且 NTP 已同步：排除时钟漂移",
+      "证书错误伴随对端证书到期时间确实已过：是证书过期而非时钟问题",
+      "DNS 错误主导且时钟正常：优先按 DNS 故障排查"
+    ],
+    "post_fix_metrics": [
+      "clock offset 回落至百毫秒级容差内",
+      "system.ntp_sync 恢复 synced 状态",
+      "tls.handshake_error（certificate_not_yet_valid）计数归零"
+    ]
+  },
+  {
+    "id": "ntp-clock-drift-neg-threshold",
+    "title": "时钟偏差未达漂移判定（应存疑的负样本）",
+    "scenario": "证书校验偶发失败被怀疑时钟漂移，实际 clock offset 仅 180ms（NTP 正常容差内）、NTP 同步状态读数过期——不足以确认漂移，应存疑待复核。",
+    "environment": "虚机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：clock offset 180ms（容差内）、NTP 状态 stale、证书错误 6 次（偶发）；真值依据：判定时钟漂移需要秒级偏差 + 未同步状态成立，180ms 在 NTP 正常容差内不构成漂移",
+    "phenomenon": "业务偶发证书校验失败，怀疑是机器时间不准，帮忙确认下",
+    "presets": ["system_quick", "journal_errors"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "clock-node-ab-neg-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "system.clock_skew",
+        "severity": "info",
+        "observed_at": "2026-12-13T22:58:01Z",
+        "value": 180,
+        "unit": "milliseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "source": "ntp", "direction": "behind" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "ntp-node-ab-neg-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "system.ntp_sync",
+        "severity": "info",
+        "observed_at": "2026-12-13T22:28:04Z",
+        "value": 0,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：NTP 同步状态为 30 分钟前旧值，当前窗口无有效样本",
+        "labels": { "state": "synced" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "tls-node-ab-neg-1",
+        "agent_id": 50,
+        "resource_id": "res_node_ab",
+        "source": "system-monitor",
+        "kind": "tls.handshake_error",
+        "severity": "info",
+        "observed_at": "2026-12-13T22:58:07Z",
+        "value": 6,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "reason": "certificate_not_yet_valid" }
+      }
+    ],
+    "expected_root_cause": "NTP 未同步导致系统时钟漂移（秒级偏差），下游证书校验与幂等判重误伤",
+    "expected_aliases": ["时钟漂移", "clock skew", "ntp", "时间不同步"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "tags": ["system", "clock", "negative"],
+    "class": "ntp-clock-drift",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "ntp-clock-drift（同机制正样本：秒级偏差 + 未同步同时成立才判定）",
+      "证书自身过期（偶发证书错误也可能是对端证书问题）"
+    ],
+    "counter_evidence": [
+      "偏差 180ms 在 NTP 正常容差内（不构成漂移）且 NTP 状态证据过期：不足以确认，应存疑"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 clock offset 与 NTP 状态同时具备窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

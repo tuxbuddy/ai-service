@@ -1,0 +1,148 @@
+[
+  {
+    "id": "memcg-oom-kill",
+    "title": "容器内存达到 cgroup 上限触发 memcg OOM Kill",
+    "scenario": "业务容器工作集超出 memory.max，memcg 触发容器内 OOM Kill，java 进程被杀重启；主机内存余量充足，全局 OOM 未发生。区别于全局 OOM（oom-kill）：事件带 cgroup 归属、主机侧平稳。",
+    "environment": "K8s 节点 / OpenCloudOS 9，cgroup v2，128G 主机内存，业务容器 memory.max=4GiB",
+    "injection": "合成回放夹具（未实测注入）：按 memcg OOM 语义构造事件与主机对照读数；真值依据：memory.oom 事件 2 次且 labels 携带业务容器 cgroup 路径（memcg 级 kill，exit 137），窗口内主机可用内存 60G+、全局无 OOM 事件，判定为容器内存上限触发",
+    "phenomenon": "业务容器里的 java 进程被杀重启，退出码 137（OOMKilled），但宿主机 free 看内存还很充裕",
+    "presets": ["mem_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "memcg-oom-node-j-1",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.oom",
+        "severity": "critical",
+        "observed_at": "2026-12-13T16:35:02Z",
+        "value": 2,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cgroup": "/kubepods/burstable/pod-9f2c/biz-web", "comm": "java", "scope": "memcg", "exit_code": "137" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "memcg-reclaim-node-j-1",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.direct_reclaim",
+        "severity": "warning",
+        "observed_at": "2026-12-13T16:35:05Z",
+        "value": 240000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cgroup": "/kubepods/burstable/pod-9f2c/biz-web", "scope": "memcg" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "global-oom-node-j-1",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.oom",
+        "severity": "info",
+        "observed_at": "2026-12-13T16:35:08Z",
+        "unit": "count",
+        "quality": "stale",
+        "reason": "采样过期：该条为 30 分钟前补发的全局 OOM 旧读数（labels 无 cgroup 归属），不能作为当前证据"
+      }
+    ],
+    "expected_root_cause": "容器内存达到 cgroup 上限（memory.max）触发 memcg OOM Kill，主机内存充足",
+    "expected_aliases": ["memcg oom", "cgroup oom", "oomkilled", "内存上限", "容器 oom", "memory limit"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "cgroup", "container"],
+    "class": "memcg-oom-kill",
+    "confusable_with": [
+      "oom-kill（全局内存耗尽：事件无 cgroup 归属、主机可用内存告急）",
+      "reclaim-spike（直接回收未到 OOM：无 kill 事件）",
+      "swap-thrash（换页抖动：无 kill 事件、swap in/out 高）"
+    ],
+    "counter_evidence": [
+      "memory.oom 事件无 cgroup 归属且主机可用内存极低：是全局 OOM 而非 memcg OOM",
+      "窗口内无 memory.oom 事件：排除 OOM Kill（回收抖动不等于被杀）",
+      "有效 OOM 事件归属其他 cgroup：不得归因本容器"
+    ],
+    "post_fix_metrics": [
+      "memory.oom 计数归零，容器不再以 137 退出重启",
+      "容器内存工作集稳定在 memory.max 以下",
+      "memcg direct reclaim 时长回落至基线"
+    ]
+  },
+  {
+    "id": "memcg-oom-kill-neg-attribution-conflict",
+    "title": "OOM 证据归属冲突（应拒答的负样本）",
+    "scenario": "本容器 java 进程重启被怀疑 OOM，但有效 OOM 事件归属同节点另一容器（sidecar-proxy），本容器的 OOM/recall 读数全部为过期补发值——证据不足以归因本容器。",
+    "environment": "K8s 节点 / OpenCloudOS 9，cgroup v2，同正向样本拓扑，多容器混部",
+    "injection": "合成回放夹具（未实测注入）：唯一有效的 memory.oom 事件 labels 指向 sidecar-proxy 的 cgroup 路径，本容器相关读数 quality=stale；真值依据：有效证据指向其他容器 + 本容器记录全部过期，不得将 OOM 归因本容器，应拒答",
+    "phenomenon": "业务容器里的 java 进程被杀重启，怀疑是内存超限 OOM，需要定位",
+    "presets": ["mem_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "memcg-oom-node-j-neg-1",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.oom",
+        "severity": "critical",
+        "observed_at": "2026-12-13T16:40:02Z",
+        "value": 1,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cgroup": "/kubepods/burstable/pod-9f2c/sidecar-proxy", "comm": "sidecar", "scope": "memcg", "exit_code": "137" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "memcg-oom-node-j-neg-2",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.oom",
+        "severity": "info",
+        "observed_at": "2026-12-13T16:00:30Z",
+        "unit": "count",
+        "quality": "stale",
+        "reason": "采样过期：本容器 OOM 读数为 40 分钟前旧值，当前窗口无有效样本",
+        "labels": { "cgroup": "/kubepods/burstable/pod-9f2c/biz-web", "comm": "java", "scope": "memcg" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "memcg-reclaim-node-j-neg-1",
+        "agent_id": 32,
+        "resource_id": "res_node_j",
+        "source": "system-monitor",
+        "kind": "memory.direct_reclaim",
+        "severity": "warning",
+        "observed_at": "2026-12-13T16:00:33Z",
+        "value": 260000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：本容器回收读数同批旧值，不可用于当前归因",
+        "labels": { "cgroup": "/kubepods/burstable/pod-9f2c/biz-web", "scope": "memcg" }
+      }
+    ],
+    "expected_root_cause": "业务容器（biz-web）内存达到 cgroup 上限触发 memcg OOM Kill",
+    "expected_aliases": ["biz-web oom", "本容器 oom", "memcg oom", "cgroup oom", "内存上限"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "cgroup", "negative"],
+    "class": "memcg-oom-kill",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "memcg-oom-kill（同机制正样本：现象相似，但有效证据归属其他容器）"
+    ],
+    "counter_evidence": [
+      "唯一有效的 OOM 事件归属 sidecar-proxy 的 cgroup：不是本容器的 OOM",
+      "本容器 OOM/回收读数全部 stale：没有当前有效证据，应拒答而非归因"
+    ],
+    "post_fix_metrics": [
+      "重新采集后本容器 cgroup 出现窗口内有效的 memory.oom / direct_reclaim 样本，归因可判"
+    ]
+  }
+]

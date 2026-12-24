@@ -1,0 +1,150 @@
+[
+  {
+    "id": "disk-await-bottleneck",
+    "title": "数据盘单盘 IO 瓶颈（await/util 打满的 IO 等待）",
+    "scenario": "业务数据所在本地盘负载打满，await 与 util 双高，写路径同步变慢；同机另一块盘空闲（健康对照），机器整体 load 不高。区别于后端网络存储写延迟（write-latency-backend-storage）：瓶颈在本地单盘而非远端存储。",
+    "environment": "物理机 / OpenCloudOS 9，两块本地 NVMe 盘（nvme0n1 系统盘 / nvme1n1 数据盘），业务数据在 nvme1n1，ext4",
+    "injection": "合成回放夹具（未实测注入）：按 iostat await/util 语义构造单盘读数；真值依据：nvme1n1 await P99 380ms、util 98%，同窗口健康对照盘 nvme0n1 await P99 0.6ms，瓶颈被隔离到业务数据所在单盘，vfs.write 延迟同步抬升",
+    "phenomenon": "写数据盘的操作延迟大涨，iostat 看数据盘 util 接近 100%，系统盘很闲，机器整体 load 不高",
+    "presets": ["io_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "blockio-node-k-1",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "critical",
+        "observed_at": "2026-12-13T17:05:02Z",
+        "value": 380000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme1n1", "util_pct": 98, "metric": "await_p99" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "blockio-node-k-2",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:05:05Z",
+        "value": 600,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme0n1", "util_pct": 12, "metric": "await_p99" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "write-node-k-1",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "vfs.write",
+        "severity": "warning",
+        "observed_at": "2026-12-13T17:05:08Z",
+        "value": 320000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme1n1", "mount": "/data" }
+      }
+    ],
+    "expected_root_cause": "数据盘 nvme1n1 单盘 IO 瓶颈（await/util 打满）导致写路径 IO 等待",
+    "expected_aliases": ["io 等待", "await", "单盘瓶颈", "disk io", "iowait", "盘打满"],
+    "expected_evidence_ids": ["ev_001", "ev_003"],
+    "tags": ["io", "disk"],
+    "class": "disk-await-bottleneck",
+    "confusable_with": [
+      "write-latency-backend-storage（后端网络存储写延迟：本地盘空闲、blockio 无异常）",
+      "disk-bad-sector（介质坏道：伴随 IO error 与重试日志）",
+      "raid-degraded（RAID 重建抢 IO：有 rebuild 状态）"
+    ],
+    "counter_evidence": [
+      "各盘 blockio.latency 均低但 vfs 写延迟高、本地盘空转：是后端存储而非单盘瓶颈",
+      "await 高的盘并非业务数据所在盘：不得归因到本故障",
+      "伴随 IO error / 介质重试日志：优先怀疑坏道而非容量型瓶颈"
+    ],
+    "post_fix_metrics": [
+      "瓶颈盘 await P99 回落至毫秒级、util 回落至 80% 以下",
+      "vfs.write 延迟回落至基线",
+      "应用写延迟与落盘队列堆积恢复"
+    ]
+  },
+  {
+    "id": "disk-await-bottleneck-neg-weak-evidence",
+    "title": "单盘瓶颈证据不足（应存疑的负样本）",
+    "scenario": "写盘偶发变慢，但 await 仅轻度抬升（24ms / util 62%），未达单盘瓶颈的判定特征；能确认或排除瓶颈的队列深度/尺寸细分读数已过期——不足以确认，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本盘拓扑",
+    "injection": "合成回放夹具（未实测注入）：await P99 24ms、util 62%（轻度抬升，未达打满特征），细分深挖读数 quality=stale；真值依据：判定单盘瓶颈需要 await/util 显著恶化（如打满），当前读数与关键细分证据均不足以确认，应判不确定",
+    "phenomenon": "最近写数据盘偶发变慢，怀疑数据盘到瓶颈了，帮忙确认下",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "blockio-node-k-neg-1",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:12:02Z",
+        "value": 24000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme1n1", "util_pct": 62, "metric": "await_p99" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "blockio-node-k-neg-2",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:12:05Z",
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采集器升级后该细分路 15 分钟无样本：队列深度/请求尺寸分布缺失，不足以确认或排除瓶颈",
+        "labels": { "device": "nvme1n1", "metric": "queue_depth" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "write-node-k-neg-1",
+        "agent_id": 33,
+        "resource_id": "res_node_k",
+        "source": "system-monitor",
+        "kind": "vfs.write",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:12:08Z",
+        "value": 8500,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme1n1", "mount": "/data" }
+      }
+    ],
+    "expected_root_cause": "数据盘 nvme1n1 单盘 IO 瓶颈（await/util 打满）导致写路径 IO 等待",
+    "expected_aliases": ["io 等待", "await", "单盘瓶颈", "disk io", "iowait", "盘打满"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "negative"],
+    "class": "disk-await-bottleneck",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "disk-await-bottleneck（同机制正样本：读数打满才构成瓶颈，轻度抬升不构成）"
+    ],
+    "counter_evidence": [
+      "await 仅轻度抬升（24ms）且 util 62% 未饱和：不构成单盘瓶颈判定，应存疑",
+      "队列深度/尺寸细分证据过期：无法确认或排除，不得下确定结论"
+    ],
+    "post_fix_metrics": [
+      "细分采集恢复后出现窗口内有效的 queue_depth/size 分布样本，足以确认或排除瓶颈"
+    ]
+  }
+]

@@ -1,0 +1,135 @@
+[
+  {
+    "id": "inode-exhausted",
+    "title": "inode 耗尽导致新建文件失败",
+    "scenario": "小文件堆积把 inode 耗尽（df -i 100%），新建文件报 ENOSPC，但磁盘空间尚有余量（df 正常）。区别于空间写满（disk-full：df 100%、inode 有余）。",
+    "environment": "物理机 / OpenCloudOS 9，sdb1 挂载 /data，ext4，会话类小文件海量写入",
+    "injection": "合成回放夹具（未实测注入）：按 df -i 与创建错误语义构造读数；真值依据：/data inode 使用率 100%、vfs.open（create）ENOSPC 64 次，同窗空间使用率 62% 有余量，判定为 inode 耗尽",
+    "phenomenon": "应用新建文件报 No space left on device，但 df 看磁盘空间还剩不少",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "inode-node-s-1",
+        "agent_id": 41,
+        "resource_id": "res_node_s",
+        "source": "system-monitor",
+        "kind": "fs.inode",
+        "severity": "critical",
+        "observed_at": "2026-12-13T20:25:01Z",
+        "value": 100,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data", "device": "sdb1", "metric": "inode_used" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "create-node-s-1",
+        "agent_id": 41,
+        "resource_id": "res_node_s",
+        "source": "system-monitor",
+        "kind": "vfs.open",
+        "severity": "critical",
+        "observed_at": "2026-12-13T20:25:04Z",
+        "value": 64,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "err": "enospc", "op": "create", "mount": "/data" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "fsusage-node-s-1",
+        "agent_id": 41,
+        "resource_id": "res_node_s",
+        "source": "system-monitor",
+        "kind": "fs.usage",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:25:07Z",
+        "value": 62,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data", "device": "sdb1", "metric": "space_used" }
+      }
+    ],
+    "expected_root_cause": "数据盘 inode 耗尽（df -i 100%），新建文件报 ENOSPC 而磁盘空间尚有余量",
+    "expected_aliases": ["inode", "inode 耗尽", "df -i", "enospc"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "storage"],
+    "class": "inode-exhausted",
+    "confusable_with": [
+      "disk-full（空间写满：同样 ENOSPC，但 df 满、inode 有余）",
+      "fd-exhausted（进程句柄耗尽：EMFILE 而非 ENOSPC）"
+    ],
+    "counter_evidence": [
+      "inode 有余（df -i <95%）而空间满：是空间写满而非 inode 耗尽",
+      "报错为 EMFILE/too many open files：是进程 fd 耗尽",
+      "伴随 fs error 日志：优先按文件系统损坏排查"
+    ],
+    "post_fix_metrics": [
+      "inode 使用率回落至安全水位（<85%）",
+      "vfs.open（create）ENOSPC 计数归零",
+      "应用新建文件恢复正常"
+    ]
+  },
+  {
+    "id": "inode-exhausted-neg-stale",
+    "title": "inode 证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 inode 与创建错误读数全部过期，无法在 inode 耗尽与空间写满之间归因。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：inode 与 create 错误读数均为 45 分钟前旧值（stale）；真值依据：区分 inode 耗尽与空间写满需要窗口内有效的 df/df -i 读数，证据全过期应拒答",
+    "phenomenon": "应用新建文件报 No space left on device，但 df 看磁盘空间还剩不少",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "inode-node-s-neg-1",
+        "agent_id": 41,
+        "resource_id": "res_node_s",
+        "source": "system-monitor",
+        "kind": "fs.inode",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:40:01Z",
+        "value": 98,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：df -i 读数为 45 分钟前旧值，当前窗口无有效样本",
+        "labels": { "mount": "/data", "metric": "inode_used" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "create-node-s-neg-1",
+        "agent_id": 41,
+        "resource_id": "res_node_s",
+        "source": "system-monitor",
+        "kind": "vfs.open",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:40:04Z",
+        "value": 48,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：create 错误计数同批旧值，不可用于当前归因",
+        "labels": { "err": "enospc", "op": "create", "mount": "/data" }
+      }
+    ],
+    "expected_root_cause": "数据盘 inode 耗尽（df -i 100%），新建文件报 ENOSPC 而磁盘空间尚有余量",
+    "expected_aliases": ["inode", "inode 耗尽", "df -i", "enospc"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "negative"],
+    "class": "inode-exhausted",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "inode-exhausted（同机制正样本：现象相同，但 inode 证据已过期）"
+    ],
+    "counter_evidence": [
+      "inode 与创建错误读数全部 stale：无法在 inode 耗尽/空间写满间归因，应拒答"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 inode 与空间使用率同时具备窗口内有效样本，足以归因"
+    ]
+  }
+]

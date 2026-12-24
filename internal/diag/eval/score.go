@@ -9,11 +9,14 @@ import (
 	"unicode"
 )
 
-// RootCauseHitRuleVersion 根因命中评分规则版本（#19）。
+// RootCauseHitRuleVersion 根因命中评分规则版本（#19、#20）。
 // v1 = 归一化后纯双向子串互含：否定结论（"已排除 OOM"）与单字符短串
-// （"o"）都被误判命中；v2 = 词长下限 + 否定/存疑语义窗 + 三态判定。
+// （"o"）都被误判命中；v2 = 词长下限 + 否定/存疑语义窗 + 三态判定；
+// v3 = 语义区间继承（#20 试点负样本暴露）：存疑/否定长候选（如整句
+// 期望根因）的覆盖区间内出现的短别名（别名常是长根因句的子串）继承
+// 同一语义，不再因超出词窗被误判命中。
 // 报告产物携带本版本，规则升级时分数口径可追溯。
-const RootCauseHitRuleVersion = "root-cause-hit/v2"
+const RootCauseHitRuleVersion = "root-cause-hit/v3"
 
 // RootCauseStatus 根因判定三态（#19 验收 2）：待复核不计入命中。
 type RootCauseStatus int
@@ -111,13 +114,16 @@ func isNegatedOrHedged(runes []rune, candidate string, runeIdx int) (bool, bool)
 	return false, false
 }
 
-// JudgeRootCause 根因命中三态判定（v2，替代 v1 的纯互含）：
+// JudgeRootCause 根因命中三态判定（v3，v2 + 语义区间继承）：
 //
 //  1. 归一化后与期望或任一别名完全一致 → Hit（精确匹配，无词长限制）；
 //  2. 互含（任一方向）需两侧归一化长度 ≥ minContainRunes——单字符
 //     （"o"）这类无区分度短串不得靠互含命中（"坏道" 等有区分度短别名
 //     保留）；候选出现点紧邻前窗命中否定线索 → 该候选被显式排除；
 //     命中存疑线索 → 该候选为列举/不确定措辞，归入待复核；
+//     此外，候选出现点落在已判定为否定/存疑的长候选覆盖区间内时，
+//     继承同一语义（v3）——别名常是长根因句的子串，如「疑似<整句
+//     根因>」里深处的别名距存疑线索超出词窗，不继承即被误判命中；
 //  3. 任一候选以非否定方式出现 → Hit；全部候选仅被否定 → Miss
 //     （模型明确排除了期望根因）；全部候选仅存疑出现 → Review。
 //
@@ -130,6 +136,16 @@ func JudgeRootCause(actual, expected string, aliases []string) RootCauseVerdict 
 	aRunes := []rune(a)
 	cands := append([]string{expected}, aliases...)
 	sawNegated, sawHedged := false, false
+	// 已判定候选的覆盖区间（rune 坐标，v3 语义区间继承）。
+	var negRegions, hedgeRegions [][2]int
+	inRegion := func(idx, end int, regions [][2]int) bool {
+		for _, r := range regions {
+			if idx >= r[0] && end <= r[1] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, cand := range cands {
 		c := normalizeRootCause(cand)
 		if c == "" {
@@ -138,19 +154,24 @@ func JudgeRootCause(actual, expected string, aliases []string) RootCauseVerdict 
 		// 命中（精确或互含）都要求候选本身有区分度（≥ minContainRunes）：
 		// 挡 "o"=="o" 的平凡精确与 "o" ⊂ "oomkill" 的平凡互含；
 		// "坏道"/"丢包" 等有区分度短别名不受影响。
-		if len([]rune(c)) < minContainRunes {
+		cRunes := []rune(c)
+		if len(cRunes) < minContainRunes {
 			continue
 		}
 		if a == c {
 			return RootCauseVerdict{Status: RootCauseHit, Reason: "精确匹配（归一化）"}
 		}
 		if idx := strings.Index(a, c); idx >= 0 {
-			negated, hedged := isNegatedOrHedged(aRunes, c, len([]rune(a[:idx])))
+			runeIdx := len([]rune(a[:idx]))
+			end := runeIdx + len(cRunes)
+			negated, hedged := isNegatedOrHedged(aRunes, c, runeIdx)
 			switch {
-			case negated:
+			case negated || inRegion(runeIdx, end, negRegions):
 				sawNegated = true
-			case hedged:
+				negRegions = append(negRegions, [2]int{runeIdx, end})
+			case hedged || inRegion(runeIdx, end, hedgeRegions):
 				sawHedged = true
+				hedgeRegions = append(hedgeRegions, [2]int{runeIdx, end})
 			default:
 				return RootCauseVerdict{Status: RootCauseHit, Reason: "互含命中（候选出现于结论）"}
 			}

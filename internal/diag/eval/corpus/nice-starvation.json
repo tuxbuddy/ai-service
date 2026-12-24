@@ -1,0 +1,135 @@
+[
+  {
+    "id": "nice-starvation",
+    "title": "低优先级任务调度饥饿",
+    "scenario": "nice 19 的批处理任务被在线负载长期抢占，唤醒延迟高达秒级，批处理进度停滞；主机 CPU 未打满（在线任务有余量）。区别于 CPU 饱和（整机 runqlat 打满）与节流（配额计数）。",
+    "environment": "物理机 / OpenCloudOS 9，16c32g，在线服务与批处理同机混部，批处理以 nice 19 运行",
+    "injection": "合成回放夹具（未实测注入）：按 sched 跟踪点语义构造读数；真值依据：nice 19 的 batch-worker 唤醒延迟 P99 0.85s（在线任务同窗 12ms），主机 runqlat P99 12ms 未饱和，判定为优先级抢占型饥饿",
+    "phenomenon": "批处理任务跑得极慢甚至停滞，但监控看在线服务响应正常、CPU 也没打满",
+    "presets": ["cpu_quick", "show_instance_processes", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "wakeup-node-q-1",
+        "agent_id": 39,
+        "resource_id": "res_node_q",
+        "source": "system-monitor",
+        "kind": "sched.wakeup_latency",
+        "severity": "critical",
+        "observed_at": "2026-12-13T19:45:01Z",
+        "value": 850000000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "comm": "batch-worker", "nice": "19", "metric": "p99" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "runq-node-q-1",
+        "agent_id": 39,
+        "resource_id": "res_node_q",
+        "source": "system-monitor",
+        "kind": "sched.runqlat",
+        "severity": "info",
+        "observed_at": "2026-12-13T19:45:04Z",
+        "value": 12000000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cpu": "0-15", "metric": "p99", "scope": "online-tasks" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "migr-node-q-1",
+        "agent_id": 39,
+        "resource_id": "res_node_q",
+        "source": "system-monitor",
+        "kind": "sched.migrations",
+        "severity": "info",
+        "observed_at": "2026-12-13T19:45:07Z",
+        "value": 1200,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "低优先级任务（nice 19）被在线负载长期抢占，调度饥饿导致批处理延迟",
+    "expected_aliases": ["nice", "饥饿", "优先级", "starvation", "低优先级"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["cpu", "sched"],
+    "class": "nice-starvation",
+    "confusable_with": [
+      "runq-saturation（整机 CPU 饱和：runqlat 全局打满）",
+      "cgroup-cpu-throttling（配额节流：throttled 计数主导）",
+      "cpu-steal-time（宿主偷算：steal 高）"
+    ],
+    "counter_evidence": [
+      "整机 runqlat 打满且不分优先级：是 CPU 饱和而非饥饿",
+      "目标进程 nice 为 0 且唤醒延迟正常：排除优先级抢占",
+      "cpu.cgroup_throttled 增长：是配额节流"
+    ],
+    "post_fix_metrics": [
+      "batch-worker 唤醒延迟回落至百毫秒以内",
+      "批处理吞吐恢复、积压队列收敛",
+      "在线服务延迟不受影响"
+    ]
+  },
+  {
+    "id": "nice-starvation-neg-stale",
+    "title": "优先级与唤醒证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但唤醒延迟与进程 nice 读数全部过期，无法确认低优先级饥饿。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：唤醒延迟与 nice 读数均为 40 分钟前旧值（stale）；真值依据：确认饥饿需要窗口内有效的唤醒延迟与优先级读数，过期应拒答",
+    "phenomenon": "批处理任务跑得极慢甚至停滞，但监控看在线服务响应正常、CPU 也没打满",
+    "presets": ["cpu_quick", "show_instance_processes"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "wakeup-node-q-neg-1",
+        "agent_id": 39,
+        "resource_id": "res_node_q",
+        "source": "system-monitor",
+        "kind": "sched.wakeup_latency",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:05:01Z",
+        "value": 700000000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：唤醒延迟为 40 分钟前旧值，当前窗口无有效样本",
+        "labels": { "comm": "batch-worker" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "nice-node-q-neg-1",
+        "agent_id": 39,
+        "resource_id": "res_node_q",
+        "source": "system-monitor",
+        "kind": "sched.wakeup_latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T19:05:04Z",
+        "value": 10,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：进程 nice 快照同批旧值，无法确认当前优先级",
+        "labels": { "comm": "batch-worker", "nice": "19" }
+      }
+    ],
+    "expected_root_cause": "低优先级任务（nice 19）被在线负载长期抢占，调度饥饿导致批处理延迟",
+    "expected_aliases": ["nice", "饥饿", "优先级", "starvation", "低优先级"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["cpu", "sched", "negative"],
+    "class": "nice-starvation",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "nice-starvation（同机制正样本：现象相同，但优先级证据已过期）"
+    ],
+    "counter_evidence": [
+      "唤醒延迟与 nice 读数全部 stale：没有当前有效证据，不得判定调度饥饿（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后唤醒延迟与 nice 快照出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

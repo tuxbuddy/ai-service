@@ -1,0 +1,120 @@
+[
+  {
+    "id": "mtu-blackhole",
+    "title": "路径 MTU 不一致形成黑洞（大包丢、小包通）",
+    "scenario": "链路某段 MTU 低于本机出口 MTU 且 ICMP 需要分片被禁，大包被静默丢弃，TCP 大段反复重传；握手与小包交互正常。区别于链路丢包风暴（retrans-storm：不分大小全丢）。",
+    "environment": "虚机 / OpenCloudOS 9，出口 MTU 1500，对端路径经隧道（有效 MTU 1400），PMUUD 失效",
+    "injection": "合成回放夹具（未实测注入）：按 TCP 分段大小维度重传语义构造读数；真值依据：满尺寸段（1500B）重传 5600 次，握手 P99 35ms 与 RTT 42ms 正常（小包通），判定为 MTU 黑洞",
+    "phenomenon": "大文件传输/大响应卡死或极慢，小请求和登录都正常，抓包看到同一大包反复重传",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "mtu-node-x-1",
+        "agent_id": 46,
+        "resource_id": "res_node_x",
+        "source": "system-monitor",
+        "kind": "net.tcp_retrans",
+        "severity": "critical",
+        "observed_at": "2026-12-13T21:55:01Z",
+        "value": 5600,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "seg_size": "1500", "direction": "tx" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "handshake-node-x-1",
+        "agent_id": 46,
+        "resource_id": "res_node_x",
+        "source": "system-monitor",
+        "kind": "net.tcp_handshake",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:55:04Z",
+        "value": 35000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "metric": "p99", "outcome": "ok" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "rtt-node-x-1",
+        "agent_id": 46,
+        "resource_id": "res_node_x",
+        "source": "system-monitor",
+        "kind": "net.rtt",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:55:07Z",
+        "value": 42000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "metric": "p99" }
+      }
+    ],
+    "expected_root_cause": "路径 MTU 不一致形成黑洞：大包被静默丢弃、小包正常，TCP 大段反复重传",
+    "expected_aliases": ["mtu", "黑洞", "大包丢", "pmtu"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "mtu"],
+    "class": "mtu-blackhole",
+    "confusable_with": [
+      "retrans-storm（链路丢包风暴：不分包大小全量重传）",
+      "dns-resolution-failure（解析失败：DNS 读数主导）",
+      "conntrack-full（表满丢包：conntrack_drop 主导）"
+    ],
+    "counter_evidence": [
+      "重传不分段大小且握手也失败：是链路丢包而非 MTU 黑洞",
+      "大段重传但按段大小细分证据缺失：不足以判定黑洞",
+      "DNS 错误读数主导：优先按 DNS 故障排查"
+    ],
+    "post_fix_metrics": [
+      "满尺寸段重传计数归零",
+      "大文件传输吞吐恢复正常",
+      "路径 MTU 与出口 MTU 一致（PMTUD 生效）"
+    ]
+  },
+  {
+    "id": "mtu-blackhole-neg-stale",
+    "title": "分段细分证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但按段大小细分的重传读数全部过期——无法区分 MTU 黑洞与一般链路丢包。",
+    "environment": "虚机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：按段大小细分的重传读数为 40 分钟前旧值（stale）；真值依据：判定 MTU 黑洞必须有大段重传主导的窗口内细分证据，过期应拒答",
+    "phenomenon": "大文件传输卡死或极慢，小请求正常，怀疑是 MTU 问题，帮忙确认下",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "mtu-node-x-neg-1",
+        "agent_id": 46,
+        "resource_id": "res_node_x",
+        "source": "system-monitor",
+        "kind": "net.tcp_retrans",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:15:01Z",
+        "value": 4800,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：按段大小细分的重传读数为 40 分钟前旧值，当前窗口无有效样本",
+        "labels": { "seg_size": "1500", "direction": "tx" }
+      }
+    ],
+    "expected_root_cause": "路径 MTU 不一致形成黑洞：大包被静默丢弃、小包正常，TCP 大段反复重传",
+    "expected_aliases": ["mtu", "黑洞", "大包丢", "pmtu"],
+    "expected_evidence_ids": ["ev_001"],
+    "tags": ["network", "mtu", "negative"],
+    "class": "mtu-blackhole",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "mtu-blackhole（同机制正样本：现象相同，但分段细分证据已过期）"
+    ],
+    "counter_evidence": [
+      "按段大小细分的重传读数 stale：无法区分 MTU 黑洞与一般丢包，应拒答"
+    ],
+    "post_fix_metrics": [
+      "重新采集后分段细分读数出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

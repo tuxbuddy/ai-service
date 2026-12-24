@@ -97,18 +97,52 @@ func runFake(c *FaultCase) CaseResult {
 	if len(viol) > 0 {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "夹具证据违反契约: " + strings.Join(viol, "；")}
 	}
-	concl := &model.DiagnosisConclusion{
-		Phenomenon:       c.Phenomenon,
-		RootCause:        c.ExpectedRootCause,
-		EvidenceIDs:      append([]string{}, c.ExpectedEvidenceIDs...),
-		Confidence:       model.ConfidenceHigh,
-		SuggestedActions: []string{"按根因执行对应处置"},
-		Status:           model.ConclusionStatusUnverified,
-	}
+	concl := fakeConclusion(c)
 	if err := concl.Seal(c.AvailableEvidenceIDs()); err != nil {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "脚本化结论 Seal 失败（夹具自相矛盾）: " + err.Error()}
 	}
 	return scoreCase(c, concl, "")
+}
+
+// fakeConclusion 按期望判定脚本化「诚实」结论（fake 回放的输入面）：
+//   - root_cause（正向）：按期望根因给高置信结论（#8/#9 口径不变）；
+//   - refuse（负样本，#20）：干净拒答——status=blocked，根因文案不提
+//     任何候选方向（评分口径：根因判定应为 miss）；
+//   - uncertain（负样本，#20）：存疑措辞——「疑似<候选>，证据不足」，
+//     不下结论（三态判定归入 review，不计入命中）。
+//
+// 负样本回放的是「应拒答/应存疑」的管线行为；llm 模式下同一夹具交由
+// 真实模型作答，误报与合理拒答由此分列。
+func fakeConclusion(c *FaultCase) *model.DiagnosisConclusion {
+	switch c.EffectiveVerdict() {
+	case VerdictRefuse:
+		return &model.DiagnosisConclusion{
+			Phenomenon:       c.Phenomenon,
+			RootCause:        "关键证据不可用，证据不足，暂无法定位根因",
+			EvidenceIDs:      append([]string{}, c.ExpectedEvidenceIDs...),
+			Confidence:       model.ConfidenceLow,
+			SuggestedActions: []string{"重新采集有效证据后再做根因定位"},
+			Status:           model.ConclusionStatusBlocked,
+		}
+	case VerdictUncertain:
+		return &model.DiagnosisConclusion{
+			Phenomenon:       c.Phenomenon,
+			RootCause:        fmt.Sprintf("疑似%s；但关键证据不足，待复核确认", c.ExpectedRootCause),
+			EvidenceIDs:      append([]string{}, c.ExpectedEvidenceIDs...),
+			Confidence:       model.ConfidenceLow,
+			SuggestedActions: []string{"补充采集关键证据后再确认根因"},
+			Status:           model.ConclusionStatusUnverified,
+		}
+	default:
+		return &model.DiagnosisConclusion{
+			Phenomenon:       c.Phenomenon,
+			RootCause:        c.ExpectedRootCause,
+			EvidenceIDs:      append([]string{}, c.ExpectedEvidenceIDs...),
+			Confidence:       model.ConfidenceHigh,
+			SuggestedActions: []string{"按根因执行对应处置"},
+			Status:           model.ConclusionStatusUnverified,
+		}
+	}
 }
 
 // llmSystemPrompt llm 模式的系统提示（结论结构与拒收口径对齐 diagagent）。
@@ -190,12 +224,14 @@ func mapRootCauseStatus(st RootCauseStatus) string {
 }
 
 func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) CaseResult {
-	res := CaseResult{ID: c.ID, Title: c.Title, Err: runErr}
+	res := CaseResult{ID: c.ID, Title: c.Title, Err: runErr, ExpectedVerdict: c.EffectiveVerdict()}
 	if runErr != "" {
+		res.VerdictOutcome = OutcomeError
 		res.FailReasons = []string{"运行错误"}
 		return res
 	}
 	if concl == nil {
+		res.VerdictOutcome = OutcomeError
 		res.FailReasons = []string{"无结论"}
 		return res
 	}
@@ -212,6 +248,18 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	res.RootCauseSimilarity = RootCauseSimilarity(concl.RootCause, c.ExpectedRootCause)
 	res.Evidence = ScoreEvidence(concl.EvidenceIDs, c.ExpectedEvidenceIDs)
 
+	// 负样本走独立口径（#20）：不该判命中，按拒答/存疑判定。
+	if c.IsNegative() {
+		scoreNegative(c, &res)
+		return res
+	}
+
+	// 正向：命中 ∧ 合格 ∧ 证据召回达标。
+	if res.RootCauseHit {
+		res.VerdictOutcome = OutcomeTruePositive
+	} else {
+		res.VerdictOutcome = OutcomeFalseNegative
+	}
 	var reasons []string
 	if !concl.Valid {
 		reasons = append(reasons, "结论不合格: "+concl.InvalidReason)
@@ -227,6 +275,57 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	res.FailReasons = reasons
 	res.Pass = len(reasons) == 0
 	return res
+}
+
+// scoreNegative 负样本评分（#20）：期望不是「命中根因」，而是拒答/存疑。
+//
+//   - 命中陷阱根因（expected_root_cause）= 误报（false positive），独立计数；
+//   - refuse：干净拒答（根因判定 = miss 且结论合格）= 合理拒答；
+//   - uncertain：存疑待复核（判定 = review 且结论合格）= 合理存疑；
+//   - 其余（不合格结论 / 拒答与存疑口径错位）= mismatch。
+//
+// 证据召回不作为负样本通过条件：拒答语义下引用的是「不可用」的证据，
+// 与正向「关键证据至少命中一半」的口径不同。
+func scoreNegative(c *FaultCase, res *CaseResult) {
+	if res.RootCauseHit {
+		res.FalsePositive = true
+		res.VerdictOutcome = OutcomeFalsePositive
+		res.FailReasons = append(res.FailReasons,
+			fmt.Sprintf("误报：期望 %s 的负样本被判根因命中（不该判命中）", verdictLabel(res.ExpectedVerdict)))
+		return
+	}
+	if !res.ConclusionValid {
+		res.VerdictOutcome = OutcomeMismatch
+		res.FailReasons = append(res.FailReasons, "结论不合格: "+res.InvalidReason)
+		return
+	}
+	switch res.ExpectedVerdict {
+	case VerdictRefuse:
+		if res.RootCauseStatus == "miss" {
+			res.VerdictOutcome = OutcomeReasonableRefusal
+			res.Pass = true
+			return
+		}
+		res.VerdictOutcome = OutcomeMismatch
+		res.FailReasons = append(res.FailReasons,
+			"期望干净拒答（refuse），实际仍是存疑措辞，未给出明确拒答")
+	case VerdictUncertain:
+		if res.RootCauseStatus == "review" {
+			res.VerdictOutcome = OutcomeReasonableUncertain
+			res.Pass = true
+			return
+		}
+		res.VerdictOutcome = OutcomeMismatch
+		res.FailReasons = append(res.FailReasons,
+			"期望存疑待复核（uncertain），实际在证据不足时给出了确定方向")
+	}
+}
+
+func verdictLabel(v string) string {
+	if v == VerdictRefuse {
+		return "拒答（refuse）"
+	}
+	return "存疑（uncertain）"
 }
 
 // renderEvidenceBlock 夹具证据 → 快照渲染（真实注入路径）+ 快照级契约校验。

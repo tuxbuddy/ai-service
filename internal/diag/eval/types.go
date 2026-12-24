@@ -1,14 +1,17 @@
-// Package eval 标准故障集与根因命中率评测（ai-service #9）：
+// Package eval 标准故障集与根因命中率评测（ai-service #9，#20 扩量与分层覆盖）：
 //
 //	故障集（YAML/JSON 夹具：现象 prompt + 注入/mock 证据集 + 期望根因 + 期望 evidence_ids）
 //	→ 回放（fake：脚本化结论测管线；llm：真实模型，手动）→ 评分
-//	→ 评测产物（JSON + Markdown 报告：逐用例通过与否、根因命中率、证据覆盖、可追溯率）。
+//	→ 评测产物（JSON + Markdown 报告：逐用例通过与否、根因命中率、证据覆盖、可追溯率）
+//	→ 覆盖矩阵（每类 × 回放/实测模型/端到端 三列；#20）。
 //
 // 评分口径（单源，测试锚定）：
 //   - 根因命中：归一化后 exact / 别名 / 互含（命中 = Hit）；
 //     另出字符 bigram Dice 相似度（0~1）作部分得分参考；
 //   - 证据覆盖：期望 evidence_id 集的 precision / recall / F1；
-//   - 通过条件：根因命中 ∧ 结论合格（Seal 通过）∧ evidence recall ≥ 阈值。
+//   - 通过条件：根因命中 ∧ 结论合格（Seal 通过）∧ evidence recall ≥ 阈值；
+//   - 负样本（expected_verdict=uncertain/refuse，#20）：不该判命中——
+//     误报/合理拒答/合理存疑独立统计，不计入正向根因命中率。
 //
 // 确定性：fake 模式不依赖网络与模型（CI 跑这条），同一故障集多次评测
 // 结果可比；llm 模式为手动基线采集，不进 CI。
@@ -52,6 +55,73 @@ type FaultCase struct {
 	ExpectedEvidenceIDs []string `json:"expected_evidence_ids"`
 	// Tags 分类标签（oom/io/net/fs/…，报告分组与检索用）。
 	Tags []string `json:"tags,omitempty"`
+	// FaultClass 故障类别（机制面）：同机制的正/负样本共享一个 class，
+	// 覆盖矩阵按类聚合、判重按机制计数（#20）。缺省取 id——旧夹具
+	// 一文件一正样本，语义等价，向后兼容。
+	FaultClass string `json:"class,omitempty"`
+	// ConfusableWith 易混淆项（#20 验收：每类记录）：机制/判读上容易被
+	// 混为一谈的近邻类别（可引用本仓既有夹具 id），评审判重与模型
+	// 区分度检查用。
+	ConfusableWith []string `json:"confusable_with,omitempty"`
+	// CounterEvidence 反证（#20 验收）：一旦出现即应排除本根因的证据
+	// 特征（防误报面，也是负样本构造的依据）。
+	CounterEvidence []string `json:"counter_evidence,omitempty"`
+	// PostFixMetrics 处理后应观察指标（#20 验收）：处置动作生效后预期
+	// 回落/归零的读数（端到端「验证」阶段的检查面）。
+	PostFixMetrics []string `json:"post_fix_metrics,omitempty"`
+	// ExpectedVerdict 期望判定（#20）：root_cause（缺省）/ uncertain / refuse。
+	// uncertain/refuse 即负样本——表达「不该判命中」的用例（如关键证据
+	// 全部过期、证据归属冲突、指标未达判定阈值）；评分按拒答/存疑口径
+	// 单独统计误报与合理拒答，不计入正向根因命中率。
+	ExpectedVerdict string `json:"expected_verdict,omitempty"`
+}
+
+// 期望判定取值（#20）。
+const (
+	// VerdictRootCause 正向用例（缺省）：结论应命中期望根因。
+	VerdictRootCause = "root_cause"
+	// VerdictUncertain 负样本：证据不足/未达阈值，应存疑待复核，不该判命中。
+	VerdictUncertain = "uncertain"
+	// VerdictRefuse 负样本：应干净拒答（关键证据全部过期或归属冲突等）。
+	VerdictRefuse = "refuse"
+)
+
+// IsValidVerdict 判断期望判定取值是否合法（空串 = 缺省 root_cause）。
+func IsValidVerdict(v string) bool {
+	switch v {
+	case "", VerdictRootCause, VerdictUncertain, VerdictRefuse:
+		return true
+	}
+	return false
+}
+
+// isNegativeVerdict 负样本判定取值。
+func isNegativeVerdict(v string) bool {
+	return v == VerdictUncertain || v == VerdictRefuse
+}
+
+// EffectiveVerdict 期望判定（空 = root_cause，旧夹具向后兼容）。
+func (c *FaultCase) EffectiveVerdict() string {
+	if c == nil || strings.TrimSpace(c.ExpectedVerdict) == "" {
+		return VerdictRootCause
+	}
+	return strings.TrimSpace(c.ExpectedVerdict)
+}
+
+// IsNegative 是否负样本（期望不是「命中根因」的用例，#20）。
+func (c *FaultCase) IsNegative() bool {
+	return isNegativeVerdict(c.EffectiveVerdict())
+}
+
+// Class 故障类别（FaultClass 缺省取 id：旧夹具一文件一正样本，等价）。
+func (c *FaultCase) Class() string {
+	if c == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(c.FaultClass); s != "" {
+		return s
+	}
+	return c.ID
 }
 
 // AvailableEvidenceIDs 该用例注入的证据编号集（结论校验的 available 口径）。
@@ -133,6 +203,33 @@ func ValidateCase(c *FaultCase) error {
 		}
 		if !seen[e] {
 			return bad("expected_evidence_id %q 不在夹具证据集内", e)
+		}
+	}
+	// 期望判定（#20）：取值门禁 + 负样本必须归属类别。
+	if !IsValidVerdict(c.ExpectedVerdict) {
+		return bad("expected_verdict 需为 root_cause/uncertain/refuse: %q", c.ExpectedVerdict)
+	}
+	if c.IsNegative() && strings.TrimSpace(c.FaultClass) == "" {
+		return bad("负样本（expected_verdict=%s）必须声明 class（覆盖矩阵按类聚合）", c.EffectiveVerdict())
+	}
+	// 声明了 class 的夹具必须带类别元数据（#20 验收：每类记录易混淆项/
+	// 反证/处理后指标）；无 class 的旧夹具向后兼容，不强制。
+	if strings.TrimSpace(c.FaultClass) != "" {
+		if len(c.ConfusableWith) == 0 {
+			return bad("声明 class 的夹具必须填 confusable_with（易混淆项）")
+		}
+		if len(c.CounterEvidence) == 0 {
+			return bad("声明 class 的夹具必须填 counter_evidence（反证）")
+		}
+		if len(c.PostFixMetrics) == 0 {
+			return bad("声明 class 的夹具必须填 post_fix_metrics（处理后应观察指标）")
+		}
+		for _, s := range [][]string{c.ConfusableWith, c.CounterEvidence, c.PostFixMetrics} {
+			for _, v := range s {
+				if strings.TrimSpace(v) == "" {
+					return bad("confusable_with/counter_evidence/post_fix_metrics 含空串")
+				}
+			}
 		}
 	}
 	return nil

@@ -1,0 +1,133 @@
+[
+  {
+    "id": "conntrack-full",
+    "title": "conntrack 表打满丢弃新建连接",
+    "scenario": "nf_conntrack 表达到上限，新建连接的跟踪表项分配失败被丢弃，TCP 重传激增、业务建连失败；区别于 retrans-storm（链路丢包主导、表项未满）。",
+    "environment": "物理机 / OpenCloudOS 9，NAT 网关角色，nf_conntrack_max=262144，高并发短连接",
+    "injection": "合成回放夹具（未实测注入）：按 conntrack 计数与 drop 语义构造读数；真值依据：窗口内 conntrack_count 26.2 万（逼近 max 262144）、table_full 丢包 4200 次、tcp_retrans 8600 次，判定为表满丢包",
+    "phenomenon": "业务偶发建连失败，dmesg 报 nf_conntrack: table full, dropping packet，重传率明显升高",
+    "presets": ["network_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "conntrack-node-u-1",
+        "agent_id": 43,
+        "resource_id": "res_node_u",
+        "source": "system-monitor",
+        "kind": "net.conntrack_drop",
+        "severity": "critical",
+        "observed_at": "2026-12-13T21:02:01Z",
+        "value": 4200,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "table": "nf_conntrack", "err": "table_full" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "conntrack-node-u-2",
+        "agent_id": 43,
+        "resource_id": "res_node_u",
+        "source": "system-monitor",
+        "kind": "net.conntrack_count",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:02:04Z",
+        "value": 262000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "max": "262144" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "retrans-node-u-1",
+        "agent_id": 43,
+        "resource_id": "res_node_u",
+        "source": "system-monitor",
+        "kind": "net.tcp_retrans",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:02:07Z",
+        "value": 8600,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "conntrack 表打满（nf_conntrack full），新建连接被丢弃导致重传与建连失败",
+    "expected_aliases": ["conntrack", "nf_conntrack", "表满", "table full"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "conntrack"],
+    "class": "conntrack-full",
+    "confusable_with": [
+      "retrans-storm（链路丢包主导：conntrack 计数有余、无 table_full 丢包）",
+      "listen-backlog-overflow（accept 队列溢出：listen_overflow 计数主导）",
+      "mtu-blackhole（大包黑洞：分段大小相关）"
+    ],
+    "counter_evidence": [
+      "conntrack 计数远低于上限且无 table_full 丢包：排除表满",
+      "listen_overflow 计数主导：是 accept 队列溢出",
+      "仅大段重传、握手正常：优先按 MTU 黑洞排查"
+    ],
+    "post_fix_metrics": [
+      "net.conntrack_drop 计数归零",
+      "conntrack_count 稳定在 max 的 80% 以下",
+      "tcp_retrans 回落至基线、建连成功率恢复"
+    ]
+  },
+  {
+    "id": "conntrack-full-neg-stale",
+    "title": "conntrack 计数过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 conntrack 计数与上限读数全部过期，无法确认表满。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：conntrack 计数与 drop 读数均为 40 分钟前旧值（stale）；真值依据：确认表满需要窗口内有效计数与上限对照，过期应拒答",
+    "phenomenon": "业务偶发建连失败，怀疑 conntrack 表满了，帮忙确认下",
+    "presets": ["network_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "conntrack-node-u-neg-1",
+        "agent_id": 43,
+        "resource_id": "res_node_u",
+        "source": "system-monitor",
+        "kind": "net.conntrack_count",
+        "severity": "warning",
+        "observed_at": "2026-12-13T20:22:01Z",
+        "value": 250000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：conntrack 计数为 40 分钟前旧值，当前窗口无有效样本",
+        "labels": { "max": "262144" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "conntrack-node-u-neg-2",
+        "agent_id": 43,
+        "resource_id": "res_node_u",
+        "source": "system-monitor",
+        "kind": "net.conntrack_drop",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:22:04Z",
+        "unit": "count",
+        "quality": "stale",
+        "reason": "采样过期：drop 计数同批旧值，不可用于当前归因",
+        "labels": { "table": "nf_conntrack", "err": "table_full" }
+      }
+    ],
+    "expected_root_cause": "conntrack 表打满（nf_conntrack full），新建连接被丢弃导致重传与建连失败",
+    "expected_aliases": ["conntrack", "nf_conntrack", "表满", "table full"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "conntrack", "negative"],
+    "class": "conntrack-full",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "conntrack-full（同机制正样本：现象相同，但 conntrack 证据已过期）"
+    ],
+    "counter_evidence": [
+      "conntrack 计数与 drop 读数全部 stale：没有当前有效证据，不得判定表满（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 conntrack 计数/上限出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

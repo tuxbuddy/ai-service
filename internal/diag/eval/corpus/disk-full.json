@@ -1,0 +1,150 @@
+[
+  {
+    "id": "disk-full",
+    "title": "数据盘分区写满导致写入失败",
+    "scenario": "数据盘分区使用率到 100%，写入报 ENOSPC 失败，应用报错激增；inode 有余量（区别于 inode 耗尽：df -i 满、空间有余）。",
+    "environment": "物理机 / OpenCloudOS 9，sdb1 挂载 /data，ext4，日志与数据同分区",
+    "injection": "合成回放夹具（未实测注入）：按 df 与写错误语义构造读数；真值依据：/data 使用率 100%、窗口内 vfs.write ENOSPC 128 次，inode 使用率 42% 有余量，判定为空间写满",
+    "phenomenon": "应用写文件开始报错 No space left on device，日志也写不进去了",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "enospc-node-r-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "vfs.write",
+        "severity": "critical",
+        "observed_at": "2026-12-13T20:02:01Z",
+        "value": 128,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "err": "enospc", "mount": "/data" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "fsusage-node-r-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "fs.usage",
+        "severity": "critical",
+        "observed_at": "2026-12-13T20:02:04Z",
+        "value": 100,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data", "device": "sdb1", "metric": "space_used" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "inode-node-r-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "fs.inode",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:02:07Z",
+        "value": 42,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data", "device": "sdb1", "metric": "inode_used" }
+      }
+    ],
+    "expected_root_cause": "数据盘分区空间写满（使用率 100%），写入报 ENOSPC 失败",
+    "expected_aliases": ["磁盘写满", "enospc", "disk full", "空间不足", "写满"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "storage"],
+    "class": "disk-full",
+    "confusable_with": [
+      "inode-exhausted（inode 耗尽：同样报 ENOSPC，但空间有余）",
+      "disk-await-bottleneck（盘慢：延迟型，无 ENOSPC）",
+      "fs-corruption（文件系统损坏：伴随 fs error 日志）"
+    ],
+    "counter_evidence": [
+      "使用率未满（<95%）且无 ENOSPC：不构成写满判定",
+      "空间有余而 df -i 满：是 inode 耗尽而非空间写满",
+      "伴随 fs error / remount 日志：优先按文件系统损坏排查"
+    ],
+    "post_fix_metrics": [
+      "分区使用率回落至安全水位（<80%）",
+      "vfs.write ENOSPC 计数归零",
+      "应用写入恢复正常"
+    ]
+  },
+  {
+    "id": "disk-full-neg-threshold",
+    "title": "空间高位但未写满（应存疑的负样本）",
+    "scenario": "写入偶发变慢被怀疑写满，实际使用率 91%、窗口内无 ENOSPC（有效读数为 0 次）——未达写满判定，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：使用率 91%、ENOSPC 有效计数 0、写延迟 9ms 轻度抬升；真值依据：写满判定需要使用率触顶 + ENOSPC 报错成立，当前两项均不满足，应判不确定",
+    "phenomenon": "应用写文件偶发变慢，怀疑是磁盘快满了，帮忙确认下",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "fsusage-node-r-neg-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "fs.usage",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:10:01Z",
+        "value": 91,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data", "device": "sdb1", "metric": "space_used" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "enospc-node-r-neg-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "vfs.write",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:10:04Z",
+        "value": 0,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "err": "enospc", "mount": "/data" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "write-node-r-neg-1",
+        "agent_id": 40,
+        "resource_id": "res_node_r",
+        "source": "system-monitor",
+        "kind": "vfs.write",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:10:07Z",
+        "value": 9000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "mount": "/data" }
+      }
+    ],
+    "expected_root_cause": "数据盘分区空间写满（使用率 100%），写入报 ENOSPC 失败",
+    "expected_aliases": ["磁盘写满", "enospc", "disk full", "空间不足", "写满"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "negative"],
+    "class": "disk-full",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "disk-full（同机制正样本：使用率触顶 + ENOSPC 同时成立才判定）",
+      "disk-await-bottleneck（写延迟型问题：盘慢但未满）"
+    ],
+    "counter_evidence": [
+      "使用率 91% 未触顶且 ENOSPC 有效计数为 0：不构成写满判定，应存疑"
+    ],
+    "post_fix_metrics": [
+      "持续观察使用率趋势与 ENOSPC 计数，确认或排除写满方向"
+    ]
+  }
+]

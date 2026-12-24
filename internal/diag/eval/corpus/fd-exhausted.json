@@ -1,0 +1,121 @@
+[
+  {
+    "id": "fd-exhausted",
+    "title": "进程文件描述符耗尽（too many open files）",
+    "scenario": "进程打开的 fd 逼近 ulimit 上限，新建连接/文件操作报 EMFILE，业务大量报错；主机整体资源尚可。区别于 PID 耗尽（fork 失败）与 accept 队列溢出（内核侧丢弃）。",
+    "environment": "物理机 / OpenCloudOS 9，nginx 反代 + 大量上游连接，nofile limit 65536",
+    "injection": "合成回放夹具（未实测注入）：按 fd 计数与 EMFILE 错误语义构造读数；真值依据：nginx fd 用量 65510/65536（逼近上限）、EMFILE 128 次，判定为 fd 耗尽",
+    "phenomenon": "应用报错 Too many open files，新连接建立失败，进程日志里大量 accept() failed",
+    "presets": ["show_instance_processes", "system_quick", "journal_errors"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "fd-node-y-1",
+        "agent_id": 47,
+        "resource_id": "res_node_y",
+        "source": "system-monitor",
+        "kind": "process.fd_exhausted",
+        "severity": "critical",
+        "observed_at": "2026-12-13T22:05:01Z",
+        "value": 128,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "comm": "nginx", "err": "emfile" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "fdusage-node-y-1",
+        "agent_id": 47,
+        "resource_id": "res_node_y",
+        "source": "system-monitor",
+        "kind": "process.fd_usage",
+        "severity": "warning",
+        "observed_at": "2026-12-13T22:05:04Z",
+        "value": 65510,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "comm": "nginx", "limit": "65536" }
+      }
+    ],
+    "expected_root_cause": "进程文件描述符耗尽（too many open files / EMFILE），新建连接与文件操作失败",
+    "expected_aliases": ["fd", "too many open files", "emfile", "句柄"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["process", "fd"],
+    "class": "fd-exhausted",
+    "confusable_with": [
+      "pid-exhausted（进程号耗尽：fork 失败 EAGAIN）",
+      "listen-backlog-overflow（内核 accept 队列溢出：overflow 计数主导）",
+      "conntrack-full（表满丢包）"
+    ],
+    "counter_evidence": [
+      "fd 用量远低于上限且无 EMFILE：排除 fd 耗尽",
+      "fork 失败 EAGAIN 主导：是 PID 耗尽",
+      "listen_overflow 计数主导且 fd 有余：是 accept 队列溢出"
+    ],
+    "post_fix_metrics": [
+      "process.fd_exhausted（EMFILE）计数归零",
+      "fd 用量回落至上限的 80% 以下",
+      "新连接与文件操作恢复正常"
+    ]
+  },
+  {
+    "id": "fd-exhausted-neg-stale",
+    "title": "fd 用量证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 fd 用量与 EMFILE 计数读数全部过期，无法确认句柄耗尽。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：fd 用量与 EMFILE 读数均为 35 分钟前旧值（stale）；真值依据：确认 fd 耗尽需要窗口内有效的用量对照上限读数，过期应拒答",
+    "phenomenon": "应用报错 Too many open files，怀疑是句柄耗尽，帮忙确认下",
+    "presets": ["show_instance_processes", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "fdusage-node-y-neg-1",
+        "agent_id": 47,
+        "resource_id": "res_node_y",
+        "source": "system-monitor",
+        "kind": "process.fd_usage",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:30:01Z",
+        "value": 63000,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：fd 用量为 35 分钟前旧值，当前窗口无有效样本",
+        "labels": { "comm": "nginx", "limit": "65536" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "fd-node-y-neg-1",
+        "agent_id": 47,
+        "resource_id": "res_node_y",
+        "source": "system-monitor",
+        "kind": "process.fd_exhausted",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:30:04Z",
+        "value": 96,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：EMFILE 计数同批旧值，不可用于当前归因",
+        "labels": { "comm": "nginx", "err": "emfile" }
+      }
+    ],
+    "expected_root_cause": "进程文件描述符耗尽（too many open files / EMFILE），新建连接与文件操作失败",
+    "expected_aliases": ["fd", "too many open files", "emfile", "句柄"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["process", "fd", "negative"],
+    "class": "fd-exhausted",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "fd-exhausted（同机制正样本：现象相同，但 fd 证据已过期）"
+    ],
+    "counter_evidence": [
+      "fd 用量与 EMFILE 读数全部 stale：没有当前有效证据，不得判定句柄耗尽（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 fd 用量与 EMFILE 计数出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

@@ -1,0 +1,104 @@
+[
+  {
+    "id": "cpu-steal-time",
+    "title": "宿主机超售导致 steal time 高企",
+    "scenario": "宿主机超售，虚机 vCPU 时间被宿主上的其他租户偷走（steal time 高），业务吞吐下降；虚机内部无 CPU 饱和进程。区别于配额节流（cgroup 节流计数）与主机饱和（runqlat 高且 steal 低）。",
+    "environment": "KVM 虚机 / OpenCloudOS 9，8 vCPU，宿主机多租户混部",
+    "injection": "合成回放夹具（未实测注入）：按 /proc/stat steal 语义构造读数；真值依据：窗口 15m 内 steal time 均值 18%（标称 <1% 为健康），vCPU 内 runqlat 同步抬升但无饱和进程，判定为宿主超售偷算",
+    "phenomenon": "虚机里业务吞吐掉了三分之一，top 里 %st 很高，但机器内没有哪个进程把 CPU 吃满",
+    "presets": ["cpu_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "steal-node-o-1",
+        "agent_id": 37,
+        "resource_id": "res_node_o",
+        "source": "system-monitor",
+        "kind": "cpu.steal",
+        "severity": "critical",
+        "observed_at": "2026-12-13T19:02:01Z",
+        "value": 18,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "hypervisor": "kvm", "metric": "avg" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "runq-node-o-1",
+        "agent_id": 37,
+        "resource_id": "res_node_o",
+        "source": "system-monitor",
+        "kind": "sched.runqlat",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:02:04Z",
+        "value": 42000000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cpu": "0-7", "note": "vCPU 内等待，宿主偷算所致" }
+      }
+    ],
+    "expected_root_cause": "宿主机 CPU 超售，steal time 高企，虚机 vCPU 时间被宿主偷走",
+    "expected_aliases": ["steal", "超售", "steal time", "%st"],
+    "expected_evidence_ids": ["ev_001"],
+    "tags": ["cpu", "virtualization"],
+    "class": "cpu-steal-time",
+    "confusable_with": [
+      "runq-saturation（虚机内部负载饱和：steal 低、有饱和进程）",
+      "cgroup-cpu-throttling（容器配额节流：throttled 计数主导）",
+      "thermal-throttling（温度墙降频：有降频事件与高温）"
+    ],
+    "counter_evidence": [
+      "steal time 低位且虚机内存在满核进程：是虚机内部 CPU 饱和而非超售",
+      "cpu.cgroup_throttled 增长：是配额节流而非 steal",
+      "高温读数与降频事件：优先按温度墙归因"
+    ],
+    "post_fix_metrics": [
+      "cpu.steal 回落至 1% 以下",
+      "sched.runqlat 回落至基线",
+      "业务吞吐恢复至基线"
+    ]
+  },
+  {
+    "id": "cpu-steal-time-neg-stale",
+    "title": "steal 读数过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 steal time 读数过期，无法确认宿主偷算。",
+    "environment": "KVM 虚机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：steal 读数为 35 分钟前旧值（stale）；真值依据：确认超售偷算需要窗口内有效 steal 读数，过期应拒答",
+    "phenomenon": "虚机里业务吞吐掉了三分之一，top 里 %st 很高，但机器内没有哪个进程把 CPU 吃满",
+    "presets": ["cpu_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "steal-node-o-neg-1",
+        "agent_id": 37,
+        "resource_id": "res_node_o",
+        "source": "system-monitor",
+        "kind": "cpu.steal",
+        "severity": "warning",
+        "observed_at": "2026-12-13T18:27:01Z",
+        "value": 16,
+        "unit": "percent",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：/proc/stat steal 为 35 分钟前旧值，当前窗口无有效样本"
+      }
+    ],
+    "expected_root_cause": "宿主机 CPU 超售，steal time 高企，虚机 vCPU 时间被宿主偷走",
+    "expected_aliases": ["steal", "超售", "steal time", "%st"],
+    "expected_evidence_ids": ["ev_001"],
+    "tags": ["cpu", "virtualization", "negative"],
+    "class": "cpu-steal-time",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "cpu-steal-time（同机制正样本：现象相同，但 steal 证据已过期）"
+    ],
+    "counter_evidence": [
+      "steal 读数 stale：没有当前有效证据，不得判定超售偷算（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 cpu.steal 出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

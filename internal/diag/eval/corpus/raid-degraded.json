@@ -1,0 +1,136 @@
+[
+  {
+    "id": "raid-degraded",
+    "title": "RAID 降级重建抢占 IO 带宽",
+    "scenario": "RAID 阵列掉盘进入降级重建，rebuild 流量与业务 IO 抢带宽，写路径延迟抬升；成员盘对照读数健康。区别于单盘瓶颈（业务盘 util 打满）与坏道（伴随 IO error）。",
+    "environment": "物理机 / OpenCloudOS 9，md0（RAID10，4 盘）承载业务数据，一块成员盘故障热备接管",
+    "injection": "合成回放夹具（未实测注入）：按 mdstat/iostat 语义构造读数；真值依据：md0 处于 degraded rebuild 状态、重建流量窗口内 md0 await P99 210ms（util 91%），成员盘 nvme2n1 await 0.7ms 健康，判定为重建抢 IO",
+    "phenomenon": "业务写延迟抬升了一倍多，dmesg 里有 RAID 降级的记录，iostat 看 md0 一直很忙",
+    "presets": ["io_quick", "dmesg_tail", "journal_errors"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "raid-node-t-1",
+        "agent_id": 42,
+        "resource_id": "res_node_t",
+        "source": "system-monitor",
+        "kind": "blockio.raid_rebuild",
+        "severity": "critical",
+        "observed_at": "2026-12-13T20:40:01Z",
+        "value": 1,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "md0", "state": "degraded_rebuild", "missing_member": "nvme3n1" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "blockio-node-t-1",
+        "agent_id": 42,
+        "resource_id": "res_node_t",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "warning",
+        "observed_at": "2026-12-13T20:40:04Z",
+        "value": 210000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "md0", "util_pct": 91, "metric": "await_p99" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "blockio-node-t-2",
+        "agent_id": 42,
+        "resource_id": "res_node_t",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:40:07Z",
+        "value": 700,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "nvme2n1", "metric": "await_p99" }
+      }
+    ],
+    "expected_root_cause": "RAID 阵列降级重建（rebuild）抢占 IO 带宽，业务写路径延迟抬升",
+    "expected_aliases": ["raid", "rebuild", "降级", "重建"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "raid"],
+    "class": "raid-degraded",
+    "confusable_with": [
+      "disk-await-bottleneck（单盘瓶颈：业务盘 util 打满、无 rebuild 状态）",
+      "disk-bad-sector（介质坏道：伴随 IO error 与重试）",
+      "write-latency-backend-storage（后端存储：本地盘空转）"
+    ],
+    "counter_evidence": [
+      "阵列状态健康（非 degraded）且业务盘 util 打满：是单盘瓶颈而非重建抢 IO",
+      "伴随 IO error / 介质重试：优先按坏道排查",
+      "await 高的设备并非业务所在阵列/盘：不得归因"
+    ],
+    "post_fix_metrics": [
+      "rebuild 完成后阵列回到 optimal 状态",
+      "md0 await P99 与 util 回落至基线",
+      "业务写延迟恢复"
+    ]
+  },
+  {
+    "id": "raid-degraded-neg-stale",
+    "title": "rebuild 状态证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但阵列状态与延迟读数全部过期，无法确认降级重建正在进行。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：阵列状态与 md0 延迟读数均为 50 分钟前旧值（stale）；真值依据：确认重建抢 IO 需要窗口内有效的阵列状态，过期应拒答",
+    "phenomenon": "业务写延迟抬升了一倍多，怀疑 RAID 在重建，帮忙确认下",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "raid-node-t-neg-1",
+        "agent_id": 42,
+        "resource_id": "res_node_t",
+        "source": "system-monitor",
+        "kind": "blockio.raid_rebuild",
+        "severity": "warning",
+        "observed_at": "2026-12-13T19:50:01Z",
+        "value": 1,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：阵列状态为 50 分钟前旧值，当前窗口无有效样本",
+        "labels": { "device": "md0", "state": "degraded_rebuild" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "blockio-node-t-neg-1",
+        "agent_id": 42,
+        "resource_id": "res_node_t",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T19:50:04Z",
+        "value": 180000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：md0 延迟同批旧读数，不可用于当前归因",
+        "labels": { "device": "md0", "metric": "await_p99" }
+      }
+    ],
+    "expected_root_cause": "RAID 阵列降级重建（rebuild）抢占 IO 带宽，业务写路径延迟抬升",
+    "expected_aliases": ["raid", "rebuild", "降级", "重建"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "raid", "negative"],
+    "class": "raid-degraded",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "raid-degraded（同机制正样本：现象相同，但阵列状态证据已过期）"
+    ],
+    "counter_evidence": [
+      "阵列状态与延迟读数全部 stale：没有当前有效证据，不得判定重建抢 IO（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后阵列状态出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

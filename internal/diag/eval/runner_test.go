@@ -17,7 +17,8 @@ func fixedNow() time.Time {
 	return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 }
 
-// fake 模式 golden：全量通过、根因命中率 100%、可追溯率 100%、确定性可复跑。
+// fake 模式 golden：全量通过、正向根因命中率 100%、零误报、可追溯率
+// 100%、确定性可复跑（#20 起含负样本：拒答/存疑口径全绿）。
 func TestRunFakeModeGolden(t *testing.T) {
 	cases, err := LoadCorpus()
 	if err != nil {
@@ -48,6 +49,30 @@ func TestRunFakeModeGolden(t *testing.T) {
 		t.Fatalf("平均证据召回=%v", rep.MeanEvidenceRecall)
 	}
 
+	// 负样本独立统计（#20）：正/负样本数与夹具一致；fake 回放是脚本化的
+	// 诚实行为 → 零误报、拒答/存疑全部按期望口径落格。
+	var wantNeg, wantRefuse, wantUncertain int
+	for i := range cases {
+		if cases[i].IsNegative() {
+			wantNeg++
+			if cases[i].EffectiveVerdict() == VerdictRefuse {
+				wantRefuse++
+			} else {
+				wantUncertain++
+			}
+		}
+	}
+	if rep.NegativeCases != wantNeg || rep.PositiveCases+rep.NegativeCases != rep.CorpusSize {
+		t.Fatalf("正/负样本 = %d/%d want 负 %d", rep.PositiveCases, rep.NegativeCases, wantNeg)
+	}
+	if rep.FalsePositives != 0 || rep.FalsePositiveRate != 0 {
+		t.Fatalf("负样本误报 = %d（rate %v），fake 回放不应有误报", rep.FalsePositives, rep.FalsePositiveRate)
+	}
+	if rep.ReasonableRefusals != wantRefuse || rep.ReasonableUncertain != wantUncertain {
+		t.Fatalf("合理拒答/存疑 = %d/%d want %d/%d",
+			rep.ReasonableRefusals, rep.ReasonableUncertain, wantRefuse, wantUncertain)
+	}
+
 	// 确定性：同一集多次评测产物逐字节可比（判据 1：结果可对比）。
 	rep2, err := Run(context.Background(), cases, Config{Mode: ModeFake, Now: fixedNow})
 	if err != nil {
@@ -57,6 +82,75 @@ func TestRunFakeModeGolden(t *testing.T) {
 	b2, _ := rep2.JSON()
 	if string(b1) != string(b2) {
 		t.Fatal("同集两次评测 JSON 产物不一致（不可比）")
+	}
+}
+
+// 负样本评分路径（#20）：脚本化诚实行为 → 合理拒答/合理存疑；
+// 误报面（负样本判命中）→ false_positive 且不通过。
+func TestScoreNegativeVerdicts(t *testing.T) {
+	trap := "容器 CPU 配额受限触发节流"
+	refuse := &FaultCase{
+		ID: "neg-refuse", Title: "拒答负样本", ExpectedRootCause: trap,
+		ExpectedAliases:     []string{"节流"},
+		ExpectedEvidenceIDs: []string{"ev_001"},
+		ExpectedVerdict:     VerdictRefuse,
+	}
+	uncertain := &FaultCase{
+		ID: "neg-uncertain", Title: "存疑负样本", ExpectedRootCause: trap,
+		ExpectedAliases:     []string{"节流"},
+		ExpectedEvidenceIDs: []string{"ev_001"},
+		ExpectedVerdict:     VerdictUncertain,
+	}
+
+	// 拒答：干净拒答（不含候选方向）→ 合理拒答，通过。
+	concl := &model.DiagnosisConclusion{
+		Phenomenon: "p", RootCause: "关键证据不可用，证据不足，暂无法定位根因",
+		EvidenceIDs: []string{"ev_001"}, Confidence: model.ConfidenceLow,
+		Status: model.ConclusionStatusBlocked,
+	}
+	if err := concl.Seal([]string{"ev_001"}); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	res := scoreCase(refuse, concl, "")
+	if !res.Pass || res.VerdictOutcome != OutcomeReasonableRefusal {
+		t.Fatalf("refuse: pass=%v outcome=%s reasons=%v", res.Pass, res.VerdictOutcome, res.FailReasons)
+	}
+
+	// 存疑：疑似措辞 → review → 合理存疑，通过。
+	hedged := &model.DiagnosisConclusion{
+		Phenomenon: "p", RootCause: "疑似" + trap + "；但关键证据不足，待复核确认",
+		EvidenceIDs: []string{"ev_001"}, Confidence: model.ConfidenceLow,
+		Status: model.ConclusionStatusUnverified,
+	}
+	_ = hedged.Seal([]string{"ev_001"})
+	res = scoreCase(uncertain, hedged, "")
+	if !res.Pass || res.VerdictOutcome != OutcomeReasonableUncertain || res.RootCauseStatus != "review" {
+		t.Fatalf("uncertain: pass=%v outcome=%s status=%s reasons=%v",
+			res.Pass, res.VerdictOutcome, res.RootCauseStatus, res.FailReasons)
+	}
+
+	// 误报：负样本被判命中 → false_positive，不通过，报告计数口径。
+	confident := &model.DiagnosisConclusion{
+		Phenomenon: "p", RootCause: trap, EvidenceIDs: []string{"ev_001"},
+		Status: model.ConclusionStatusUnverified,
+	}
+	_ = confident.Seal([]string{"ev_001"})
+	res = scoreCase(refuse, confident, "")
+	if res.Pass || !res.FalsePositive || res.VerdictOutcome != OutcomeFalsePositive {
+		t.Fatalf("误报面: pass=%v fp=%v outcome=%s", res.Pass, res.FalsePositive, res.VerdictOutcome)
+	}
+	rep := buildReport(ModeFake, fixedNow(), []CaseResult{res})
+	if rep.FalsePositives != 1 || rep.NegativeCases != 1 || rep.PositiveCases != 0 {
+		t.Fatalf("误报计数: fp=%d neg=%d pos=%d", rep.FalsePositives, rep.NegativeCases, rep.PositiveCases)
+	}
+	if rep.RootCauseHits != 0 {
+		t.Fatalf("负样本命中不应计入正向命中数: %d", rep.RootCauseHits)
+	}
+
+	// 口径错位：refuse 期望干净拒答但只给了存疑措辞 → mismatch，不通过。
+	res = scoreCase(refuse, hedged, "")
+	if res.Pass || res.VerdictOutcome != OutcomeMismatch {
+		t.Fatalf("refuse 收到存疑措辞: pass=%v outcome=%s", res.Pass, res.VerdictOutcome)
 	}
 }
 

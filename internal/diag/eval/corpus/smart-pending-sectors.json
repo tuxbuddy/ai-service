@@ -1,0 +1,136 @@
+[
+  {
+    "id": "smart-pending-sectors",
+    "title": "SMART 待映射扇区增长（介质坏道前兆）",
+    "scenario": "数据盘 SMART 197（当前待映射扇区）持续增长、198/5 同步出现，IO 延迟轻度抬升——介质即将出现坏道的前兆；尚未到延迟数量级飙升的已坏道状态（disk-bad-sector）。",
+    "environment": "物理机 / OpenCloudOS 9，sdb SATA 数据盘（同 disk-bad-sector 现场案例的盘型），业务轻 IO",
+    "injection": "合成回放夹具（未实测注入）：按 SMART 属性语义构造读数；真值依据：SMART 197 pending 48（6h 内从 0 增长）、SMART 5 重映射 12、盘延迟轻度抬升 21ms，判定为介质坏道前兆（预防性更换窗口）",
+    "phenomenon": "监控告警盘 SMART 指标异常，业务暂时没什么感觉，需要判断要不要换盘",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "smart-node-aa-1",
+        "agent_id": 49,
+        "resource_id": "res_node_aa",
+        "source": "system-monitor",
+        "kind": "disk.smart_pending",
+        "severity": "critical",
+        "observed_at": "2026-12-13T22:35:01Z",
+        "value": 48,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "sdb", "attribute": "197", "trend": "growth_6h_from_0" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "smart-node-aa-2",
+        "agent_id": 49,
+        "resource_id": "res_node_aa",
+        "source": "system-monitor",
+        "kind": "disk.smart_remap",
+        "severity": "warning",
+        "observed_at": "2026-12-13T22:35:04Z",
+        "value": 12,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "sdb", "attribute": "5" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "blockio-node-aa-1",
+        "agent_id": 49,
+        "resource_id": "res_node_aa",
+        "source": "system-monitor",
+        "kind": "blockio.latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T22:35:07Z",
+        "value": 21000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "device": "sdb", "metric": "await_p99" }
+      }
+    ],
+    "expected_root_cause": "数据盘 SMART 待映射扇区（197）持续增长，介质即将出现坏道的前兆",
+    "expected_aliases": ["smart", "197", "坏道前兆", "重映射", "pending sector"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "hardware"],
+    "class": "smart-pending-sectors",
+    "confusable_with": [
+      "disk-bad-sector（已坏道：延迟数量级飙升 + IO error，非前兆）",
+      "raid-degraded（重建抢 IO：阵列状态主导）",
+      "disk-await-bottleneck（负载型打满：SMART 正常）"
+    ],
+    "counter_evidence": [
+      "SMART 197/198/5 稳定为 0：排除介质前兆（延迟问题按负载/坏道排查）",
+      "伴随大量 IO error 与延迟数量级飙升：已进入坏道状态而非前兆",
+      "SMART 读数正常的盘延迟打满：是负载型瓶颈"
+    ],
+    "post_fix_metrics": [
+      "更换磁盘后 SMART 197/5 计数归零",
+      "blockio.latency 回落至基线",
+      "不再出现 SMART 增长告警"
+    ]
+  },
+  {
+    "id": "smart-pending-sectors-neg-stale",
+    "title": "SMART 读数过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 SMART 197/5 读数全部过期，无法确认介质前兆是否成立。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：SMART 读数为 1 小时前旧值（stale）；真值依据：确认介质前兆需要窗口内有效的 SMART 属性读数，过期应拒答（换盘决策不可凭过期读数）",
+    "phenomenon": "监控告警盘 SMART 指标异常，需要判断要不要换盘",
+    "presets": ["io_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "smart-node-aa-neg-1",
+        "agent_id": 49,
+        "resource_id": "res_node_aa",
+        "source": "system-monitor",
+        "kind": "disk.smart_pending",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:35:01Z",
+        "value": 32,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：SMART 197 为 1 小时前旧值，当前窗口无有效样本",
+        "labels": { "device": "sdb", "attribute": "197" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "smart-node-aa-neg-2",
+        "agent_id": 49,
+        "resource_id": "res_node_aa",
+        "source": "system-monitor",
+        "kind": "disk.smart_remap",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:35:04Z",
+        "value": 10,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：SMART 5 同批旧值，不可用于换盘决策",
+        "labels": { "device": "sdb", "attribute": "5" }
+      }
+    ],
+    "expected_root_cause": "数据盘 SMART 待映射扇区（197）持续增长，介质即将出现坏道的前兆",
+    "expected_aliases": ["smart", "197", "坏道前兆", "重映射", "pending sector"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["io", "disk", "hardware", "negative"],
+    "class": "smart-pending-sectors",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "smart-pending-sectors（同机制正样本：现象相同，但 SMART 证据已过期）"
+    ],
+    "counter_evidence": [
+      "SMART 197/5 读数全部 stale：换盘决策不可凭过期读数，应拒答"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 SMART 属性出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

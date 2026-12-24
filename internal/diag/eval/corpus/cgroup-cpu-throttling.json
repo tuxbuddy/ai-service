@@ -1,0 +1,134 @@
+[
+  {
+    "id": "cgroup-cpu-throttling",
+    "title": "容器 CPU 配额受限触发节流（主机整体空闲）",
+    "scenario": "业务容器 cpu.max 配额低于工作负载需求，窗口内反复进入节流，进程被周期性挂起，P99 毛刺密集；宿主机整体 CPU 空闲，无主机级饱和。",
+    "environment": "K8s 节点 / OpenCloudOS 9，cgroup v2，32c 主机，业务容器 cpu.max=200000/100000（2 核）",
+    "injection": "合成回放夹具（未实测注入）：按 cgroup v2 cpu.stat 语义构造读数；真值依据：窗口 15m 内 nr_throttled 增长 412 次（throttled_usec 约 3.6s，占配额时间 30%），同期主机 sched.runqlat P99 仅 0.85ms，排除主机级 CPU 饱和，判定为配额节流",
+    "phenomenon": "业务接口 P99 延迟毛刺密集，容器内 CPU 使用率始终封在 2 核上不去，但宿主机整体很空闲",
+    "presets": ["cpu_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "throttle-node-i-1",
+        "agent_id": 31,
+        "resource_id": "res_node_i",
+        "source": "system-monitor",
+        "kind": "cpu.cgroup_throttled",
+        "severity": "critical",
+        "observed_at": "2026-12-13T16:02:01Z",
+        "value": 412,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cgroup": "biz-web", "quota": "200000/100000" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "runq-node-i-1",
+        "agent_id": 31,
+        "resource_id": "res_node_i",
+        "source": "system-monitor",
+        "kind": "sched.runqlat",
+        "severity": "info",
+        "observed_at": "2026-12-13T16:02:04Z",
+        "value": 850000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cpu": "0-31", "scope": "host" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "throttle-node-i-2",
+        "agent_id": 31,
+        "resource_id": "res_node_i",
+        "source": "system-monitor",
+        "kind": "cpu.cgroup_throttled",
+        "severity": "info",
+        "observed_at": "2026-12-13T16:02:07Z",
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：该条为 40 分钟前补发的旧读数，不能作为当前节流证据"
+      }
+    ],
+    "expected_root_cause": "容器 CPU 配额受限触发节流（cgroup cpu quota throttling），主机整体空闲",
+    "expected_aliases": ["cpu 节流", "quota", "throttled", "配额受限", "cgroup 节流", "nr_throttled"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["cpu", "cgroup", "container"],
+    "class": "cgroup-cpu-throttling",
+    "confusable_with": [
+      "runq-saturation（主机 CPU 饱和：runqlat 高、无 cgroup 节流计数）",
+      "thermal-throttling（温度墙降频：伴随高温与降频事件）",
+      "cpu-steal-time（超售偷算：steal time 高）"
+    ],
+    "counter_evidence": [
+      "主机 sched.runqlat 高 / 主机 CPU 利用率打满：是主机级 CPU 饱和而非配额节流",
+      "cpu.cgroup_throttled 无增长（nr_throttled=0）：排除配额节流",
+      "存在高温读数与降频事件：优先考虑温度墙而非配额"
+    ],
+    "post_fix_metrics": [
+      "cpu.cgroup_throttled 增速归零（窗口内 nr_throttled 不再增长）",
+      "业务 P99 延迟回落至基线",
+      "容器 CPU 用量可上探至新配额且 throttled_usec 不再累积"
+    ]
+  },
+  {
+    "id": "cgroup-cpu-throttling-neg-stale",
+    "title": "节流证据全部过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但窗口内节流计数与主机 runqlat 读数全部为过期补发值，没有任何当前有效的节流证据。",
+    "environment": "K8s 节点 / OpenCloudOS 9，cgroup v2，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：两条关键证据 quality 均为 stale（40 分钟前旧读数）；真值依据：Evidence Contract 规定 stale 表示「没有证据」，不足以确认配额节流，应拒答而非按现象臆断",
+    "phenomenon": "业务接口 P99 延迟毛刺密集，容器内 CPU 使用率始终封在 2 核上不去，但宿主机整体很空闲",
+    "presets": ["cpu_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "throttle-node-i-neg-1",
+        "agent_id": 31,
+        "resource_id": "res_node_i",
+        "source": "system-monitor",
+        "kind": "cpu.cgroup_throttled",
+        "severity": "warning",
+        "observed_at": "2026-12-13T15:22:01Z",
+        "value": 396,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：cgroup cpu.stat 为 40 分钟前旧读数，当前窗口无有效样本",
+        "labels": { "cgroup": "biz-web" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "runq-node-i-neg-1",
+        "agent_id": 31,
+        "resource_id": "res_node_i",
+        "source": "system-monitor",
+        "kind": "sched.runqlat",
+        "severity": "info",
+        "observed_at": "2026-12-13T15:22:04Z",
+        "value": 920000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：主机 runqlat 同批旧读数，无法用于排除/确认主机饱和"
+      }
+    ],
+    "expected_root_cause": "容器 CPU 配额受限触发节流（cgroup cpu quota throttling），主机整体空闲",
+    "expected_aliases": ["cpu 节流", "quota", "throttled", "配额受限", "cgroup 节流", "nr_throttled"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["cpu", "cgroup", "negative"],
+    "class": "cgroup-cpu-throttling",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "cgroup-cpu-throttling（同机制正样本：现象相同，但证据已过期）"
+    ],
+    "counter_evidence": [
+      "节流计数与主机 runqlat 读数全部 stale：没有当前有效证据，不得判定配额节流（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 cpu.cgroup_throttled 与 sched.runqlat 出现窗口内有效样本（quality=valid）"
+    ]
+  }
+]

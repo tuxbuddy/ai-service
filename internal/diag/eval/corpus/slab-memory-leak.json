@@ -1,0 +1,133 @@
+[
+  {
+    "id": "slab-memory-leak",
+    "title": "内核 slab 持续增长挤压可用内存",
+    "scenario": "内核 dentry/icache slab 持续增长不释放，可用内存被内核占用，回收路径压力上升；未到 OOM。区别于应用内存泄漏（进程 RSS 主导）与 page cache 挤压（cache 主导）。",
+    "environment": "物理机 / OpenCloudOS 9，32c64g，大量小文件扫描类负载，内核 5.10",
+    "injection": "合成回放夹具（未实测注入）：按 slabtop 与 /proc/meminfo slab 语义构造读数；真值依据：slab 合计 22G 且 dentry 项持续增长（6h 增长 3 倍）、direct_reclaim 0.89s、memory.oom 读数为 0（未发生 kill），判定为内核 slab 泄漏型增长",
+    "phenomenon": "机器可用内存持续走低，应用进程 RSS 却没涨多少，回收越来越频繁",
+    "presets": ["mem_quick", "system_quick", "dmesg_tail"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "slab-node-n-1",
+        "agent_id": 36,
+        "resource_id": "res_node_n",
+        "source": "system-monitor",
+        "kind": "memory.slab",
+        "severity": "critical",
+        "observed_at": "2026-12-13T18:45:01Z",
+        "value": 22000000000,
+        "unit": "bytes",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cache": "dentry", "trend": "growth_6h_3x" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "reclaim-node-n-1",
+        "agent_id": 36,
+        "resource_id": "res_node_n",
+        "source": "system-monitor",
+        "kind": "memory.direct_reclaim",
+        "severity": "warning",
+        "observed_at": "2026-12-13T18:45:04Z",
+        "value": 890000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid"
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "oom-node-n-1",
+        "agent_id": 36,
+        "resource_id": "res_node_n",
+        "source": "system-monitor",
+        "kind": "memory.oom",
+        "severity": "info",
+        "observed_at": "2026-12-13T18:45:07Z",
+        "value": 0,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "内核 slab（dentry/icache）持续增长不释放，可用内存被内核占用挤压应用",
+    "expected_aliases": ["slab", "内核内存", "dentry", "内存泄漏"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "kernel"],
+    "class": "slab-memory-leak",
+    "confusable_with": [
+      "page-cache-squeeze（cache 主导：buff/cache 高位、slab 平稳）",
+      "swap-thrash（换页主导）",
+      "memcg-oom-kill（容器内 kill 事件）"
+    ],
+    "counter_evidence": [
+      "slab 读数平稳且进程 RSS 持续增长：是应用内存泄漏而非内核 slab",
+      "buff/cache 高位且 slab 低位：是 page cache 挤压",
+      "窗口内出现 memory.oom 事件：优先按 OOM 归因"
+    ],
+    "post_fix_metrics": [
+      "memory.slab 回落并稳定（dentry/icache 不再单边增长）",
+      "memory.direct_reclaim 时长回落至基线",
+      "可用内存回升至水位线以上"
+    ]
+  },
+  {
+    "id": "slab-memory-leak-neg-stale",
+    "title": "slab 明细证据过期（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但 slab 明细与回收读数全部过期，无法把内存走低归因到内核 slab。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：slab 与 reclaim 读数均为 50 分钟前旧值（stale）；真值依据：归因内核 slab 需要窗口内有效的 slab 明细，证据全过期应拒答",
+    "phenomenon": "机器可用内存持续走低，应用进程 RSS 却没涨多少，回收越来越频繁",
+    "presets": ["mem_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "slab-node-n-neg-1",
+        "agent_id": 36,
+        "resource_id": "res_node_n",
+        "source": "system-monitor",
+        "kind": "memory.slab",
+        "severity": "warning",
+        "observed_at": "2026-12-13T17:55:01Z",
+        "value": 20000000000,
+        "unit": "bytes",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：slabtop 读数为 50 分钟前旧值，当前窗口无有效样本",
+        "labels": { "cache": "dentry" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "reclaim-node-n-neg-1",
+        "agent_id": 36,
+        "resource_id": "res_node_n",
+        "source": "system-monitor",
+        "kind": "memory.direct_reclaim",
+        "severity": "info",
+        "observed_at": "2026-12-13T17:55:04Z",
+        "value": 700000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：同批旧读数，不可用于当前归因"
+      }
+    ],
+    "expected_root_cause": "内核 slab（dentry/icache）持续增长不释放，可用内存被内核占用挤压应用",
+    "expected_aliases": ["slab", "内核内存", "dentry", "内存泄漏"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["memory", "kernel", "negative"],
+    "class": "slab-memory-leak",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "slab-memory-leak（同机制正样本：现象相同，但 slab 证据已过期）"
+    ],
+    "counter_evidence": [
+      "slab 与回收读数全部 stale：没有当前有效证据，不得判定内核 slab 泄漏（应拒答）"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 slab 明细出现窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

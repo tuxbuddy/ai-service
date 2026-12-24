@@ -6,6 +6,7 @@
 // 用法示例：
 //
 //	go run ./cmd/diageval -mode=fake -out eval-report.json -md eval-report.md
+//	go run ./cmd/diageval -mode=fake -coverage-out logs/eval-coverage.json -coverage-md docs/eval-coverage.md
 //	go run ./cmd/diageval -mode=llm -llm-base-url https://... -llm-model m \
 //	  -llm-api-key $DIAGEVAL_LLM_API_KEY
 package main
@@ -28,6 +29,8 @@ func main() {
 	corpusDir := flag.String("corpus", "", "外部故障集目录（缺省用内嵌 corpus/）")
 	out := flag.String("out", "", "JSON 评测产物输出路径（缺省只打 stdout 摘要）")
 	md := flag.String("md", "", "Markdown 评测产物输出路径")
+	coverageOut := flag.String("coverage-out", "", "覆盖矩阵 JSON 输出路径（每类 × 回放/实测/端到端，issue #20）")
+	coverageMd := flag.String("coverage-md", "", "覆盖矩阵 Markdown 输出路径（人读，未跑的层标 not_run+原因）")
 	llmBaseURL := flag.String("llm-base-url", "", "llm 模式：OpenAI 兼容 base_url")
 	llmModel := flag.String("llm-model", "", "llm 模式：模型名")
 	llmTimeout := flag.Duration("llm-timeout", 120*time.Second, "llm 模式：单次调用超时")
@@ -84,6 +87,37 @@ func main() {
 		if werr := os.WriteFile(*md, []byte(report.Markdown()), 0o644); werr != nil {
 			fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *md, werr)
 			os.Exit(2)
+		}
+	}
+
+	// 覆盖矩阵（#20）：回放列取本次报告；实测模型列仅 llm 模式按本次
+	// 报告推导，否则 not_run；端到端列离线跑不了，一律 not_run（诚实口径）。
+	if *coverageOut != "" || *coverageMd != "" {
+		var live *eval.Report
+		if *mode == eval.ModeLLM {
+			live = report
+		}
+		matrix := eval.BuildCoverage(cases, report, live, nil)
+		if verr := matrix.Validate(); verr != nil {
+			fmt.Fprintf(os.Stderr, "覆盖矩阵自洽校验失败: %v\n", verr)
+			os.Exit(2)
+		}
+		if *coverageOut != "" {
+			raw, cerr := matrix.JSON()
+			if cerr != nil {
+				fmt.Fprintf(os.Stderr, "覆盖矩阵 JSON 序列化失败: %v\n", cerr)
+				os.Exit(2)
+			}
+			if werr := os.WriteFile(*coverageOut, append(raw, '\n'), 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *coverageOut, werr)
+				os.Exit(2)
+			}
+		}
+		if *coverageMd != "" {
+			if werr := os.WriteFile(*coverageMd, []byte(matrix.Markdown()), 0o644); werr != nil {
+				fmt.Fprintf(os.Stderr, "写入 %s 失败: %v\n", *coverageMd, werr)
+				os.Exit(2)
+			}
 		}
 	}
 

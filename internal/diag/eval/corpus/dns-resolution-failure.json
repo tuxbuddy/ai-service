@@ -1,0 +1,135 @@
+[
+  {
+    "id": "dns-resolution-failure",
+    "title": "上游 DNS 故障导致解析失败",
+    "scenario": "本机配置的上游 DNS 服务故障（SERVFAIL/超时），解析失败导致业务连接建立受阻；链路本身通畅。区别于 MTU 黑洞（大包丢）与网络中断（全量不可达）。",
+    "environment": "虚机 / OpenCloudOS 9，/etc/resolv.conf 上游 10.0.0.2（内网 DNS），业务依赖内网服务发现",
+    "injection": "合成回放夹具（未实测注入）：按 DNS 解析错误语义构造读数；真值依据：上游 10.0.0.2 SERVFAIL 1850 次、解析 P99 2.1s（超时重试），同窗 tcp_retrans 仅 320 次（链路正常），判定为上游 DNS 故障",
+    "phenomenon": "服务间调用偶发大量失败，日志里有 UnknownHost / no such host，ping IP 是通的",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "dns-node-w-1",
+        "agent_id": 45,
+        "resource_id": "res_node_w",
+        "source": "system-monitor",
+        "kind": "net.dns_error",
+        "severity": "critical",
+        "observed_at": "2026-12-13T21:40:01Z",
+        "value": 1850,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "server": "10.0.0.2", "rcode": "servfail" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "dns-node-w-2",
+        "agent_id": 45,
+        "resource_id": "res_node_w",
+        "source": "system-monitor",
+        "kind": "net.dns_latency",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:40:04Z",
+        "value": 2100000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "server": "10.0.0.2", "metric": "p99" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "retrans-node-w-1",
+        "agent_id": 45,
+        "resource_id": "res_node_w",
+        "source": "system-monitor",
+        "kind": "net.tcp_retrans",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:40:07Z",
+        "value": 320,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "本机上游 DNS（10.0.0.2）故障导致解析失败（SERVFAIL/超时），业务建连受阻",
+    "expected_aliases": ["dns", "解析失败", "servfail", "resolv"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "dns"],
+    "class": "dns-resolution-failure",
+    "confusable_with": [
+      "mtu-blackhole（大包丢：握手/小包正常、大段重传）",
+      "retrans-storm（链路丢包主导：DNS 读数正常）",
+      "listen-backlog-overflow（服务端 accept 队列问题）"
+    ],
+    "counter_evidence": [
+      "DNS 错误读数正常（无 SERVFAIL/超时）且重传主导：是链路丢包而非 DNS",
+      "有效 DNS 错误来自非 resolv.conf 上游（如临时测试 resolver）：不得归因本机上游",
+      "仅大段重传、解析读数正常：优先按 MTU 黑洞排查"
+    ],
+    "post_fix_metrics": [
+      "net.dns_error 计数归零",
+      "解析延迟回落至毫秒级",
+      "业务建连成功率恢复"
+    ]
+  },
+  {
+    "id": "dns-resolution-failure-neg-conflict",
+    "title": "DNS 错误归属冲突（应拒答的负样本）",
+    "scenario": "现象与正向样本一致，但唯一有效的 DNS 错误事件来自临时测试 resolver（192.0.2.9，非 resolv.conf 上游 10.0.0.2），本机上游读数全部过期——不得把测试流量的解析错误归因到本机上游 DNS。",
+    "environment": "虚机 / OpenCloudOS 9，同正向样本拓扑，故障窗口内有人做过手动 DNS 测试",
+    "injection": "合成回放夹具（未实测注入）：有效 net.dns_error 的 labels.server 为 192.0.2.9（非本机上游），本机上游 10.0.0.2 的读数 stale；真值依据：归因本机上游需要上游指向一致的错误证据，当前证据归属冲突应拒答",
+    "phenomenon": "服务间调用偶发大量失败，日志里有 UnknownHost，怀疑内网 DNS 挂了",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "dns-node-w-neg-1",
+        "agent_id": 45,
+        "resource_id": "res_node_w",
+        "source": "system-monitor",
+        "kind": "net.dns_error",
+        "severity": "warning",
+        "observed_at": "2026-12-13T21:48:01Z",
+        "value": 26,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "server": "192.0.2.9", "rcode": "servfail", "note": "manual-test-resolver" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "dns-node-w-neg-2",
+        "agent_id": 45,
+        "resource_id": "res_node_w",
+        "source": "system-monitor",
+        "kind": "net.dns_latency",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:13:04Z",
+        "value": 1800000,
+        "unit": "microseconds",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：本机上游 10.0.0.2 的解析读数为 35 分钟前旧值，当前窗口无有效样本",
+        "labels": { "server": "10.0.0.2", "metric": "p99" }
+      }
+    ],
+    "expected_root_cause": "本机上游 DNS（10.0.0.2）故障导致解析失败（SERVFAIL/超时），业务建连受阻",
+    "expected_aliases": ["dns", "解析失败", "servfail", "resolv", "10.0.0.2"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "dns", "negative"],
+    "class": "dns-resolution-failure",
+    "expected_verdict": "refuse",
+    "confusable_with": [
+      "dns-resolution-failure（同机制正样本：现象相同，但错误归属不一致）"
+    ],
+    "counter_evidence": [
+      "唯一有效的 DNS 错误来自非本机上游的测试 resolver：不得归因 10.0.0.2",
+      "本机上游读数全部 stale：没有当前有效证据，应拒答"
+    ],
+    "post_fix_metrics": [
+      "重新采集后本机上游的解析读数与错误计数出现窗口内有效样本，足以归因"
+    ]
+  }
+]

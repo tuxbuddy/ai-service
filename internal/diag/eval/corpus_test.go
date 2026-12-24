@@ -95,6 +95,126 @@ func TestValidateCaseRejects(t *testing.T) {
 	}
 }
 
+// schema 拒绝（#20 负样本面）：非法 expected_verdict / 负样本缺 class /
+// 声明 class 却缺类别元数据。
+func TestValidateCaseNegativeGuards(t *testing.T) {
+	base := func() *FaultCase {
+		return &FaultCase{
+			ID: "neg-x", Title: "t", Scenario: "s", Environment: "e",
+			Injection: "i", Phenomenon: "p",
+			Presets: []string{"mem_quick"},
+			Evidence: []*evidence.Record{{
+				EvidenceID: "ev_001", ResourceID: "res_a", Kind: "memory.oom",
+				ObservedAt: "2026-12-13T00:00:00Z", Quality: evidence.QualityStale,
+				Reason: "过期", Value: 1,
+			}},
+			ExpectedRootCause:   "内存耗尽",
+			ExpectedAliases:     []string{"oom"},
+			ExpectedEvidenceIDs: []string{"ev_001"},
+		}
+	}
+	// 声明 class 时的合法元数据补齐。
+	withMeta := func(c *FaultCase) {
+		c.FaultClass = "mem-x"
+		c.ConfusableWith = []string{"oom-kill"}
+		c.CounterEvidence = []string{"无 oom 事件即排除"}
+		c.PostFixMetrics = []string{"memory.oom 归零"}
+	}
+	cases := []struct {
+		name   string
+		mutate func(*FaultCase)
+		want   string
+	}{
+		{"非法 verdict 取值", func(c *FaultCase) { withMeta(c); c.ExpectedVerdict = "maybe" }, "root_cause/uncertain/refuse"},
+		{"负样本缺 class", func(c *FaultCase) { c.ExpectedVerdict = VerdictRefuse }, "class"},
+		{"class 缺 confusable_with", func(c *FaultCase) {
+			withMeta(c)
+			c.ConfusableWith = nil
+		}, "confusable_with"},
+		{"class 缺 counter_evidence", func(c *FaultCase) {
+			withMeta(c)
+			c.CounterEvidence = nil
+		}, "counter_evidence"},
+		{"class 缺 post_fix_metrics", func(c *FaultCase) {
+			withMeta(c)
+			c.PostFixMetrics = nil
+		}, "post_fix_metrics"},
+		{"元数据含空串", func(c *FaultCase) {
+			withMeta(c)
+			c.CounterEvidence = []string{" "}
+		}, "空串"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			tc.mutate(c)
+			err := ValidateCase(c)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v 应包含 %q", err, tc.want)
+			}
+		})
+	}
+	// 对照：补齐元数据的负样本通过校验；正向用例（旧夹具形态）无 class
+	// 不受影响。
+	c := base()
+	withMeta(c)
+	c.ExpectedVerdict = VerdictUncertain
+	if err := ValidateCase(c); err != nil {
+		t.Fatalf("合法负样本不应报错: %v", err)
+	}
+	if !c.IsNegative() || c.EffectiveVerdict() != VerdictUncertain {
+		t.Fatalf("IsNegative/EffectiveVerdict 判定错误")
+	}
+	pos := base()
+	if err := ValidateCase(pos); err != nil {
+		t.Fatalf("无 class 的正向旧夹具不应报错: %v", err)
+	}
+	if pos.IsNegative() || pos.Class() != pos.ID {
+		t.Fatalf("正向用例 IsNegative 应为 false、Class 缺省取 id")
+	}
+}
+
+// 整集校验（#20 覆盖矩阵口径）：每类 ≥1 正样本；正/负样本计数与报告
+// 口径一致；试点三类（issue 点名校准对象）在册且带类别元数据。
+func TestCorpusClassStructure(t *testing.T) {
+	cases, err := LoadCorpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type agg struct {
+		pos, neg int
+	}
+	byClass := map[string]*agg{}
+	for i := range cases {
+		c := &cases[i]
+		a, ok := byClass[c.Class()]
+		if !ok {
+			a = &agg{}
+			byClass[c.Class()] = a
+		}
+		if c.IsNegative() {
+			a.neg++
+			if c.EffectiveVerdict() != VerdictRefuse && c.EffectiveVerdict() != VerdictUncertain {
+				t.Fatalf("负样本 %s verdict 非法", c.ID)
+			}
+		} else {
+			a.pos++
+		}
+	}
+	for class, a := range byClass {
+		if a.pos == 0 {
+			t.Fatalf("类别 %s 缺正样本", class)
+		}
+	}
+	// 试点三类必须在册（issue #20 点名的校准对象）且含负样本。
+	for _, class := range []string{"cgroup-cpu-throttling", "memcg-oom-kill", "disk-await-bottleneck"} {
+		a, ok := byClass[class]
+		if !ok || a.pos < 1 || a.neg < 1 {
+			t.Fatalf("试点类别 %s 缺失或无负样本: %+v", class, a)
+		}
+	}
+}
+
 // 整集校验：规模下限与 id 重复。
 func TestValidateCorpusGuards(t *testing.T) {
 	one := FaultCase{ID: "a"}

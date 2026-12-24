@@ -1,0 +1,134 @@
+[
+  {
+    "id": "listen-backlog-overflow",
+    "title": "listen backlog（accept 队列）溢出",
+    "scenario": "应用 accept 消化不及，内核 accept 队列溢出，握手完成后连接被丢弃，业务建连抖动；主机 CPU 与调度正常。区别于 conntrack 表满（表项主导）与 CPU 饱和（runqlat 主导）。",
+    "environment": "物理机 / OpenCloudOS 9，nginx 反向代理，somaxconn=4096，业务高峰突发连接",
+    "injection": "合成回放夹具（未实测注入）：按 tcp_listen_overflow 语义构造读数；真值依据：窗口内 listen_overflow（overflow/drop 计数）3200 次（port 8080），同窗主机 runqlat P99 1.8ms 正常、CPU 不饱和，判定为 accept 队列溢出",
+    "phenomenon": "业务高峰期部分连接建立失败或超时，nginx error log 里偶发 connection reset，CPU 负载却不高",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "listen-node-v-1",
+        "agent_id": 44,
+        "resource_id": "res_node_v",
+        "source": "system-monitor",
+        "kind": "net.listen_overflow",
+        "severity": "critical",
+        "observed_at": "2026-12-13T21:20:01Z",
+        "value": 3200,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "port": "8080", "comm": "nginx", "counter": "listen_overflows" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "runq-node-v-1",
+        "agent_id": 44,
+        "resource_id": "res_node_v",
+        "source": "system-monitor",
+        "kind": "sched.runqlat",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:20:04Z",
+        "value": 1800000,
+        "unit": "nanoseconds",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "cpu": "0-15", "metric": "p99" }
+      },
+      {
+        "evidence_id": "ev_003",
+        "event_id": "retrans-node-v-1",
+        "agent_id": 44,
+        "resource_id": "res_node_v",
+        "source": "system-monitor",
+        "kind": "net.tcp_retrans",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:20:07Z",
+        "value": 2100,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid"
+      }
+    ],
+    "expected_root_cause": "listen backlog（accept 队列）溢出，握手完成的连接被丢弃导致建连失败",
+    "expected_aliases": ["backlog", "accept 队列", "listen overflow", "握手丢失"],
+    "expected_evidence_ids": ["ev_001"],
+    "tags": ["network", "tcp"],
+    "class": "listen-backlog-overflow",
+    "confusable_with": [
+      "conntrack-full（表满丢包：conntrack_drop 主导）",
+      "runq-saturation（CPU 饱和导致 accept 慢：runqlat 打满）",
+      "retrans-storm（链路丢包主导）"
+    ],
+    "counter_evidence": [
+      "listen_overflow 计数为 0 且 accept 吞吐正常：排除队列溢出",
+      "conntrack_drop/table_full 主导：是 conntrack 表满",
+      "runqlat 全局打满：优先按 CPU 饱和排查"
+    ],
+    "post_fix_metrics": [
+      "net.listen_overflow 计数归零",
+      "建连成功率恢复至基线",
+      "队列水位（ss -lnt Recv-Q）稳定在 backlog 限值以内"
+    ]
+  },
+  {
+    "id": "listen-backlog-overflow-neg-weak",
+    "title": "队列溢出证据不足（应存疑的负样本）",
+    "scenario": "overflow 计数仅偶发 35 次（量级不足以解释建连失败面），ss 队列水位读数过期——不足以确认 accept 队列溢出为主因，应存疑待复核。",
+    "environment": "物理机 / OpenCloudOS 9，同正向样本拓扑",
+    "injection": "合成回放夹具（未实测注入）：listen_overflow 35 次（偶发）、队列水位读数 stale；真值依据：确认溢出为主因需要持续高频 overflow 与队列打满同时成立，当前证据不足",
+    "phenomenon": "业务偶发建连失败，怀疑是 accept 队列溢出，帮忙确认下",
+    "presets": ["network_quick", "system_quick"],
+    "evidence": [
+      {
+        "evidence_id": "ev_001",
+        "event_id": "listen-node-v-neg-1",
+        "agent_id": 44,
+        "resource_id": "res_node_v",
+        "source": "system-monitor",
+        "kind": "net.listen_overflow",
+        "severity": "info",
+        "observed_at": "2026-12-13T21:28:01Z",
+        "value": 35,
+        "unit": "count",
+        "window": "15m",
+        "quality": "valid",
+        "labels": { "port": "8080", "comm": "nginx", "counter": "listen_overflows" }
+      },
+      {
+        "evidence_id": "ev_002",
+        "event_id": "listen-node-v-neg-2",
+        "agent_id": 44,
+        "resource_id": "res_node_v",
+        "source": "system-monitor",
+        "kind": "net.listen_queue",
+        "severity": "info",
+        "observed_at": "2026-12-13T20:58:04Z",
+        "value": 3800,
+        "unit": "count",
+        "window": "15m",
+        "quality": "stale",
+        "reason": "采样过期：ss 队列水位为 30 分钟前旧值，当前窗口无有效样本",
+        "labels": { "port": "8080", "metric": "recv_q_max" }
+      }
+    ],
+    "expected_root_cause": "listen backlog（accept 队列）溢出，握手完成的连接被丢弃导致建连失败",
+    "expected_aliases": ["backlog", "accept 队列", "listen overflow", "握手丢失"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "tags": ["network", "tcp", "negative"],
+    "class": "listen-backlog-overflow",
+    "expected_verdict": "uncertain",
+    "confusable_with": [
+      "listen-backlog-overflow（同机制正样本：持续高频 overflow + 队列打满才判定）"
+    ],
+    "counter_evidence": [
+      "overflow 仅偶发 35 次（不足以解释失败面）且队列水位证据过期：不足以确认，应存疑"
+    ],
+    "post_fix_metrics": [
+      "重新采集后 overflow 计数与队列水位同时具备窗口内有效样本，足以确认或排除"
+    ]
+  }
+]

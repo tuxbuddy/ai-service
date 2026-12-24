@@ -65,8 +65,31 @@ func TestJudgeRootCause(t *testing.T) {
 
 // 规则版本常量稳定（报告口径可追溯）。
 func TestRootCauseHitRuleVersion(t *testing.T) {
-	if RootCauseHitRuleVersion != "root-cause-hit/v2" {
+	if RootCauseHitRuleVersion != "root-cause-hit/v3" {
 		t.Fatalf("rule version = %q", RootCauseHitRuleVersion)
+	}
+}
+
+// v3 语义区间继承（#20 试点负样本暴露的 v2 误判面）：存疑/否定长候选
+// （整句期望根因）覆盖区间内出现的短别名继承同一语义，不因超出词窗
+// 被误判命中。
+func TestJudgeRootCauseRegionInheritance(t *testing.T) {
+	trap := "数据盘 nvme1n1 单盘 IO 瓶颈（await/util 打满）导致写路径 IO 等待"
+	// 存疑长句（疑似 + 整句期望根因）：别名 "await"/"io 等待" 深处出现、
+	// 距「疑似」远超 8 rune 词窗，应继承存疑 → Review（v2 会误判 Hit）。
+	got := JudgeRootCause("疑似"+trap+"；但关键证据不足，待复核确认", trap, []string{"await", "io 等待"})
+	if got.Status != RootCauseReview {
+		t.Fatalf("存疑长句内的别名应继承存疑: %v(%s)", got.Status, got.Reason)
+	}
+	// 否定长句（已排除 + 整句期望根因）：别名深处出现，继承否定 → Miss。
+	got = JudgeRootCause("已排除"+trap+"，根因是后端存储抖动", trap, []string{"await", "io 等待"})
+	if got.Status != RootCauseMiss {
+		t.Fatalf("否定长句内的别名应继承否定: %v(%s)", got.Status, got.Reason)
+	}
+	// 对照：同一长句非存疑/否定措辞 → 命中不变。
+	got = JudgeRootCause(trap+"，已确认", trap, []string{"await", "io 等待"})
+	if got.Status != RootCauseHit {
+		t.Fatalf("非存疑措辞应命中: %v(%s)", got.Status, got.Reason)
 	}
 }
 
