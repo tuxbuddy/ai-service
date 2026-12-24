@@ -8,6 +8,38 @@ on:
     branches: [main]
 
 jobs:
+  static:
+    name: Static checks (gofmt / vet)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt check（未格式化即红，issue #41）
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未通过 gofmt，请执行 gofmt -w 后提交："
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+
+  race:
+    name: Race detector (targeted)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go test -race（关键并发面定向：app/chat、app/mcp、app/tools、conf、diag/*，issue #41）
+        run: go test -race -count=1 ./internal/app/chat/... ./internal/app/mcp/... ./internal/app/tools/... ./internal/conf/... ./internal/diag/...
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
