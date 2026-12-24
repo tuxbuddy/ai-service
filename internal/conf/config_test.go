@@ -241,6 +241,90 @@ func TestLoadNoConfigPathPureEnvStillWorks(t *testing.T) {
 	}
 }
 
+// 严格解码（issue #29）：未知键拒载，错误带嵌套路径、该层合法键与近似拼写建议。
+func TestStrictUnknownKeyRejected(t *testing.T) {
+	clearConfEnv(t)
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "config.yaml")
+	// 拼写错误：max_tool_hop（正确为 max_tool_hops）——历史上被静默忽略。
+	body := "llm:\n  base_url: http://llm.example\n  max_tool_hop: 8\n"
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", yamlPath)
+	_, err := Load()
+	if err == nil {
+		t.Fatal("未知键应拒载（严格模式）")
+	}
+	for _, want := range []string{"llm.max_tool_hop", "max_tool_hops"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误缺 %q: %v", want, err)
+		}
+	}
+
+	// 默认发现路径同样严格：etc/config.yaml 有未知键即拒载。
+	t.Chdir(dir)
+	if err := os.MkdirAll("etc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("etc/config.yaml", []byte("auth:\n  token_ttl_hours: 24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", "")
+	// 未知键必须报错；死键已删除，残留同样按未知键拒载（迁移提示见 example）。
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "token_ttl_hours") {
+		t.Fatalf("已删除死键残留应拒载: %v", err)
+	}
+}
+
+// 严格模式放行全部已知键：合法完整配置（含各段）加载成功。
+func TestStrictAcceptsAllKnownKeys(t *testing.T) {
+	clearConfEnv(t)
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "config.yaml")
+	body := `app:
+  name: strict-app
+server:
+  port: 19003
+auth:
+  jwt_secret: s
+  pass_paths: [/ping]
+embedding:
+  model: bge-m3
+llm:
+  base_url: http://llm.example
+  max_tool_hops: 8
+integration:
+  manager_base_url: http://manager.example
+diag:
+  diaglite_base_url: http://diaglite.example
+agent:
+  engine: runtime
+  suggested_questions: [first]
+permgate:
+  mode: default
+  rules:
+    ask:
+      - tool: manage_confirm_probe
+        content: "prefix:*"
+shutdown_timeout_sec: 5
+cors_allow_origins: [https://a.example]
+tracing:
+  endpoint: http://otel.example
+`
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_PATH", yamlPath)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("合法配置不应拒载: %v", err)
+	}
+	if cfg.Agent.Engine != "runtime" || cfg.Permgate.Mode != "default" || len(cfg.Permgate.Rules.Ask) != 1 {
+		t.Fatalf("严格加载值丢失: engine=%q permgate=%+v", cfg.Agent.Engine, cfg.Permgate)
+	}
+}
+
 // 显式路径存在但 YAML 非法时必须启动即失败（不能静默降级）。
 func TestLoadInvalidYAMLFileFails(t *testing.T) {
 	clearConfEnv(t)

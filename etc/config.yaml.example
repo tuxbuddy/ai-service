@@ -32,7 +32,6 @@ database:
 auth:
   jwt_secret: ""         # 生产必填（release 模式空密钥拒绝启动）
   issuer: ai-service
-  token_ttl_hours: 24
 
 # OpenAI 兼容推理服务；base_url 为空时对话接口返回未配置错误
 llm:
@@ -52,11 +51,10 @@ integration:
   diaglite_base_url: ""
   diagagent_base_url: ""
   diag_auth_token: ""
-  # 存量平台旁路集成
-  im_gateway_base_url: ""
+  # 存量平台时序指标旁路（启用 manage_metrics_* 工具）
   msg_etl_base_url: ""
+  # 上游密钥解析（query_jwt_secret）；空 = 使用本地 jwt_secret
   permission_provider_url: ""
-  permission_token: ""
 
 shutdown_timeout_sec: 10
 

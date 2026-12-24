@@ -298,11 +298,16 @@ func anyConfigFileExists(env string) bool {
 // 显式 CONFIG_PATH 指向的文件缺失/不可读直接报错（fail-fast，issue #23）：
 // 挂载错误、路径拼写错误静默降级成纯 env 启动，配置问题会延迟成大故障。
 // 未设置 CONFIG_PATH 时的约定路径（etc/）仍允许缺省（纯 env 部署）。
+// 两条路径均开严格解码（WithStrict，issue #29）：未知键直接拒载并给出该层
+// 合法键清单与近似拼写建议——拼写错误（如 max_tool_hop）不再静默忽略。
+// 历史遗留死键（auth.token_ttl_hours / integration.im_gateway_base_url /
+// integration.permission_token）已随本变更删除：它们从未有运行时语义，
+// 配置里残留会导致严格模式拒载，删掉即可（见 etc/config.yaml.example）。
 func loadFileConfig() (fileConfig, error) {
 	var fileCfg fileConfig
 	if path := config.Get("CONFIG_PATH"); path != "" {
 		// 直接交给 LoadFile：读不到（不存在/无权限/是目录）原样报错带路径。
-		if err := config.LoadFile(path, &fileCfg); err != nil {
+		if err := config.LoadFile(path, &fileCfg, config.WithStrict()); err != nil {
 			return fileConfig{}, fmt.Errorf("load config file %s: %w", path, err)
 		}
 		return fileCfg, nil
@@ -311,7 +316,7 @@ func loadFileConfig() (fileConfig, error) {
 	if env == "" {
 		env = "local"
 	}
-	loaded, err := config.LoadBootstrap[fileConfig](env)
+	loaded, err := config.LoadBootstrap[fileConfig](env, config.WithStrict())
 	if err != nil {
 		if !anyConfigFileExists(env) {
 			return fileCfg, nil
@@ -532,7 +537,6 @@ type fileConfig struct {
 		JWTHeadKey     string   `yaml:"jwt_head_key"`
 		AuthMethods    []string `yaml:"auth_methods"`
 		PassSignSecret string   `yaml:"pass_sign_secret"`
-		TokenTTLHours  int      `yaml:"token_ttl_hours"` // 兼容样例键；当前无对应运行时字段
 	} `yaml:"auth"`
 	Embedding struct {
 		BaseURL    string `yaml:"base_url"`
@@ -565,10 +569,8 @@ type fileConfig struct {
 		DiagagentBaseURL      string `yaml:"diagagent_base_url"`
 		DiagAuthToken         string `yaml:"diag_auth_token"`
 		DiagAuthHeader        string `yaml:"diag_auth_header"`
-		IMGatewayBaseURL      string `yaml:"im_gateway_base_url"` // 兼容样例键；当前无对应运行时字段
 		MsgETLBaseURL         string `yaml:"msg_etl_base_url"`
 		PermissionProviderURL string `yaml:"permission_provider_url"`
-		PermissionToken       string `yaml:"permission_token"` // 兼容样例键；当前无对应运行时字段
 	} `yaml:"integration"`
 	Diag struct {
 		DiagliteBaseURL          string  `yaml:"diaglite_base_url"`
