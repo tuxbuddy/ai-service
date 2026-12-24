@@ -133,3 +133,25 @@ func TestScoreEvidence(t *testing.T) {
 		t.Fatalf("score=%+v", s)
 	}
 }
+
+// v3 语义区间继承必须与别名的声明顺序无关：覆盖区间只会来自循环中已
+// 处理的候选，短别名若先于它所在的长别名被判定，则无区间可继承——
+// 距存疑线索又超过 8 rune 前窗——会被误判命中（issue #20 评审发现）。
+func TestJudgeRootCauseRegionInheritanceOrderIndependent(t *testing.T) {
+	actual := "疑似容器 cgroup 的 CPU 被限流导致延迟，需进一步确认"
+	expected := "内存不足" // 不出现在结论里
+	long := "cgroup 的 CPU 被限流"
+	short := "限流" // 距「疑似」超过 negationWindow，自身判不出存疑
+
+	// 前置：短别名单独出现时确实判不出存疑（否则本用例测不到顺序问题） {
+	if v := JudgeRootCause(actual, expected, []string{short}); v.Status != RootCauseHit {
+		t.Fatalf("前置不成立：短别名单独判定应为 Hit，got %v（%s）", v.Status, v.Reason)
+	}
+	for _, aliases := range [][]string{{long, short}, {short, long}} {
+		v := JudgeRootCause(actual, expected, aliases)
+		if v.Status != RootCauseReview {
+			t.Errorf("aliases=%v：status=%v（%s），want Review（短别名落在存疑长候选区间内应继承存疑语义）",
+				aliases, v.Status, v.Reason)
+		}
+	}
+}

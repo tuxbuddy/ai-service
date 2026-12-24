@@ -183,17 +183,21 @@ func (m *CoverageMatrix) Validate() error {
 		if cc.Positives == 0 {
 			return fmt.Errorf("类别 %s 缺正样本（每类至少 1 个正向真相源）", cc.Class)
 		}
-		for layer, cell := range map[string]CoverageCell{
-			"replay": cc.Replay, "live_model": cc.LiveModel, "e2e": cc.E2E,
-		} {
-			switch cell.Status {
+		// 固定顺序遍历（replay → live_model → e2e）：map 遍历顺序随机，会让
+		// 「先报哪一层的错」不确定——同一份矩阵两次校验可能报出不同的层，
+		// 依赖它的测试也随之偶发失败。
+		for _, layer := range []struct {
+			name string
+			cell CoverageCell
+		}{{"replay", cc.Replay}, {"live_model", cc.LiveModel}, {"e2e", cc.E2E}} {
+			switch layer.cell.Status {
 			case CoveragePassed, CoverageFailed:
 			case CoverageNotRun, CoverageNotApplicable:
-				if strings.TrimSpace(cell.Reason) == "" {
-					return fmt.Errorf("类别 %s 层 %s 状态 %s 必须写明原因", cc.Class, layer, cell.Status)
+				if strings.TrimSpace(layer.cell.Reason) == "" {
+					return fmt.Errorf("类别 %s 层 %s 状态 %s 必须写明原因", cc.Class, layer.name, layer.cell.Status)
 				}
 			default:
-				return fmt.Errorf("类别 %s 层 %s 非法状态: %q", cc.Class, layer, cell.Status)
+				return fmt.Errorf("类别 %s 层 %s 非法状态: %q", cc.Class, layer.name, layer.cell.Status)
 			}
 		}
 	}

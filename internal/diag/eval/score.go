@@ -5,6 +5,7 @@ package eval
 //（字符 bigram Dice）+ 证据覆盖（precision/recall/F1）→ 单用例通过判定。
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -135,6 +136,13 @@ func JudgeRootCause(actual, expected string, aliases []string) RootCauseVerdict 
 	}
 	aRunes := []rune(a)
 	cands := append([]string{expected}, aliases...)
+	// v3 的区间继承要求「长候选先判」：覆盖区间只会来自循环中已处理的候选，
+	// 短别名若先于它所在的长别名被判定，则无区间可继承，距存疑/否定线索又
+	// 超出前窗时会被误判命中——判定结果不能依赖别名的声明顺序。按归一化
+	// 长度降序处理；精确匹配是「任一候选相等即命中」，不受遍历次序影响。
+	sort.SliceStable(cands, func(i, j int) bool {
+		return len([]rune(normalizeRootCause(cands[i]))) > len([]rune(normalizeRootCause(cands[j])))
+	})
 	sawNegated, sawHedged := false, false
 	// 已判定候选的覆盖区间（rune 坐标，v3 语义区间继承）。
 	var negRegions, hedgeRegions [][2]int
