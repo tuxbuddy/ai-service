@@ -294,15 +294,16 @@ func anyConfigFileExists(env string) bool {
 
 // loadFileConfig 读取 YAML 配置：CONFIG_PATH 显式路径走 oekit config.LoadFile；
 // 未设置时按 CONFIG_ENV（缺省 local）走 oekit config.LoadBootstrap（etc/config.yaml
-// 或 etc/config-{env}.yaml，自带 ${VAR}/${VAR:default} 展开）。文件缺失视为可选。
+// 或 etc/config-{env}.yaml，自带 ${VAR}/${VAR:default} 展开）。
+// 显式 CONFIG_PATH 指向的文件缺失/不可读直接报错（fail-fast，issue #23）：
+// 挂载错误、路径拼写错误静默降级成纯 env 启动，配置问题会延迟成大故障。
+// 未设置 CONFIG_PATH 时的约定路径（etc/）仍允许缺省（纯 env 部署）。
 func loadFileConfig() (fileConfig, error) {
 	var fileCfg fileConfig
 	if path := config.Get("CONFIG_PATH"); path != "" {
-		// 显式路径不存在时保持历史行为：忽略（纯 env 部署不阻断）。
-		if _, err := os.Stat(path); err == nil {
-			if err := config.LoadFile(path, &fileCfg); err != nil {
-				return fileConfig{}, fmt.Errorf("load config file %s: %w", path, err)
-			}
+		// 直接交给 LoadFile：读不到（不存在/无权限/是目录）原样报错带路径。
+		if err := config.LoadFile(path, &fileCfg); err != nil {
+			return fileConfig{}, fmt.Errorf("load config file %s: %w", path, err)
 		}
 		return fileCfg, nil
 	}

@@ -3,6 +3,7 @@ package conf
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -212,10 +213,25 @@ func TestLoadDefaultDiscovery(t *testing.T) {
 	}
 }
 
-// CONFIG_PATH 指向不存在文件保持历史行为：忽略，不阻断启动。
-func TestLoadMissingConfigPathIgnored(t *testing.T) {
+// 显式 CONFIG_PATH 指向不存在文件：fail-fast（issue #23），启动即报错且带路径，
+// 不能静默降级成内置默认（挂载错误/拼写错误会延迟成大故障）。
+func TestLoadMissingConfigPathFails(t *testing.T) {
 	clearConfEnv(t)
-	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "nope.yaml"))
+	missing := filepath.Join(t.TempDir(), "nope.yaml")
+	t.Setenv("CONFIG_PATH", missing)
+	cfg, err := Load()
+	if err == nil {
+		t.Fatalf("显式 CONFIG_PATH 指向不存在文件应报错，得到 %+v", cfg)
+	}
+	if !strings.Contains(err.Error(), "nope.yaml") {
+		t.Fatalf("错误应带显式路径: %v", err)
+	}
+}
+
+// 未设置 CONFIG_PATH 时约定路径（etc/）仍允许缺省：纯 env 启动不受影响。
+func TestLoadNoConfigPathPureEnvStillWorks(t *testing.T) {
+	clearConfEnv(t)
+	t.Chdir(t.TempDir())
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)

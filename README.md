@@ -40,7 +40,7 @@ make build            # 产出 bin/ai-service bin/diaglite bin/diagagent
 make run              # 本地运行（默认 sqlite：data/ai-service.db，端口 18000）
 ```
 
-配置：`cp etc/config.yaml.example etc/config.yaml`（或按环境使用 `etc/config-{env}.yaml`，`CONFIG_ENV` 缺省 `local`；也可用 `CONFIG_PATH` 指定显式路径），优先级为环境变量 > YAML > 内置默认，或全部走环境变量：
+配置：`cp etc/config.yaml.example etc/config.yaml`（或按环境使用 `etc/config-{env}.yaml`，`CONFIG_ENV` 缺省 `local`；也可用 `CONFIG_PATH` 指定显式路径——显式路径缺失/不可读时启动直接报错（fail-fast），只有约定路径 `etc/` 允许缺省），优先级为环境变量 > YAML > 内置默认，或全部走环境变量：
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
