@@ -83,7 +83,7 @@ func TestCoverageMatrixConsistency(t *testing.T) {
 		t.Fatalf("corpus_size=%d want %d", m.CorpusSize, len(cases))
 	}
 
-	// 三层口径：回放全绿由真实报告推导；实测/端到端本机未跑。
+	// 四层口径：回放全绿由真实报告推导；实测/端到端本机未跑。
 	if m.ReplayClassesPassed != m.ClassCount {
 		t.Fatalf("回放全绿类数 %d/%d（fake golden 应全绿）", m.ReplayClassesPassed, m.ClassCount)
 	}
@@ -138,10 +138,11 @@ func TestCoverageCellFromReport(t *testing.T) {
 
 // Validate 门禁：not_run / not_applicable 缺原因即红；非法状态即红。
 func TestCoverageValidateGuards(t *testing.T) {
-	m := &CoverageMatrix{ClassCount: 1, Classes: []ClassCoverage{{
+	m := &CoverageMatrix{Counts: map[string]CoverageCount{"replay": {1, 1}, "live_model": {}, RealFaultLayer: {}, E2ELayer: {}}, CorpusSize: 1, ReplayClassesPassed: 1, ClassCount: 1, Classes: []ClassCoverage{{
 		Class: "x", Cases: []string{"x"}, Positives: 1,
 		Replay:    CoverageCell{Status: CoveragePassed},
 		LiveModel: CoverageCell{Status: CoverageNotRun},
+		RealFault: CoverageCell{Status: CoverageNotRun, Reason: NotRunReasonFault},
 		E2E:       CoverageCell{Status: CoverageNotApplicable},
 	}}}
 	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "live_model") {

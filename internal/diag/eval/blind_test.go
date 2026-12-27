@@ -166,7 +166,7 @@ func TestCoverageIsScopedByModeAndMechanism(t *testing.T) {
 	r := &Report{Mode: ModeFake, Cases: []CaseResult{{ID: "x", Pass: true}, {ID: "y", Pass: true}}}
 	b := *r
 	b.Mode = ModeBlind
-	e := map[string]CoverageCell{"cpu": {Status: CoveragePassed}}
+	e := verifiedExample(t, cases, "cpu", E2ELayer)
 	m := BuildCoverage(cases, r, &b, e)
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)

@@ -29,7 +29,9 @@ func main() {
 	corpusDir := flag.String("corpus", "", "外部故障集目录（缺省用内嵌 corpus/）")
 	out := flag.String("out", "", "JSON 评测产物输出路径（缺省只打 stdout 摘要）")
 	md := flag.String("md", "", "Markdown 评测产物输出路径")
-	coverageOut := flag.String("coverage-out", "", "覆盖矩阵 JSON 输出路径（每类 × 回放/实测/端到端，issue #20）")
+	coverageOut := flag.String("coverage-out", "", "覆盖矩阵 JSON 输出路径（每类 × 回放/模型/故障/端到端，issue #20）")
+	drillPath := flag.String("coverage-drills", "", "本地真实故障和端到端演练的 JSON 清单")
+	addReplay := flag.Bool("coverage-replay", false, "在模型评测矩阵中同时运行同一批夹具的脚本回放")
 	coverageMd := flag.String("coverage-md", "", "覆盖矩阵 Markdown 输出路径（人读，未跑的层标 not_run+原因）")
 	llmBaseURL := flag.String("llm-base-url", "", "llm 与 blind 模式的OpenAI 兼容 base_url")
 	llmModel := flag.String("llm-model", "", "llm 与 blind 模式的模型名")
@@ -46,6 +48,19 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加载故障集失败: %v\n", err)
 		os.Exit(2)
+	}
+
+	if (*drillPath != "" || *addReplay) && *coverageOut == "" && *coverageMd == "" {
+		fmt.Fprintln(os.Stderr, "请为演练或附加回放指定 -coverage-out 或 -coverage-md")
+		os.Exit(2)
+	}
+	var drills *eval.DrillSet
+	if *drillPath != "" {
+		drills, err = eval.LoadDrills(*drillPath, cases)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "加载演练失败 %v\n", err)
+			os.Exit(2)
+		}
 	}
 
 	cfg := eval.Config{Mode: *mode}
@@ -90,16 +105,22 @@ func main() {
 		}
 	}
 
-	// 覆盖矩阵（#20）：仅填入本次执行的模式，实测列区分 llm 与 blind。
-	// 离线评测没有逐类端到端演练记录，保留 not_run。
+	// 各层独立取证，附加的脚本回放无需模型配置。
 	if *coverageOut != "" || *coverageMd != "" {
 		var replay, live *eval.Report
 		if report.Mode == eval.ModeFake {
 			replay = report
 		} else {
 			live = report
+			if *addReplay {
+				replay, err = eval.Run(ctx, cases, eval.Config{Mode: eval.ModeFake})
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "附加回放失败 %v\n", err)
+					os.Exit(2)
+				}
+			}
 		}
-		matrix := eval.BuildCoverage(cases, replay, live, nil)
+		matrix := eval.BuildCoverage(cases, replay, live, drills)
 		if verr := matrix.Validate(); verr != nil {
 			fmt.Fprintf(os.Stderr, "覆盖矩阵自洽校验失败: %v\n", verr)
 			os.Exit(2)

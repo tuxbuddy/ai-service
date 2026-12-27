@@ -33,3 +33,43 @@ go run ./cmd/diageval -mode blind \
 - 真实故障注入需要另存目标、负载、原始计数器以及处理前后时间窗。端到端还要核对发现、定位、采集、分析、规划、审批、执行和验证各环节。只为有完整记录的类别登记，单类成功不外推。用同一人两次均判断正确的手工与辅助任务计算节时，样本不足时明确标为未测。
 
 [当前内嵌夹具覆盖矩阵](eval-coverage.md)只展示离线管线的确定性基线。
+
+## 分开登记真实故障与完整演练
+
+`-coverage-replay` 在同一批夹具上补跑脚本回放，不增加模型请求。`-coverage-drills` 只读取本地清单和演练产物，校验在调用模型之前完成。演练内容不会进入提示词。仅做离线登记时可用 `-mode fake`，不需要任何模型凭证。
+
+```bash
+go run ./cmd/diageval -mode fake \
+  -coverage-drills logs/drills.json \
+  -coverage-out logs/matrix.json -coverage-md logs/matrix.md
+```
+
+每项演练单独保存为 JSON 对象，顶层 `result` 取 `PASS` 或 `FAIL`。从同一目录下的 `drills.json` 引用文件。下面的摘要是占位说明，使用时填写该文件实际字节的 SHA-256 小写十六进制值。`fields` 右侧是演练文件中的顶层字段名。
+
+```json
+{
+  "version": 1,
+  "runs": [{
+    "id": "checkout-with-wait",
+    "class": "cgroup-cpu-throttling",
+    "layer": "real_fault",
+    "file": "checkout-wait.json",
+    "sha256": "<64 位摘要>",
+    "fields": {
+      "target": "container_id",
+      "load": "offered_rps",
+      "observations": "observations",
+      "before": "before",
+      "after": "after"
+    }
+  }]
+}
+```
+
+- `real_fault` 记录故障演练的对象、负载、原始观测和前后时间窗。把请求量、目标身份与时间戳写入证据，便于复核。对照组正确识别“业务没有改善”时，该保护性测试可以通过。业务复测本身仍保留失败结果。
+- `e2e` 单独要求 `detection`、`localization`、`collection`、`analysis`、`plan`、`approval`、`execution`、`verification` 八个阶段。用于 AI 试点时，分析字段应包含模型版本、判断和证据引用，审批与执行应能回查原始记录。
+- 阶段使用不同的顶层字段。成功记录必须齐全。失败演练保留已完成阶段和非空的 `reason`，进入已执行分母。同层同类有任一失败，该类记为失败。没有记录的格子显示 `not_run`，不计作已执行。
+- `id` 在清单内唯一，`class` 与当前夹具的机制名一致。同一份文件只能计入一层。工具拒绝重复内容摘要、目录外引用和字段缺失。只存文件引用、摘要和判定结果。实施者仍应核验产物来源、证据真实性和判定条件。
+- 每份清单上限 1 MiB 和 512 条记录，每个证据文件上限 32 MiB，合计上限 256 MiB。较大的原始日志可保存在单独的受控归档中，随演练摘要提供来源和摘要校验值。
+
+`counts` 按记录统计各层的 `run` 和 `passed`。`*_classes_passed` 统计通过的机制数。每层的分母不同，不能把脚本回放、真实故障和端到端演练相加作为模型正确率。
