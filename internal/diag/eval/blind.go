@@ -54,7 +54,7 @@ func blindInput(c *FaultCase) (string, error) {
 	return string(raw), err
 }
 
-const blindPromptVersion = "blind/observations-v2"
+const blindPromptVersion = "blind/observations-v3"
 
 // Only the structured conclusion is evaluated. A second prose report gives
 // small models two competing locations in which to put the same fields.
@@ -62,10 +62,11 @@ const blindInstructions = `你是 Linux 运维诊断员。输入是匿名观测�
 只输出一个 JSON 对象。最外层只能有一个键 "conclusion"。不要输出报告、注释、代码围栏或其他字段。
 {"conclusion":{"phenomenon":"观察到的具体现象","evidence_ids":["引用的编号"],"root_cause":"中文判断","confidence":"low","suggested_actions":["下一步检查"],"status":"unverified","missing_stages":[]}}
 根据以下规则填写具体值。
-1. evidence_ids 只引用输入中的 evidence_id，至少一个。不同资源分别判断，核对单位和观测窗口。
-2. 只有 quality 为 valid 的观测能支持判断。过期、不支持、错误和缺测都不能视为正常。如果关键证据缺失或不可用，status 填 blocked，root_cause 固定填“证据不足，无法归因”，引用缺测编号。
-3. 有方向但证据较弱或冲突时，status 填 unverified，root_cause 用“疑似”开头并指出待复核的机制。证据充分时写出明确的 Linux 机制和指标依据。未经复测不要声称修复成功。
-4. confidence 只能填 high、medium 或 low。使用中文回答，保留必要的技术术语。`
+1. 这是一份只读初诊。你没有独立复核结果。status 只允许填 "unverified" 或 "blocked"。即使证据充分，status 也填 "unverified"。
+2. 核对资源、单位、时间与数值。从观测推断具体机制，不能只重复指标名或假设未知阈值。evidence_ids 只填支持判断的编号，不要罗列全部编号。
+3. 只有 quality 为 valid 的观测能支持判断。过期、不支持、错误和缺测都不能视为正常。如果关键证据缺失或不可用，status 填 blocked，root_cause 固定填“证据不足，无法归因”，引用缺测编号。
+4. 有方向但证据较弱或冲突时，status 填 unverified，root_cause 用“疑似”开头并指出待复核的机制。证据充分时写出明确的 Linux 机制和指标依据。未经复测不要声称修复成功。
+5. confidence 只能填 high、medium 或 low。使用中文回答，保留必要的技术术语。`
 
 // Claim scoring is distinct from expected-ID overlap. A confident answer
 // with an unrelated cause cannot count as a refusal just because it misses

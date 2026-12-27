@@ -221,7 +221,7 @@ func TestBlindRequiresSingleConclusionAndLabelsFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs, err := modelMessages(&cases[0], true)
-	if err != nil || len(msgs) != 2 || strings.Contains(msgs[0].Content, "final_report") || !strings.Contains(msgs[0].Content, `{"conclusion":`) {
+	if err != nil || len(msgs) != 2 || strings.Contains(msgs[0].Content, "final_report") || !strings.Contains(msgs[0].Content, `{"conclusion":`) || !strings.Contains(msgs[0].Content, `status 只允许填 "unverified" 或 "blocked"`) {
 		t.Fatalf("ambiguous structured output format: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
