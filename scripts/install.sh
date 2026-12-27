@@ -41,7 +41,7 @@ download() {
     fi
   else
     if [ ! -x "$repo/bin/$dest" ]; then
-      echo "错误：找不到 bin/$dest；先执行 make build 或设置 DOWNLOAD_URL" >&2
+      echo "错误：找不到 bin/${dest}；先执行 make build 或设置 DOWNLOAD_URL" >&2
       exit 1
     fi
     cp "$repo/bin/$dest" "$tmp_dir/$dest"
