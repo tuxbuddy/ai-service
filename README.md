@@ -33,12 +33,18 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
 ## 快速开始
 
-要求 Go 1.26+。
+需要 Go 1.27.5 或更高版本（见 [go.mod](go.mod)）、Make、OpenSSL 和 curl。以下命令用于当前分支的本机验证，默认使用 SQLite。请在独立的工作目录中运行，不要复用已有数据库或上游模型配置。
 
 ```bash
-make build            # 产出 bin/ai-service bin/diaglite bin/diagagent
-make run              # 本地运行（默认 sqlite：data/ai-service.db，端口 18000）
+make build VERSION=local  # 生成 bin/ai-service、bin/diaglite 和 bin/diagagent
+# 仅启动服务端。临时密钥只在这个进程内使用。
+SERVER_HOST=127.0.0.1 SERVER_PORT=18000 SERVER_MODE=release \
+  AUTH_JWT_SECRET="$(openssl rand -hex 48)" ./bin/ai-service
 ```
+
+在另一个终端运行 `curl -fsS http://127.0.0.1:18000/api/v2/ai/health`，核对构建版本和依赖状态。按 Ctrl+C 退出。此步无需模型，健康检查通过只表示服务可访问。正式部署应保管固定的鉴权配置，并按需配置获准的模型和诊断能力。
+
+历史标签 v0.3.0 的 Makefile 将 `-trimpath` 传给了链接器。在该标签上单独验证服务端时，可直接运行 `go build -trimpath -ldflags "-X main.version=v0.3.0 -X main.commit=$(git rev-parse HEAD)" -o bin/ai-service ./cmd/server`，保留原标签。
 
 配置：`cp etc/config.yaml.example etc/config.yaml`（或按环境使用 `etc/config-{env}.yaml`，`CONFIG_ENV` 缺省 `local`；也可用 `CONFIG_PATH` 指定显式路径——显式路径缺失/不可读时启动直接报错（fail-fast），只有约定路径 `etc/` 允许缺省），优先级为环境变量 > YAML > 内置默认，或全部走环境变量：
 

@@ -70,6 +70,14 @@ jobs:
           cache: true
       - name: go build
         run: go build ./...
+      - name: Verify the quickstart build and all three binaries
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          make build VERSION=ci
+          for name in ai-service diaglite diagagent; do
+            test -x "bin/$name"
+            go version -m "bin/$name" | grep -F -- '-trimpath=true'
+          done
       - name: go test
         run: go test ./... -count=1
 
