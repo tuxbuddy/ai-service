@@ -125,3 +125,30 @@ func TestNewFromDiagSessionManualRootCauseWins(t *testing.T) {
 		t.Fatalf("root_cause=%q 人工入参应优先", c.RootCause)
 	}
 }
+
+func TestBlockedOrRejectedConclusionCannotPopulateCaseFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		valid        bool
+		citation     string
+	}{
+		{"fabricated", "unverified", false, "ev_999"},
+		{"blocked", "blocked", true, "ev_001"},
+		{"self verified", "verified", false, "ev_001"},
+		{"legacy model verdict", "verified", true, "ev_001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := &model.DiagnosisConclusion{Phenomenon: "test", RootCause: "未确认", Status: tc.status, Valid: tc.valid,
+				EvidenceIDs: []string{tc.citation}, SuggestedActions: []string{"不应成为处置计划"}}
+			view := DiagSessionView{ID: "test", Q: "test", Status: "success", EvidenceIDs: []string{"ev_001"}, Conclusion: reply}
+			c, err := NewFromDiagSession(view, ExportInput{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.RootCause != "" || c.Plan != "" || c.Conclusion == nil || c.Conclusion.EvidenceIDs[0] != tc.citation ||
+				strings.Join(c.EvidenceIDs, ",") != "ev_001" || c.Verification.Status != VerifyUnverified {
+				t.Fatalf("untrusted judgment escaped its record %+v", c)
+			}
+		})
+	}
+}

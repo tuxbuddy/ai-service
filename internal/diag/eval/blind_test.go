@@ -243,3 +243,42 @@ func TestBlindRequiresSingleConclusionAndLabelsFormat(t *testing.T) {
 		t.Fatalf("missing model identity, evidence or prompt context: %+v", rep)
 	}
 }
+
+func TestObservationOnlyCannotBeReportedAsVerified(t *testing.T) {
+	cases, err := LoadCorpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cases[0]
+	if c.IsNegative() {
+		t.Fatal("expected positive fixture")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := fakeConclusion(&c)
+		body.Status = model.ConclusionStatusVerified
+		body.Valid = true
+		content, e := json.Marshal(map[string]any{"conclusion": body})
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": string(content)}}}})
+	}))
+	defer server.Close()
+	for _, mode := range []string{ModeBlind, ModeLLM} {
+		v, e := Run(t.Context(), cases[:1], Config{Mode: mode, LLM: &LLMOptions{Model: "local", APIKey: "test", BaseURL: server.URL, TimeoutSec: 4}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		row := v.Cases[0]
+		if v.UnsupportedVerifications != 1 || v.Passed != 0 || v.ExecutionErrors != 0 || v.InvalidConclusions != 1 ||
+			!row.RootCauseHit || row.AnswerStatus != "verified" || row.ReferenceSupported || row.ConclusionValid ||
+			!strings.Contains(v.Markdown(), "未经独立复核") || !strings.Contains(row.InvalidReason, "独立复核") {
+			t.Fatalf("self-verified observation counted: %+v", v)
+		}
+		coverage := BuildCoverage(cases[:1], nil, v, nil)
+		if coverage.LiveClassesPassed != 0 || coverage.Classes[0].LiveModel.Status != CoverageFailed {
+			t.Fatal("counted as success")
+		}
+	}
+}

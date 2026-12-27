@@ -148,6 +148,11 @@ func main() {
 	fmt.Printf("故障集 %d 条 | 模式 %s | 通过 %d (%.0f%%) | 根因命中率 %.0f%% | 证据召回 %.2f | 可追溯率 %.0f%%\n",
 		report.CorpusSize, report.Mode, report.Passed, report.PassRate*100,
 		report.RootCauseHitRate*100, report.MeanEvidenceRecall, report.TraceabilityRate*100)
+	if report.Mode != eval.ModeFake {
+		fmt.Printf("错误归因 %d | 自称已验证 %d | 合理拒答 %d | 合理存疑 %d | 有证据支持的正向命中 %d/%d | 执行错误 %d\n",
+			report.IncorrectAttributions, report.UnsupportedVerifications, report.ReasonableRefusals, report.ReasonableUncertain,
+			report.ReferenceSupported, report.PositiveCases, report.ExecutionErrors)
+	}
 	for _, c := range report.Cases {
 		if !c.Pass {
 			status := "FAIL"

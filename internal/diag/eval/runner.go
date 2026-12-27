@@ -118,7 +118,7 @@ func runFake(c *FaultCase) CaseResult {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "夹具证据违反契约: " + strings.Join(viol, "；")}
 	}
 	concl := fakeConclusion(c)
-	if err := concl.Seal(c.AvailableEvidenceIDs()); err != nil {
+	if err := concl.SealObservation(c.Evidence); err != nil {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "脚本化结论 Seal 失败（夹具自相矛盾）: " + err.Error()}
 	}
 	return scoreCase(c, concl, "")
@@ -176,12 +176,13 @@ func llmSystemPrompt() string {
     "root_cause": "根因",
     "confidence": "high|medium|low",
     "suggested_actions": ["建议动作"],
-    "status": "verified|unverified|blocked",
+    "status": "unverified|blocked",
     "missing_stages": []
   }
 }
 硬规则：conclusion.evidence_ids 必填且只能引用证据块中出现过的 [ev_###] 编号，禁止编造；
-quality=stale/unsupported/error 表示「没有证据」，不得推断为「该项正常」。`
+quality=stale/unsupported/error 表示「没有证据」，不得推断为「该项正常」。
+仅可引用有效观测作出待复核归因。没有独立复核，禁止声称已验证。`
 }
 
 func modelMessages(c *FaultCase, blind bool) ([]diagagent.ChatMessage, error) {
@@ -218,8 +219,8 @@ func runModel(ctx context.Context, c *FaultCase, opt *LLMOptions, blind bool) Ca
 	if concl == nil {
 		// 模型未给出结论时保留失败原因。不能把提供给模型的证据计作模型已引用的证据。
 		concl = model.NewMissingConclusion(c.Phenomenon, nil)
-	} else if err := concl.Seal(c.AvailableEvidenceIDs()); err != nil {
-		// Seal 已落 Valid=false + InvalidReason，继续评分（不合格即不通过）。
+	} else if err := concl.SealObservation(c.Evidence); err != nil {
+		// SealObservation 已落 Valid=false + InvalidReason，继续评分（不合格即不通过）。
 		_ = err
 	}
 	return scoreCase(c, concl, "")

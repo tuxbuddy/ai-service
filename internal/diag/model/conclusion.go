@@ -153,7 +153,7 @@ func (c *DiagnosisConclusion) Validate(available []string) error {
 	return nil
 }
 
-// Seal 规整 + 校验 + 落 Valid/InvalidReason（单源：生产路径与评测都走这里）。
+// Seal 规整、校验结构并写入 Valid/InvalidReason。模型会话与评测另经 SealObservation 核对实际观测。
 // 返回校验错误（不合格时 err != nil，同时 Valid=false 已写入）。
 func (c *DiagnosisConclusion) Seal(available []string) error {
 	if c == nil {

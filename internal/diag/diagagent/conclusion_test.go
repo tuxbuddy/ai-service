@@ -287,3 +287,60 @@ func TestHTTPSessionReturnsConclusionAndTraceability(t *testing.T) {
 		t.Fatalf("traceability_rate=%v 应在 (0,1]", stats.TraceabilityRate)
 	}
 }
+
+func TestSessionRequiresObservedEvidenceAndIndependentVerification(t *testing.T) {
+	ev := fakeEvidenceManage(t)
+	for _, tc := range []struct {
+		id, status, reference, reason string
+		max                           int
+	}{
+		{"self", "verified", "ev_001", "独立复核", 4000},
+		{"unsupported", "unverified", "ev_002", "有效观测", 4000},
+		{"absent", "unverified", "ev_001", "未提供", -1},
+		{"truncated", "unverified", "ev_001", "未提供", 40},
+		{"not-received", "unverified", "ev_999", "会话外", 4000},
+		{"missing", "", "", "未输出", 4000},
+		{"refusal", "blocked", "ev_002", "", 4000},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			st := newCaseStore(t)
+			var seen [][]ChatMessage
+			response := map[string]any{"final_report": "测试回答，仅保留原文"}
+			if tc.status != "" {
+				response["conclusion"] = model.DiagnosisConclusion{
+					Phenomenon: "负载", RootCause: "尚无独立结论", EvidenceIDs: []string{tc.reference}, Status: tc.status,
+					SuggestedActions: []string{"草稿"}, Valid: true,
+				}
+			}
+			wire, err := json.Marshal(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := scriptedLLM(t, []string{string(wire)}, &seen)
+			cfg := diagTestRoot(llm.URL)
+			if tc.max > 0 {
+				cfg.EvidencePhase = NewEvidencePhase(EvidenceConfig{BaseURL: ev.URL, Token: "svc-token", MaxChars: tc.max}, ev.Client())
+			}
+			cfg.caseStore = st
+			result, err := RunSessionByID(t.Context(), cfg, tc.id, "10.0.0.7", "test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := result.Conclusion
+			if c == nil || c.Valid != (tc.reason == "") || !strings.Contains(c.InvalidReason, tc.reason) {
+				t.Fatalf("expected %q, got %+v", tc.reason, c)
+			}
+			if tc.status == "" && (c.CitesEvidence() || len(result.EvidenceIDs) != 2) {
+				t.Fatalf("confused available and cited observations %+v", result)
+			}
+			if tc.max < 4000 && len(result.EvidenceIDs) > 0 {
+				t.Fatalf("hidden rows %v", result.EvidenceIDs)
+			}
+			rows := listAll(t, st)
+			if len(rows) != 1 || rows[0].RootCause != "" || rows[0].Plan != "" || rows[0].Verification.Status != incident.VerifyUnverified ||
+				strings.Contains(strings.Join(rows[0].EvidenceIDs, ","), "ev_999") {
+				t.Fatalf("archive contamination %+v", rows)
+			}
+		})
+	}
+}

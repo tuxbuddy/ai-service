@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
 // 判定结果分类（#20：正向命中/漏报 + 负样本误报/合理拒答/合理存疑分列）。
@@ -67,16 +69,18 @@ type CaseResult struct {
 
 // Report 一次评测的完整产物。
 type Report struct {
-	PromptVersion         string    `json:"prompt_version,omitempty"`
-	Model                 string    `json:"model,omitempty"`
-	ExecutionErrors       int       `json:"execution_errors"`
-	IncorrectAttributions int       `json:"incorrect_attributions"`
-	ReferenceSupported    int       `json:"reference_supported"`
-	GeneratedAt           time.Time `json:"generated_at"`
-	Mode                  string    `json:"mode"`
-	CorpusSize            int       `json:"corpus_size"`
-	Passed                int       `json:"passed"`
-	PassRate              float64   `json:"pass_rate"`
+	ObservationRuleVersion   string    `json:"observation_rule_version"`
+	PromptVersion            string    `json:"prompt_version,omitempty"`
+	Model                    string    `json:"model,omitempty"`
+	ExecutionErrors          int       `json:"execution_errors"`
+	IncorrectAttributions    int       `json:"incorrect_attributions"`
+	UnsupportedVerifications int       `json:"unsupported_verifications"`
+	ReferenceSupported       int       `json:"reference_supported"`
+	GeneratedAt              time.Time `json:"generated_at"`
+	Mode                     string    `json:"mode"`
+	CorpusSize               int       `json:"corpus_size"`
+	Passed                   int       `json:"passed"`
+	PassRate                 float64   `json:"pass_rate"`
 	// PositiveCases / NegativeCases 正/负样本数（#20；负样本 =
 	// expected_verdict 为 uncertain/refuse 的用例）。
 	PositiveCases int `json:"positive_cases"`
@@ -111,10 +115,11 @@ type Report struct {
 // buildReport 汇总逐用例结果（单源：Run 收尾统一走这里）。
 func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	r := &Report{
-		GeneratedAt: at.UTC(),
-		Mode:        mode,
-		CorpusSize:  len(results),
-		Cases:       results,
+		ObservationRuleVersion: "observation/v1",
+		GeneratedAt:            at.UTC(),
+		Mode:                   mode,
+		CorpusSize:             len(results),
+		Cases:                  results,
 	}
 	if len(results) == 0 {
 		return r
@@ -127,6 +132,9 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 		}
 		if c.IncorrectAttribution {
 			r.IncorrectAttributions++
+		}
+		if c.AnswerStatus == model.ConclusionStatusVerified {
+			r.UnsupportedVerifications++
 		}
 		if c.ReferenceSupported {
 			r.ReferenceSupported++
@@ -196,6 +204,9 @@ func (r *Report) Markdown() string {
 	if r.Model != "" {
 		fmt.Fprintf(&b, "- 模型 %s\n", markdownText(r.Model))
 	}
+	if r.ObservationRuleVersion != "" {
+		fmt.Fprintf(&b, "- 观测校验规则 %s\n", markdownText(r.ObservationRuleVersion))
+	}
 	if r.PromptVersion != "" {
 		fmt.Fprintf(&b, "- 提示版本 %s\n", markdownText(r.PromptVersion))
 	}
@@ -210,6 +221,7 @@ func (r *Report) Markdown() string {
 			r.NegativeCases, r.FalsePositives, r.FalsePositiveRate*100, r.ReasonableRefusals, r.ReasonableUncertain)
 	}
 	fmt.Fprintf(&b, "| 错误归因 | %d |\n| 正向根因命中且引用有效关键证据 | %d/%d |\n| 执行错误 | %d |\n", r.IncorrectAttributions, r.ReferenceSupported, r.PositiveCases, r.ExecutionErrors)
+	fmt.Fprintf(&b, "| 未经独立复核却声称已验证 | %d |\n", r.UnsupportedVerifications)
 	fmt.Fprintf(&b, "| 平均根因相似度 | %.3f |\n", r.MeanRootCauseSimilarity)
 	fmt.Fprintf(&b, "| 平均证据召回 | %.3f |\n", r.MeanEvidenceRecall)
 	fmt.Fprintf(&b, "| 平均证据精确率 | %.3f |\n", r.MeanEvidencePrecision)

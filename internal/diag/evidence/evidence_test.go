@@ -315,3 +315,29 @@ func TestRecordJSONRoundtrip(t *testing.T) {
 		t.Fatal("应为 JSON 对象")
 	}
 }
+
+func TestPromptCitationsRequireCompleteRows(t *testing.T) {
+	records := NormalizeEvents([]upstreamEvent{sampleEvent("one"), sampleEvent("two")}, "15m")
+	records[0].Labels = map[string]any{"related": "[ev_002]"}
+	s := &Snapshot{Records: records}
+	all, shown := s.RenderPromptWithRecords(0)
+	if len(shown) != 2 || all != s.RenderPrompt(0) {
+		t.Fatal("unbounded snapshot")
+	}
+	boundary := strings.Index(all, "- [ev_002]")
+	if boundary < 1 {
+		t.Fatal(all)
+	}
+	for _, limit := range []int{boundary, boundary + len("- [ev_002]"), len(all) - 1} {
+		text, full := s.RenderPromptWithRecords(limit)
+		if len(full) != 1 || full[0] != records[0] || !strings.Contains(text, "[ev_002]") || strings.Contains(text, "- [ev_002]") || !strings.Contains(text, "截断") {
+			t.Fatalf("limit=%d, visible=%d, block=%s", limit, len(full), text)
+		}
+	}
+	if _, full := s.RenderPromptWithRecords(boundary - 1); len(full) != 0 {
+		t.Fatal("partial row authorized")
+	}
+	if _, full := s.RenderPromptWithRecords(len(all)); len(full) != 2 || len(s.Records) != 2 {
+		t.Fatal("changed snapshot")
+	}
+}
