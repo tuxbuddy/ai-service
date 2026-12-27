@@ -5,7 +5,7 @@ package eval
 //
 // 口径（验收：没有执行样本的格子明确标「未跑」，不得填成功）：
 //   - 回放列由真实评测报告推导（BuildCoverage 不接受手填的回放状态）；
-//   - 实测模型列只有显式传入 llm 报告才按报告推导，否则一律 not_run；
+//   - 实测模型列只有显式传入 llm 或 blind 报告才按报告推导，否则一律 not_run；
 //   - 端到端列只有显式传入演练结论才标已跑，否则一律 not_run——
 //     离线回放分数不折算成端到端成功率；
 //   - not_run / not_applicable 必须带原因（Validate 强制）。
@@ -52,7 +52,7 @@ type ClassCoverage struct {
 	Negatives int `json:"negative_cases"`
 	// Replay 离线管线回放（fake，CI 门禁）。
 	Replay CoverageCell `json:"replay"`
-	// LiveModel 实测模型（llm，手动基线）。
+	// LiveModel 实测模型，提示条件由矩阵的 LiveMode 给出。
 	LiveModel CoverageCell `json:"live_model"`
 	// E2E 端到端演练（真实环境，逐阶段留证）。
 	E2E CoverageCell `json:"e2e"`
@@ -60,6 +60,7 @@ type ClassCoverage struct {
 
 // CoverageMatrix 完整覆盖矩阵。
 type CoverageMatrix struct {
+	LiveMode    string          `json:"live_mode,omitempty"`
 	GeneratedAt time.Time       `json:"generated_at"`
 	CorpusSize  int             `json:"corpus_size"`
 	ClassCount  int             `json:"class_count"`
@@ -72,10 +73,17 @@ type CoverageMatrix struct {
 
 // BuildCoverage 由夹具集 + 真实评测报告构建覆盖矩阵。
 //
-//	replay：fake 回放报告（必传——回放列不允许手填）；
-//	live：llm 实测报告（未跑传 nil → not_run + 缺省原因）；
-//	e2e：端到端演练结论（未跑传 nil → not_run + 缺省原因）。
-func BuildCoverage(cases []FaultCase, replay, live *Report, e2e *CoverageCell) *CoverageMatrix {
+//	replay：fake 回放报告（未跑传 nil）；
+//	live：llm 或 blind 模式报告（未跑传 nil → not_run + 缺省原因）；
+//	e2e：按故障类别提供端到端演练结论（未跑传 nil → not_run + 缺省原因）。
+func BuildCoverage(cases []FaultCase, replay, live *Report, e2e map[string]CoverageCell) *CoverageMatrix {
+	// Missing or swapped reports never count as runs for another layer.
+	if replay != nil && replay.Mode != ModeFake {
+		replay = nil
+	}
+	if live != nil && live.Mode != ModeLLM && live.Mode != ModeBlind {
+		live = nil
+	}
 	byClass := map[string][]string{}
 	positive := map[string]int{}
 	negative := map[string]int{}
@@ -101,11 +109,14 @@ func BuildCoverage(cases []FaultCase, replay, live *Report, e2e *CoverageCell) *
 		ClassCount:  len(classes),
 		Classes:     make([]ClassCoverage, 0, len(classes)),
 	}
-	e2eCell := CoverageCell{Status: CoverageNotRun, Reason: NotRunReasonE2E}
-	if e2e != nil {
-		e2eCell = *e2e
+	if live != nil {
+		m.LiveMode = live.Mode
 	}
 	for _, class := range classes {
+		e2eCell, ok := e2e[class]
+		if !ok {
+			e2eCell = CoverageCell{Status: CoverageNotRun, Reason: NotRunReasonE2E}
+		}
 		ids := byClass[class]
 		sort.Strings(ids)
 		cc := ClassCoverage{
@@ -141,7 +152,11 @@ func cellFromReport(rep *Report, ids []string, layer string) CoverageCell {
 	}
 	byID := make(map[string]*CaseResult, len(rep.Cases))
 	for i := range rep.Cases {
-		byID[rep.Cases[i].ID] = &rep.Cases[i]
+		id := rep.Cases[i].ID
+		if _, duplicate := byID[id]; duplicate {
+			return CoverageCell{Status: CoverageFailed, Reason: "重复的评测编号 " + id}
+		}
+		byID[id] = &rep.Cases[i]
 	}
 	var errs, fails []string
 	for _, id := range ids {
@@ -172,11 +187,17 @@ func cellFromReport(rep *Report, ids []string, layer string) CoverageCell {
 // Validate 矩阵自洽校验：状态取值合法；not_run / not_applicable 必须带
 // 原因（验收：未跑的格子不得留白或冒充已跑）。
 func (m *CoverageMatrix) Validate() error {
+	if m.LiveMode != "" && m.LiveMode != ModeBlind && m.LiveMode != ModeLLM {
+		return fmt.Errorf("live_mode %q 无效", m.LiveMode)
+	}
 	if m.ClassCount != len(m.Classes) {
 		return fmt.Errorf("class_count=%d 与 classes 行数 %d 不一致", m.ClassCount, len(m.Classes))
 	}
 	for i := range m.Classes {
 		cc := &m.Classes[i]
+		if (cc.LiveModel.Status == CoveragePassed || cc.LiveModel.Status == CoverageFailed) && m.LiveMode == "" {
+			return fmt.Errorf("类别 %s 的 live_model 缺少测评模式", cc.Class)
+		}
 		if len(cc.Cases) != cc.Positives+cc.Negatives {
 			return fmt.Errorf("类别 %s: 用例数 %d ≠ 正 %d + 负 %d", cc.Class, len(cc.Cases), cc.Positives, cc.Negatives)
 		}
@@ -215,26 +236,40 @@ func (m *CoverageMatrix) Markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 故障夹具覆盖矩阵（issue #20）\n\n")
 	fmt.Fprintf(&b, "- 故障集：%d 条样本 / %d 类机制（每类含正样本，负样本独立统计）\n", m.CorpusSize, m.ClassCount)
-	fmt.Fprintf(&b, "- 本文件由测试锚定（TestCoverageDocSnapshot），与内嵌夹具一致；复跑命令：`go run ./cmd/diageval -mode=fake -coverage-out logs/eval-coverage.json -coverage-md docs/eval-coverage.md`\n\n")
+	label := "实测模型（llm）"
+	desc := "真实模型对同一夹具作答打基线，需 DIAGEVAL_LLM_API_KEY 与脱敏数据"
+	switch m.LiveMode {
+	case ModeBlind:
+		label = "模型盲测（blind）"
+		desc = "仅提供匿名观测，隐藏故障名、预设、注入过程及参考答案"
+	case ModeLLM:
+		label = "带提示模型（llm）"
+		desc = "模型可见现象、环境、注入方式和预设"
+	default:
+		fmt.Fprintf(&b, "- 本文件由测试锚定（TestCoverageDocSnapshot），与内嵌夹具一致；复跑命令：`go run ./cmd/diageval -mode=fake -coverage-out logs/eval-coverage.json -coverage-md docs/eval-coverage.md`\n\n")
+	}
+	if m.LiveMode != "" {
+		fmt.Fprintf(&b, "- 本次实测方式为 %s。回放与端到端列分别统计。\n\n", label)
+	}
 
 	b.WriteString("## 分层口径\n\n")
 	b.WriteString("| 层 | 含义 |\n| --- | --- |\n")
 	b.WriteString("| 回放（fake） | 内嵌管线回放：证据注入渲染 → 结论强制校验 → 评分，确定性，CI 门禁 |\n")
-	b.WriteString("| 实测模型（llm） | 真实模型对同一夹具作答打基线，需 DIAGEVAL_LLM_API_KEY 与脱敏数据 |\n")
+	fmt.Fprintf(&b, "| %s | %s |\n", label, desc)
 	b.WriteString("| 端到端（e2e） | 真实环境演练，按发现/定位/采集/分析/规划/审批/执行/验证逐阶段留证 |\n\n")
 
 	b.WriteString("## 逐类覆盖\n\n")
-	b.WriteString("| 类别 | 样本（正/负） | 回放（fake） | 实测模型（llm） | 端到端（e2e） |\n")
+	fmt.Fprintf(&b, "| 类别 | 样本（正/负） | 回放（fake） | %s | 端到端（e2e） |\n", label)
 	b.WriteString("| --- | --- | --- | --- | --- |\n")
 	for _, cc := range m.Classes {
 		fmt.Fprintf(&b, "| %s | %d（%d/%d） | %s | %s | %s |\n",
-			cc.Class, len(cc.Cases), cc.Positives, cc.Negatives,
+			markdownText(cc.Class), len(cc.Cases), cc.Positives, cc.Negatives,
 			cellText(cc.Replay), cellText(cc.LiveModel), cellText(cc.E2E))
 	}
 
 	b.WriteString("\n## 汇总\n\n")
 	fmt.Fprintf(&b, "- 回放（fake）已跑且全绿：%d/%d 类\n", m.ReplayClassesPassed, m.ClassCount)
-	fmt.Fprintf(&b, "- 实测模型（llm）已跑且全绿：%d/%d 类\n", m.LiveClassesPassed, m.ClassCount)
+	fmt.Fprintf(&b, "- %s已跑且全绿：%d/%d 类\n", label, m.LiveClassesPassed, m.ClassCount)
 	fmt.Fprintf(&b, "- 端到端（e2e）已走通：%d/%d 类\n\n", m.E2EClassesPassed, m.ClassCount)
 	b.WriteString("> 未跑的层明确标注 not_run 与原因；离线回放分数不折算成实测/端到端成功率（#20 验收）。\n")
 	return b.String()
@@ -246,10 +281,10 @@ func cellText(c CoverageCell) string {
 	case CoveragePassed:
 		return "passed（已跑，全绿）"
 	case CoverageFailed:
-		return "failed（已跑，未全绿：" + c.Reason + "）"
+		return "failed（已跑，未全绿：" + markdownText(c.Reason) + "）"
 	case CoverageNotApplicable:
-		return "not_applicable（不适用：" + c.Reason + "）"
+		return "not_applicable（不适用：" + markdownText(c.Reason) + "）"
 	default:
-		return "not_run（未跑：" + c.Reason + "）"
+		return "not_run（未跑：" + markdownText(c.Reason) + "）"
 	}
 }

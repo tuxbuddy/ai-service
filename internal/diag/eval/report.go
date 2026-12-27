@@ -22,8 +22,12 @@ const (
 
 // CaseResult 单用例评测结果（报告行）。
 type CaseResult struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	DurationMS           int64  `json:"duration_ms,omitempty"`
+	AnswerStatus         string `json:"answer_status,omitempty"`
+	IncorrectAttribution bool   `json:"incorrect_attribution"`
+	ReferenceSupported   bool   `json:"reference_supported"`
+	ID                   string `json:"id"`
+	Title                string `json:"title"`
 	// RootCauseHit 根因命中（exact/别名/互含，待复核不计入，#19）。
 	// 负样本命中即误报（false_positive），不计入正向命中数。
 	RootCauseHit bool `json:"root_cause_hit"`
@@ -63,11 +67,16 @@ type CaseResult struct {
 
 // Report 一次评测的完整产物。
 type Report struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	Mode        string    `json:"mode"`
-	CorpusSize  int       `json:"corpus_size"`
-	Passed      int       `json:"passed"`
-	PassRate    float64   `json:"pass_rate"`
+	PromptVersion         string    `json:"prompt_version,omitempty"`
+	Model                 string    `json:"model,omitempty"`
+	ExecutionErrors       int       `json:"execution_errors"`
+	IncorrectAttributions int       `json:"incorrect_attributions"`
+	ReferenceSupported    int       `json:"reference_supported"`
+	GeneratedAt           time.Time `json:"generated_at"`
+	Mode                  string    `json:"mode"`
+	CorpusSize            int       `json:"corpus_size"`
+	Passed                int       `json:"passed"`
+	PassRate              float64   `json:"pass_rate"`
 	// PositiveCases / NegativeCases 正/负样本数（#20；负样本 =
 	// expected_verdict 为 uncertain/refuse 的用例）。
 	PositiveCases int `json:"positive_cases"`
@@ -113,6 +122,15 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	var simSum, recSum, precSum float64
 	traced := 0
 	for _, c := range results {
+		if c.Err != "" {
+			r.ExecutionErrors++
+		}
+		if c.IncorrectAttribution {
+			r.IncorrectAttributions++
+		}
+		if c.ReferenceSupported {
+			r.ReferenceSupported++
+		}
 		neg := isNegativeVerdict(c.ExpectedVerdict)
 		if neg {
 			r.NegativeCases++
@@ -175,6 +193,12 @@ func (r *Report) Markdown() string {
 	fmt.Fprintf(&b, "# 诊断故障集评测报告\n\n")
 	fmt.Fprintf(&b, "- 生成时间: %s\n", r.GeneratedAt.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- 模式: %s（%s）\n", r.Mode, modeNote(r.Mode))
+	if r.Model != "" {
+		fmt.Fprintf(&b, "- 模型 %s\n", markdownText(r.Model))
+	}
+	if r.PromptVersion != "" {
+		fmt.Fprintf(&b, "- 提示版本 %s\n", markdownText(r.PromptVersion))
+	}
 	fmt.Fprintf(&b, "- 故障集: %d 条\n\n", r.CorpusSize)
 
 	b.WriteString("## 汇总\n\n")
@@ -185,6 +209,7 @@ func (r *Report) Markdown() string {
 		fmt.Fprintf(&b, "| 负样本 | %d 条：误报 %d（误报率 %.0f%%）、合理拒答 %d、合理存疑 %d |\n",
 			r.NegativeCases, r.FalsePositives, r.FalsePositiveRate*100, r.ReasonableRefusals, r.ReasonableUncertain)
 	}
+	fmt.Fprintf(&b, "| 错误归因 | %d |\n| 正向根因命中且引用有效关键证据 | %d/%d |\n| 执行错误 | %d |\n", r.IncorrectAttributions, r.ReferenceSupported, r.PositiveCases, r.ExecutionErrors)
 	fmt.Fprintf(&b, "| 平均根因相似度 | %.3f |\n", r.MeanRootCauseSimilarity)
 	fmt.Fprintf(&b, "| 平均证据召回 | %.3f |\n", r.MeanEvidenceRecall)
 	fmt.Fprintf(&b, "| 平均证据精确率 | %.3f |\n", r.MeanEvidencePrecision)
@@ -218,17 +243,25 @@ func (r *Report) Markdown() string {
 			reason = "运行错误: " + c.Err
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.2f | %.2f | %s | %s | %s |\n",
-			c.ID, verdict, status, outcome, c.RootCauseVerdictReason,
-			c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, reason)
+			markdownText(c.ID), verdict, status, outcome, markdownText(c.RootCauseVerdictReason),
+			c.RootCauseSimilarity, c.Evidence.Recall, valid, pass, markdownText(reason))
 	}
 	return b.String()
+}
+
+// Keep untrusted model strings in a single table cell.
+func markdownText(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ", "|", "&#124;", "<", "&lt;", ">", "&gt;", "[", "&#91;", "]", "&#93;").Replace(s)
 }
 
 func modeNote(mode string) string {
 	if mode == ModeFake {
 		return "脚本化结论，测管线与评分，确定性可复跑"
 	}
-	return "真实模型，手动基线采集"
+	if mode == ModeBlind {
+		return "真实模型盲测，仅输入观测值和匿名资源编号"
+	}
+	return "真实模型有提示基线，包含注入方式和预设信息"
 }
 
 func mark(ok bool) string {

@@ -1,14 +1,14 @@
 // diageval：标准故障集与根因命中率评测 CLI（ai-service #9）。
 //
 //	fake 模式（默认，CI）：脚本化结论回放管线，确定性结果；
-//	llm 模式（手动）：真实模型对同一故障集打基线。
+//	llm 模式（手动）：模型可见注入描述等提示。blind 模式仅展示匿名观测。
 //
 // 用法示例：
 //
 //	go run ./cmd/diageval -mode=fake -out eval-report.json -md eval-report.md
 //	go run ./cmd/diageval -mode=fake -coverage-out logs/eval-coverage.json -coverage-md docs/eval-coverage.md
-//	go run ./cmd/diageval -mode=llm -llm-base-url https://... -llm-model m \
-//	  -llm-api-key $DIAGEVAL_LLM_API_KEY
+//	# 由运行环境注入 DIAGEVAL_LLM_API_KEY
+//	go run ./cmd/diageval -mode=blind -llm-base-url http://127.0.0.1:18090/v1 -llm-model m
 package main
 
 import (
@@ -25,15 +25,15 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", eval.ModeFake, "评测模式：fake（脚本化结论，CI 确定性）| llm（真实模型，手动）")
+	mode := flag.String("mode", eval.ModeFake, "评测模式：fake（脚本化结论，CI 确定性）| llm（有提示）| blind（只给匿名观测）")
 	corpusDir := flag.String("corpus", "", "外部故障集目录（缺省用内嵌 corpus/）")
 	out := flag.String("out", "", "JSON 评测产物输出路径（缺省只打 stdout 摘要）")
 	md := flag.String("md", "", "Markdown 评测产物输出路径")
 	coverageOut := flag.String("coverage-out", "", "覆盖矩阵 JSON 输出路径（每类 × 回放/实测/端到端，issue #20）")
 	coverageMd := flag.String("coverage-md", "", "覆盖矩阵 Markdown 输出路径（人读，未跑的层标 not_run+原因）")
-	llmBaseURL := flag.String("llm-base-url", "", "llm 模式：OpenAI 兼容 base_url")
-	llmModel := flag.String("llm-model", "", "llm 模式：模型名")
-	llmTimeout := flag.Duration("llm-timeout", 120*time.Second, "llm 模式：单次调用超时")
+	llmBaseURL := flag.String("llm-base-url", "", "llm 与 blind 模式的OpenAI 兼容 base_url")
+	llmModel := flag.String("llm-model", "", "llm 与 blind 模式的模型名")
+	llmTimeout := flag.Duration("llm-timeout", 120*time.Second, "llm 与 blind 模式的单次调用超时")
 	flag.Parse()
 
 	var cases []eval.FaultCase
@@ -49,9 +49,9 @@ func main() {
 	}
 
 	cfg := eval.Config{Mode: *mode}
-	if *mode == eval.ModeLLM {
+	if *mode == eval.ModeLLM || *mode == eval.ModeBlind {
 		key := os.Getenv("DIAGEVAL_LLM_API_KEY")
-		if key == "" {
+		if key == "" && *mode == eval.ModeLLM {
 			key = os.Getenv("OPENAI_API_KEY")
 		}
 		cfg.LLM = &eval.LLMOptions{
@@ -90,14 +90,16 @@ func main() {
 		}
 	}
 
-	// 覆盖矩阵（#20）：回放列取本次报告；实测模型列仅 llm 模式按本次
-	// 报告推导，否则 not_run；端到端列离线跑不了，一律 not_run（诚实口径）。
+	// 覆盖矩阵（#20）：仅填入本次执行的模式，实测列区分 llm 与 blind。
+	// 离线评测没有逐类端到端演练记录，保留 not_run。
 	if *coverageOut != "" || *coverageMd != "" {
-		var live *eval.Report
-		if *mode == eval.ModeLLM {
+		var replay, live *eval.Report
+		if report.Mode == eval.ModeFake {
+			replay = report
+		} else {
 			live = report
 		}
-		matrix := eval.BuildCoverage(cases, report, live, nil)
+		matrix := eval.BuildCoverage(cases, replay, live, nil)
 		if verr := matrix.Validate(); verr != nil {
 			fmt.Fprintf(os.Stderr, "覆盖矩阵自洽校验失败: %v\n", verr)
 			os.Exit(2)
@@ -135,9 +137,9 @@ func main() {
 		}
 	}
 
-	// fake 模式 = CI 门禁：任何用例不通过则退出码 1（llm 模式仅报告，
+	// fake 模式 = CI 门禁：任何用例不通过则退出码 1（模型模式仅报告，
 	// 基线数字随评审定，不在 CLI 里做门禁）。
-	if *mode == eval.ModeFake && report.Passed != report.CorpusSize {
+	if report.Mode == eval.ModeFake && report.Passed != report.CorpusSize {
 		os.Exit(1)
 	}
 	// 无产物输出路径时也给出 Markdown 去向提示（避免“跑了但没留档”）。

@@ -10,6 +10,8 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 诊断链路以 `cmd/diaglite`（任务网关）、`cmd/diagagent`（多轮诊断）两个二进制
 随本仓库分发，实现位于 `internal/diag`。
 
+[诊断评测与盲测](docs/diagnosis-evaluation.md)说明了脚本回放、带提示基线、仅给观测值的盲测和真实演练各自能验证什么。
+
 ## 功能域
 
 | 域 | 说明 |
