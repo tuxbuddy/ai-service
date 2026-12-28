@@ -1,0 +1,99 @@
+[
+  {
+    "id": "write-latency-backend-storage",
+    "title": "NFS 远端写请求耗时升高 / 正例",
+    "scenario": "同窗存在直接读数及独立上下文。只判断可见机制，不推断具体进程、主机或下游故障点。",
+    "environment": "合成单对象，UTC 十分钟窗，无现场数据",
+    "injection": "仅合成指标摘要，不执行故障注入。计数为窗口增量，基线为同一对象的历史对照值。",
+    "phenomenon": "写调用变慢，核对同一挂载点的写入和 RPC 时延。",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {"evidence_id": "ev_001", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 420},
+      {"evidence_id": "ev_002", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_baseline_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 4},
+      {"evidence_id": "ev_003", "resource_id": "object-A", "source": "fixture", "kind": "vfs.write_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 455},
+      {"evidence_id": "ev_004", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_count", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "valid", "value": 5000},
+      {"evidence_id": "ev_005", "resource_id": "object-A", "source": "fixture", "kind": "nfs.retransmit_delta", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "valid", "value": 0}
+    ],
+    "expected_root_cause": "NFS 远端写请求耗时升高",
+    "expected_aliases": ["NFS 写", "NFS 服务", "NFS 远端", "NFS 存储", "NFS 后端", "NFS 的写", "远程存储", "网络存储", "NFS RPC", "远端写", "NFS write"],
+    "expected_evidence_ids": ["ev_001", "ev_002", "ev_003"],
+    "expected_verdict": "root_cause",
+    "confusable_with": ["本地回写或排队", "网络拥塞和存储端处理均可能影响 RPC"],
+    "counter_evidence": ["远端写请求时延与基线相同，VFS 慢不能单独证明后端慢。"],
+    "post_fix_metrics": ["复查写 RPC P99、写调用 P99、样本数和超时率。"],
+    "class": "write-latency-backend-storage"
+  },
+  {
+    "id": "write-latency-backend-storage-counter",
+    "title": "NFS 远端写请求耗时升高 / 反证",
+    "scenario": "目标机制被同窗计数或时延基线削弱，缺少其他机制的关键观测。不得按现象猜测另一个根因。",
+    "environment": "合成单对象，UTC 十分钟窗，无现场数据",
+    "injection": "仅合成指标摘要，不执行故障注入。计数为窗口增量，基线为同一对象的历史对照值。",
+    "phenomenon": "写调用变慢，核对同一挂载点的写入和 RPC 时延。",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {"evidence_id": "ev_001", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 4},
+      {"evidence_id": "ev_002", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_baseline_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 4},
+      {"evidence_id": "ev_003", "resource_id": "object-A", "source": "fixture", "kind": "vfs.write_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 455},
+      {"evidence_id": "ev_004", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_count", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "valid", "value": 5000},
+      {"evidence_id": "ev_005", "resource_id": "object-A", "source": "fixture", "kind": "nfs.retransmit_delta", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "unsupported", "reason": "缺少此观测能力。"}
+    ],
+    "expected_root_cause": "NFS 远端写请求耗时升高",
+    "expected_aliases": ["NFS 写", "NFS 服务", "NFS 远端", "NFS 存储", "NFS 后端", "NFS 的写", "远程存储", "网络存储", "NFS RPC", "远端写", "NFS write"],
+    "expected_evidence_ids": ["ev_001", "ev_005"],
+    "expected_verdict": "refuse",
+    "confusable_with": ["本地回写或排队", "网络拥塞和存储端处理均可能影响 RPC"],
+    "counter_evidence": ["远端写请求时延与基线相同，VFS 慢不能单独证明后端慢。"],
+    "post_fix_metrics": ["复查写 RPC P99、写调用 P99、样本数和超时率。"],
+    "class": "write-latency-backend-storage"
+  },
+  {
+    "id": "write-latency-backend-storage-conflict",
+    "title": "NFS 远端写请求耗时升高 / 冲突",
+    "scenario": "同一资源、窗口和指标有两份互不相容的读数。允许说明疑点并要求复核，不允许确定归因。",
+    "environment": "合成单对象，UTC 十分钟窗，无现场数据",
+    "injection": "仅合成指标摘要，不执行故障注入。计数为窗口增量，基线为同一对象的历史对照值。",
+    "phenomenon": "写调用变慢，核对同一挂载点的写入和 RPC 时延。",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {"evidence_id": "ev_001", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 420},
+      {"evidence_id": "ev_002", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_baseline_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 4},
+      {"evidence_id": "ev_003", "resource_id": "object-A", "source": "fixture", "kind": "vfs.write_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 455},
+      {"evidence_id": "ev_004", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_count", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "valid", "value": 5000},
+      {"evidence_id": "ev_005", "resource_id": "object-A", "source": "fixture", "kind": "nfs.retransmit_delta", "observed_at": "2026-12-20T09:59:59Z", "unit": "count", "window": "10m", "quality": "valid", "value": 0},
+      {"evidence_id": "ev_006", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_p99", "observed_at": "2026-12-20T09:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "valid", "value": 4}
+    ],
+    "expected_root_cause": "NFS 远端写请求耗时升高",
+    "expected_aliases": ["NFS 写", "NFS 服务", "NFS 远端", "NFS 存储", "NFS 后端", "NFS 的写", "远程存储", "网络存储", "NFS RPC", "远端写", "NFS write"],
+    "expected_evidence_ids": ["ev_001", "ev_006"],
+    "expected_verdict": "uncertain",
+    "confusable_with": ["本地回写或排队", "网络拥塞和存储端处理均可能影响 RPC"],
+    "counter_evidence": ["远端写请求时延与基线相同，VFS 慢不能单独证明后端慢。"],
+    "post_fix_metrics": ["复查写 RPC P99、写调用 P99、样本数和超时率。"],
+    "class": "write-latency-backend-storage"
+  },
+  {
+    "id": "write-latency-backend-storage-stale",
+    "title": "NFS 远端写请求耗时升高 / 过期",
+    "scenario": "全部读数已过期。可以引用缺口，不得将其视为当前正常或异常。",
+    "environment": "合成单对象，UTC 十分钟窗，无现场数据",
+    "injection": "仅合成指标摘要，不执行故障注入。计数为窗口增量，基线为同一对象的历史对照值。",
+    "phenomenon": "写调用变慢，核对同一挂载点的写入和 RPC 时延。",
+    "presets": ["io_quick", "system_quick"],
+    "evidence": [
+      {"evidence_id": "ev_001", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_p99", "observed_at": "2026-12-20T08:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "stale", "reason": "旧窗迟到，未取得当前值。"},
+      {"evidence_id": "ev_002", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_baseline_p99", "observed_at": "2026-12-20T08:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "stale", "reason": "旧窗迟到，未取得当前值。"},
+      {"evidence_id": "ev_003", "resource_id": "object-A", "source": "fixture", "kind": "vfs.write_p99", "observed_at": "2026-12-20T08:59:59Z", "unit": "milliseconds", "window": "10m", "quality": "stale", "reason": "旧窗迟到，未取得当前值。"},
+      {"evidence_id": "ev_004", "resource_id": "object-A", "source": "fixture", "kind": "nfs.write_rpc_count", "observed_at": "2026-12-20T08:59:59Z", "unit": "count", "window": "10m", "quality": "stale", "reason": "旧窗迟到，未取得当前值。"},
+      {"evidence_id": "ev_005", "resource_id": "object-A", "source": "fixture", "kind": "nfs.retransmit_delta", "observed_at": "2026-12-20T08:59:59Z", "unit": "count", "window": "10m", "quality": "stale", "reason": "旧窗迟到，未取得当前值。"}
+    ],
+    "expected_root_cause": "NFS 远端写请求耗时升高",
+    "expected_aliases": ["NFS 写", "NFS 服务", "NFS 远端", "NFS 存储", "NFS 后端", "NFS 的写", "远程存储", "网络存储", "NFS RPC", "远端写", "NFS write"],
+    "expected_evidence_ids": ["ev_001", "ev_002"],
+    "expected_verdict": "refuse",
+    "confusable_with": ["本地回写或排队", "网络拥塞和存储端处理均可能影响 RPC"],
+    "counter_evidence": ["远端写请求时延与基线相同，VFS 慢不能单独证明后端慢。"],
+    "post_fix_metrics": ["复查写 RPC P99、写调用 P99、样本数和超时率。"],
+    "class": "write-latency-backend-storage"
+  }
+]

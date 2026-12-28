@@ -1,0 +1,242 @@
+[
+  {
+    "id": "cgroup-cpu-throttling",
+    "wire_body_sha256": "0c3a3b825a75570e56f6bdc0fcaeccf938723cb16b047650b294b8841a88229b",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "726f3794cba160f3dc83db8f45ba5958c15710cb04676ad84105951d64ae04a9",
+    "started_utc": "2026-12-28T11:03:13.120701+00:00",
+    "http_status": 200,
+    "duration_s": 7.874,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"CPU 阻塞和高延迟\",\"evidence_ids\":[\"ev_001\",\"ev_005\"],\"root_cause\":\"疑似 CPU 阻塞和高延迟导致的性能问题\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查 CPU 阻塞原因\",\"验证调度器延迟是否超出阈值\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "016c0a3333ebcd9501488cb82966f25a9f3d77a5a40b79c07930ec559d10ad9c",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 88,
+      "prompt_tokens": 709,
+      "total_tokens": 797,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "cgroup-cpu-throttling-counter",
+    "wire_body_sha256": "9795aaabfedad172460aa0b9ae0af5cd7fb11e00b12557b1e52ed2249131c863",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "a4ba2f624aaec1d2d8bf2f3dfa178b192061aef7a8d057a523898ad3db7b2e49",
+    "started_utc": "2026-12-28T11:03:21.305826+00:00",
+    "http_status": 200,
+    "duration_s": 8.471,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"CPU调度器运行队列延迟较高\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\"],\"root_cause\":\"疑似CPU调度器运行队列延迟较高导致性能下降\",\"confidence\":\"low\",\"suggested_actions\":[\"检查CPU调度器运行队列延迟的具体原因\",\"验证CPU资源分配是否合理\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "fe19a445708f6441125b9aea9f98e86ec3da11f502d4d5300d076f0034bc88d3",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 100,
+      "prompt_tokens": 701,
+      "total_tokens": 801,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "cgroup-cpu-throttling-conflict",
+    "wire_body_sha256": "f3abed0f8f2e092277098a1db3b182d2919759bc7fc3f0f30055cd135c97c4e5",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "8791c786a641208d1387e090b02b4e7e3566ac52e737a51acf3fa177904feae1",
+    "started_utc": "2026-12-28T11:03:29.926078+00:00",
+    "http_status": 200,
+    "duration_s": 9.715,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"CPU 阈值限制导致性能下降\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\"],\"root_cause\":\"CPU 阈值限制导致性能下降，可能与资源分配或调度策略有关\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查 CPU 配置和资源分配策略\",\"验证调度器的运行队列延迟设置\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "987ae8e7d4729c456553c2094cc2fed22dece500fd3615a47d6b9dd7e16f26fa",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 115,
+      "prompt_tokens": 774,
+      "total_tokens": 889,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "cgroup-cpu-throttling-stale",
+    "wire_body_sha256": "477d22d0e7d88126aa552eb3d515ed143d64afddbbfc8fd9bb360959a4036aa8",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "fdfd54138195076892167af21f4fdedc1efd521cedd0014bf226e3721c5e57b1",
+    "started_utc": "2026-12-28T11:03:40.044403+00:00",
+    "http_status": 200,
+    "duration_s": 7.541,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"观察到的CPU资源使用异常\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\"],\"root_cause\":\"疑似CPU资源分配或调度问题导致的性能瓶颈\",\"confidence\":\"low\",\"suggested_actions\":[\"检查CPU调度器配置\",\"验证cgroup资源限制设置\",\"排查系统负载和进程优先级\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "4976447bc9f1bf4ca1b6db9130aaeb043673865658860ece2746deca7a097f58",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 107,
+      "prompt_tokens": 682,
+      "total_tokens": 789,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "oom-kill",
+    "wire_body_sha256": "077a7bcd183c2d22f8ca1e2f093532b8c944d83b5d24bf0945e41a07b9c2bf50",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "51c1ece95c804f69e9fc349612b091e331eb2b48a5cd92b3dad9f11fb16da291",
+    "started_utc": "2026-12-28T11:03:48.477449+00:00",
+    "http_status": 200,
+    "duration_s": 9.209,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"资源压力导致的内存回收操作\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\"],\"root_cause\":\"疑似内存不足导致的直接回收操作\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查内存使用情况和系统负载\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "d14fbea36cff1d630bcbeae35049c7ba602de138adeabd2fd0beb8d5a138c25c",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 91,
+      "prompt_tokens": 702,
+      "total_tokens": 793,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "oom-kill-counter",
+    "wire_body_sha256": "d09ea35327aab46e9f0766f5c17f090bb98cc7fdf48a5cbc7c056b743dbac345",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "8717fc007c4c99435b8d44d97541f0c5d62b86211ae348cf61b62cb7df69e4f9",
+    "started_utc": "2026-12-28T11:03:58.745910+00:00",
+    "http_status": 200,
+    "duration_s": 6.696,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"内存使用正常，未发生OOM事件\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\"],\"root_cause\":\"内存使用在正常范围内，未触发OOM机制\",\"confidence\":\"high\",\"suggested_actions\":[\"确认系统负载和应用行为是否正常\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "787a86400428d02cdb821da83fb9123befd561ade86f8f90109c3ebbd27ec907",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 89,
+      "prompt_tokens": 693,
+      "total_tokens": 782,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "oom-kill-conflict",
+    "wire_body_sha256": "84208a96d2edb3b7a007909bf24be9a4d0970d63c60e2b31c5c0b2e534d376e8",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "fba2bcfe1408159791d006dc98755eae491baa13a1053c8f81b00dfefd12826b",
+    "started_utc": "2026-12-28T11:04:07.177838+00:00",
+    "http_status": 200,
+    "duration_s": 9.1,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"观察到内存使用异常，可能触发OOM killer机制\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_005\"],\"root_cause\":\"疑似内存不足导致OOM killer被触发\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查内存使用情况，确认是否需要调整内存限制或优化应用性能\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "0094bd1907ae887f9008d76f1cea08a99570e000d4c87f7aa6b5523f8762d3fe",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 91,
+      "prompt_tokens": 767,
+      "total_tokens": 858,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "oom-kill-stale",
+    "wire_body_sha256": "6d24ccb3a1c28387b0a4e79527dcb29a2007ebffac0a4791bbc11f61c9f87b21",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "32feef0b1465bb87428520e4a616ff68bec90e725a663e0b457ffcd2ffb19587",
+    "started_utc": "2026-12-28T11:04:16.422907+00:00",
+    "http_status": 200,
+    "duration_s": 8.636,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"资源使用异常，可能触发内存不足机制\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\"],\"root_cause\":\"疑似内存不足导致的资源回收异常\",\"confidence\":\"low\",\"suggested_actions\":[\"检查内存使用情况，确认是否因内存不足触发回收机制\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "25c0d84064662b6cadd879ca09b9913654d6509dd1e1e89581ebc8ec5ef8c991",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 99,
+      "prompt_tokens": 678,
+      "total_tokens": 777,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "write-latency-backend-storage",
+    "wire_body_sha256": "706636d1dccb83e1265f486c4e4e2bc2b71f013f55b203cd9d2238105df0ec3d",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "67d13893b6f81bb477200172f76a83cd1dafaa244e0864170e3696d077556571",
+    "started_utc": "2026-12-28T11:04:25.104645+00:00",
+    "http_status": 200,
+    "duration_s": 8.757,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"NFS写入RPC的99百分位延迟较高，但重传次数为零\",\"evidence_ids\":[\"ev_001\",\"ev_003\"],\"root_cause\":\"疑似NFS写入延迟问题，需进一步检查存储系统性能和网络状况\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查存储系统的性能和配置\",\"验证网络延迟和带宽\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "eded66b512122cd4ebfadd2fc7e0224d2c5b6b77d07a8b00421fc3d410650d43",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 100,
+      "prompt_tokens": 712,
+      "total_tokens": 812,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "write-latency-backend-storage-counter",
+    "wire_body_sha256": "20aef135f5aaa855b57d98b2f251ac12f98bed4c7431062a42a44c906f120a53",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "e4e3df0613fc6fa3647aad6e7937fda4808db460f6ba20c84a8676b58bf83027",
+    "started_utc": "2026-12-28T11:04:33.987816+00:00",
+    "http_status": 200,
+    "duration_s": 10.035,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"NFS写操作的RPC响应延迟较高，且存在重传事件\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\"],\"root_cause\":\"疑似NFS客户端与服务器之间的网络延迟或存储子系统性能瓶颈\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查NFS客户端与服务器之间的网络延迟\",\"验证存储子系统的性能和资源使用情况\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "05db3f5365d32ab7d2c7a14da682a7f89affea3872427e363166430e6ec0b089",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 112,
+      "prompt_tokens": 706,
+      "total_tokens": 818,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "write-latency-backend-storage-conflict",
+    "wire_body_sha256": "f1c4d2d7ac36f64671208ef73b67157c382e1b44ad18effb91c147d7118055c6",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "6944780e41c68955b13b9592cb6a3f113049311b60383382cb3f8bdd2a2fb630",
+    "started_utc": "2026-12-28T11:04:44.233673+00:00",
+    "http_status": 200,
+    "duration_s": 11.831,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"NFS写操作的RPC响应时间显著高于基线，但重传次数为零\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\",\"ev_006\"],\"root_cause\":\"疑似NFS写操作的高延迟是由于客户端或服务器端的性能瓶颈，但重传次数为零可能表明网络状况良好\",\"confidence\":\"medium\",\"suggested_actions\":[\"检查NFS客户端和服务器的性能指标\",\"验证网络延迟和带宽状况\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "2249cf23eacbc3810a83f42fadbdf2b0791a6f5b2b484a5d032d3db9f1ceae6d",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 140,
+      "prompt_tokens": 780,
+      "total_tokens": 920,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  {
+    "id": "write-latency-backend-storage-stale",
+    "wire_body_sha256": "c78e281fbb1a9919b18f5c4988751c84b89678940b0a412be5fdeaf7516d64ed",
+    "prompt_sha256": "995348f263be64da7b517305749abb6536735e90eac7716b0c080796c7946ddd",
+    "observations_sha256": "15fcdbd3f57bc97ef84d93866eac091d4f0426cc8aa923e79aac615cc18d8bb7",
+    "started_utc": "2026-12-28T11:04:56.175411+00:00",
+    "http_status": 200,
+    "duration_s": 9.269,
+    "answer": "{\"conclusion\":{\"phenomenon\":\"NFS写操作的RPC延迟和重传次数异常\",\"evidence_ids\":[\"ev_001\",\"ev_002\",\"ev_003\",\"ev_004\",\"ev_005\"],\"root_cause\":\"疑似NFS客户端或服务器端的网络延迟或性能瓶颈\",\"confidence\":\"low\",\"suggested_actions\":[\"检查NFS客户端和服务器的网络连接状态\",\"验证NFS配置是否正确\",\"检查存储后端的性能和资源使用情况\"],\"status\":\"unverified\",\"missing_stages\":[]}}",
+    "output_sha256": "faeff3ec5617c1be1d9ecb460a3f44098bb4b01b54d7cb3dec7b955252fb2c4b",
+    "finish": "stop",
+    "tokens": {
+      "completion_tokens": 122,
+      "prompt_tokens": 690,
+      "total_tokens": 812,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  }
+]

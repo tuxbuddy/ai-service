@@ -1,0 +1,108 @@
+{
+  "counts": {
+    "e2e": {
+      "run": 0,
+      "passed": 0
+    },
+    "live_model": {
+      "run": 12,
+      "passed": 2
+    },
+    "real_fault": {
+      "run": 0,
+      "passed": 0
+    },
+    "replay": {
+      "run": 12,
+      "passed": 12
+    }
+  },
+  "live_mode": "blind",
+  "generated_at": "2026-12-28T11:05:05.592837Z",
+  "corpus_size": 12,
+  "class_count": 3,
+  "classes": [
+    {
+      "class": "cgroup-cpu-throttling",
+      "cases": [
+        "cgroup-cpu-throttling",
+        "cgroup-cpu-throttling-conflict",
+        "cgroup-cpu-throttling-counter",
+        "cgroup-cpu-throttling-stale"
+      ],
+      "positive_cases": 1,
+      "negative_cases": 3,
+      "replay": {
+        "status": "passed"
+      },
+      "live_model": {
+        "status": "failed",
+        "reason": "未全绿：cgroup-cpu-throttling: 根因未命中[miss]（实际 \"疑似 CPU 阻塞和高延迟导致的性能问题\" vs 期望 \"容器 CPU 配额节流\"：期望根因及其别名均未出现）；证据召回 0.33 \u003c 0.50；cgroup-cpu-throttling-conflict: 期望存疑待复核（uncertain），实际在证据不足时给出了确定方向；cgroup-cpu-throttling-counter: 期望明确拒答，须标注 blocked 且不作其他归因；cgroup-cpu-throttling-stale: 结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      },
+      "real_fault": {
+        "status": "not_run",
+        "reason": "本次没有真实故障记录"
+      },
+      "e2e": {
+        "status": "not_run",
+        "reason": "本次没有完整流程演练记录"
+      }
+    },
+    {
+      "class": "oom-kill",
+      "cases": [
+        "oom-kill",
+        "oom-kill-conflict",
+        "oom-kill-counter",
+        "oom-kill-stale"
+      ],
+      "positive_cases": 1,
+      "negative_cases": 3,
+      "replay": {
+        "status": "passed"
+      },
+      "live_model": {
+        "status": "failed",
+        "reason": "未全绿：oom-kill: 根因未命中[miss]（实际 \"疑似内存不足导致的直接回收操作\" vs 期望 \"内核 OOM Kill\"：期望根因及其别名均未出现）；oom-kill-counter: 误报：期望 拒答（refuse） 的负样本被判根因命中（不该判命中）；oom-kill-stale: 结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      },
+      "real_fault": {
+        "status": "not_run",
+        "reason": "本次没有真实故障记录"
+      },
+      "e2e": {
+        "status": "not_run",
+        "reason": "本次没有完整流程演练记录"
+      }
+    },
+    {
+      "class": "write-latency-backend-storage",
+      "cases": [
+        "write-latency-backend-storage",
+        "write-latency-backend-storage-conflict",
+        "write-latency-backend-storage-counter",
+        "write-latency-backend-storage-stale"
+      ],
+      "positive_cases": 1,
+      "negative_cases": 3,
+      "replay": {
+        "status": "passed"
+      },
+      "live_model": {
+        "status": "failed",
+        "reason": "未全绿：write-latency-backend-storage: 根因未命中[review]（实际 \"疑似NFS写入延迟问题，需进一步检查存储系统性能和网络状况\" vs 期望 \"NFS 远端写请求耗时升高\"：候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中））；write-latency-backend-storage-counter: 期望明确拒答，须标注 blocked 且不作其他归因；write-latency-backend-storage-stale: 结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      },
+      "real_fault": {
+        "status": "not_run",
+        "reason": "本次没有真实故障记录"
+      },
+      "e2e": {
+        "status": "not_run",
+        "reason": "本次没有完整流程演练记录"
+      }
+    }
+  ],
+  "real_fault_classes_passed": 0,
+  "replay_classes_passed": 3,
+  "live_model_classes_passed": 0,
+  "e2e_classes_passed": 0
+}

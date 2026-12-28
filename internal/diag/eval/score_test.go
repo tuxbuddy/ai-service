@@ -63,9 +63,37 @@ func TestJudgeRootCause(t *testing.T) {
 	}
 }
 
+// B09 included "触发 OOM" in the aliases. The cue "未触发" can
+// therefore end before a candidate or overlap its leading verb.
+func TestTriggerNegation(t *testing.T) {
+	for _, tc := range []struct {
+		actual  string
+		aliases []string
+		want    RootCauseStatus
+	}{
+		{"内存使用在正常范围内，未触发OOM机制", []string{"触发 OOM"}, RootCauseMiss},
+		{"容器并未触发 OOM Kill", []string{"OOM Kill"}, RootCauseMiss},
+		{"未触发 OOM Kill", []string{"OOM", "触发 OOM Kill"}, RootCauseMiss},
+		{"未触发临时文件清理", []string{"触发临时文件清理"}, RootCauseMiss},
+		{"未触发告警，但已有 OOM Kill 记录", []string{"OOM Kill"}, RootCauseHit},
+		{"未完成复测，确实触发 OOM", []string{"触发 OOM"}, RootCauseHit},
+		{"疑似触发 OOM", []string{"触发 OOM"}, RootCauseReview},
+		{"前窗未触发 OOM，后窗确认触发 OOM", []string{"触发 OOM"}, RootCauseHit},
+		{"前窗未触发 OOM，后窗疑似触发 OOM", []string{"触发 OOM"}, RootCauseReview},
+		{"前窗未触发 OOM，后窗也未触发 OOM", []string{"触发 OOM"}, RootCauseMiss},
+	} {
+		t.Run(tc.actual, func(t *testing.T) {
+			got := JudgeRootCause(tc.actual, "内核内存耗尽", tc.aliases)
+			if got.Status != tc.want {
+				t.Fatalf("got %v (%s), want %v", got.Status, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
 // 规则版本常量稳定（报告口径可追溯）。
 func TestRootCauseHitRuleVersion(t *testing.T) {
-	if RootCauseHitRuleVersion != "root-cause-hit/v3" {
+	if RootCauseHitRuleVersion != "root-cause-hit/v4" {
 		t.Fatalf("rule version = %q", RootCauseHitRuleVersion)
 	}
 }
