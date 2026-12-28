@@ -1,0 +1,11 @@
+{
+  "phenomenon": "调度等待告警",
+  "evidence_ids": [
+    "ev_001"
+  ],
+  "root_cause": "可用证据不足，无法判断。",
+  "status": "blocked",
+  "missing_stages": [
+    "root_cause"
+  ]
+}

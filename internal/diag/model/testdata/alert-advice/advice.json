@@ -1,0 +1,32 @@
+{
+  "conclusion": {
+    "phenomenon": "容器调度等待 P95 为 40 ms。",
+    "evidence_ids": [
+      "ev_001",
+      "ev_002",
+      "ev_003"
+    ],
+    "root_cause": "容器配额节流可能加剧等待。同期宿主平均使用率削弱了整机持续饱和的解释，仍需排查短时峰值。",
+    "confidence": "low",
+    "status": "unverified"
+  },
+  "claims": [
+    {
+      "hypothesis": "等待尖峰可能与容器配额有关，整机持续饱和的解释较弱。",
+      "supporting_ids": [
+        "ev_001",
+        "ev_002"
+      ],
+      "opposing_ids": [
+        "ev_003"
+      ]
+    }
+  ],
+  "missing": [
+    "同一窗口的并发和变更记录"
+  ],
+  "next_checks": [
+    "read_quota_history",
+    "read_concurrency_history"
+  ]
+}
