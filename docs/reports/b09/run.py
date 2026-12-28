@@ -155,11 +155,15 @@ def run(args):
         base = [args.diageval.resolve(), "-corpus", CORPUS]
         subprocess.run([*base, "-mode", "fake", "-out", out / "replay.json"],
                        env=env, check=True, timeout=60)
-        save(out / "params.json", OPTIONS)
+        options = OPTIONS.copy()
+        if args.metal:
+            options[options.index("--device") + 1] = "MTL0"
+            options[options.index("--n-gpu-layers") + 1] = "all"
+        save(out / "params.json", options)
         records = []
         server = subprocess.Popen(["/usr/bin/nice", "-n", "15", args.server.resolve(),
                                    "--host", HOST, "--port", str(port), "--api-key-file", auth,
-                                   "--model", args.weights.resolve(), *OPTIONS], env=env,
+                                   "--model", args.weights.resolve(), *options], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             wait_for_model(server, port, server_key)
@@ -193,4 +197,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("diageval", "server", "weights", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--metal", action="store_true", help="use the first Apple Metal device")
     run(parser.parse_args())
