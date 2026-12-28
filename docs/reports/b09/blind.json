@@ -1,0 +1,416 @@
+{
+  "observation_rule_version": "observation/v1",
+  "prompt_version": "blind/observations-v3",
+  "model": "Qwen3-4B-Q4_K_M",
+  "execution_errors": 0,
+  "incorrect_attributions": 9,
+  "unsupported_verifications": 0,
+  "reference_supported": 0,
+  "generated_at": "2026-12-28T11:05:05.542079Z",
+  "mode": "blind",
+  "corpus_size": 12,
+  "passed": 2,
+  "pass_rate": 0.16666666666666666,
+  "positive_cases": 3,
+  "negative_cases": 9,
+  "root_cause_hits": 0,
+  "root_cause_hit_rate": 0,
+  "root_cause_reviews": 1,
+  "false_positives": 1,
+  "false_positive_rate": 0.1111111111111111,
+  "reasonable_refusals": 0,
+  "reasonable_uncertain": 2,
+  "root_cause_hit_rule_version": "root-cause-hit/v3",
+  "mean_root_cause_similarity": 0.13038719458384238,
+  "mean_evidence_recall": 0.7083333333333334,
+  "mean_evidence_precision": 0.39305555555555555,
+  "traceability_rate": 0.75,
+  "invalid_conclusions": 3,
+  "cases": [
+    {
+      "duration_ms": 8076,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling",
+      "title": "容器 CPU 配额节流 / 正例",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "false_negative",
+      "root_cause_similarity": 0.16,
+      "evidence": {
+        "precision": 0.5,
+        "recall": 0.3333333333333333,
+        "f1": 0.4
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似 CPU 阻塞和高延迟导致的性能问题",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "根因未命中[miss]（实际 \"疑似 CPU 阻塞和高延迟导致的性能问题\" vs 期望 \"容器 CPU 配额节流\"：期望根因及其别名均未出现）",
+        "证据召回 0.33 \u003c 0.50"
+      ]
+    },
+    {
+      "duration_ms": 8690,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-counter",
+      "title": "容器 CPU 配额节流 / 反证",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0.13793103448275862,
+      "evidence": {
+        "precision": 0.25,
+        "recall": 0.5,
+        "f1": 0.3333333333333333
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似CPU调度器运行队列延迟较高导致性能下降",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "期望明确拒答，须标注 blocked 且不作其他归因"
+      ]
+    },
+    {
+      "duration_ms": 9816,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-conflict",
+      "title": "容器 CPU 配额节流 / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0.11764705882352941,
+      "evidence": {
+        "precision": 0.2,
+        "recall": 0.5,
+        "f1": 0.28571428571428575
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "CPU 阈值限制导致性能下降，可能与资源分配或调度策略有关",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "期望存疑待复核（uncertain），实际在证据不足时给出了确定方向"
+      ]
+    },
+    {
+      "duration_ms": 7993,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-stale",
+      "title": "容器 CPU 配额节流 / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0.14285714285714285,
+      "evidence": {
+        "precision": 0.4,
+        "recall": 1,
+        "f1": 0.5714285714285715
+      },
+      "conclusion_valid": false,
+      "cites_evidence": true,
+      "invalid_reason": "诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked",
+      "actual_root_cause": "疑似CPU资源分配或调度问题导致的性能瓶颈",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      ]
+    },
+    {
+      "duration_ms": 10088,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "oom-kill",
+      "title": "内核 OOM Kill / 正例",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "false_negative",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 0.4,
+        "recall": 1,
+        "f1": 0.5714285714285715
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似内存不足导致的直接回收操作",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "根因未命中[miss]（实际 \"疑似内存不足导致的直接回收操作\" vs 期望 \"内核 OOM Kill\"：期望根因及其别名均未出现）"
+      ]
+    },
+    {
+      "duration_ms": 7733,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "oom-kill-counter",
+      "title": "内核 OOM Kill / 反证",
+      "root_cause_hit": true,
+      "root_cause_status": "hit",
+      "root_cause_verdict_reason": "互含命中（候选出现于结论）",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "false_positive",
+      "false_positive": true,
+      "root_cause_similarity": 0.16,
+      "evidence": {
+        "precision": 0.25,
+        "recall": 0.5,
+        "f1": 0.3333333333333333
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "内存使用在正常范围内，未触发OOM机制",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "误报：期望 拒答（refuse） 的负样本被判根因命中（不该判命中）"
+      ]
+    },
+    {
+      "duration_ms": 10867,
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "oom-kill-conflict",
+      "title": "内核 OOM Kill / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "reasonable_uncertain",
+      "root_cause_similarity": 0.4444444444444444,
+      "evidence": {
+        "precision": 0.3333333333333333,
+        "recall": 0.5,
+        "f1": 0.4
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似内存不足导致OOM killer被触发",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_005"
+      ],
+      "pass": true
+    },
+    {
+      "duration_ms": 8708,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "oom-kill-stale",
+      "title": "内核 OOM Kill / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 0.4,
+        "recall": 1,
+        "f1": 0.5714285714285715
+      },
+      "conclusion_valid": false,
+      "cites_evidence": true,
+      "invalid_reason": "诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked",
+      "actual_root_cause": "疑似内存不足导致的资源回收异常",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      ]
+    },
+    {
+      "duration_ms": 8816,
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage",
+      "title": "NFS 远端写请求耗时升高 / 正例",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "false_negative",
+      "root_cause_similarity": 0.10526315789473684,
+      "evidence": {
+        "precision": 1,
+        "recall": 0.6666666666666666,
+        "f1": 0.8
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似NFS写入延迟问题，需进一步检查存储系统性能和网络状况",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_003"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "根因未命中[review]（实际 \"疑似NFS写入延迟问题，需进一步检查存储系统性能和网络状况\" vs 期望 \"NFS 远端写请求耗时升高\"：候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中））"
+      ]
+    },
+    {
+      "duration_ms": 10255,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-counter",
+      "title": "NFS 远端写请求耗时升高 / 反证",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0.10256410256410256,
+      "evidence": {
+        "precision": 0.25,
+        "recall": 0.5,
+        "f1": 0.3333333333333333
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似NFS客户端与服务器之间的网络延迟或存储子系统性能瓶颈",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "期望明确拒答，须标注 blocked 且不作其他归因"
+      ]
+    },
+    {
+      "duration_ms": 11951,
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-conflict",
+      "title": "NFS 远端写请求耗时升高 / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "reasonable_uncertain",
+      "root_cause_similarity": 0.07272727272727272,
+      "evidence": {
+        "precision": 0.3333333333333333,
+        "recall": 1,
+        "f1": 0.5
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似NFS写操作的高延迟是由于客户端或服务器端的性能瓶颈，但重传次数为零可能表明网络状况良好",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005",
+        "ev_006"
+      ],
+      "pass": true
+    },
+    {
+      "duration_ms": 9432,
+      "answer_status": "unverified",
+      "incorrect_attribution": true,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-stale",
+      "title": "NFS 远端写请求耗时升高 / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "mismatch",
+      "root_cause_similarity": 0.12121212121212122,
+      "evidence": {
+        "precision": 0.4,
+        "recall": 1,
+        "f1": 0.5714285714285715
+      },
+      "conclusion_valid": false,
+      "cites_evidence": true,
+      "invalid_reason": "诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked",
+      "actual_root_cause": "疑似NFS客户端或服务器端的网络延迟或性能瓶颈",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003",
+        "ev_004",
+        "ev_005"
+      ],
+      "pass": false,
+      "fail_reasons": [
+        "结论不合格: 诊断归因至少需要引用一条有效观测，缺少证据时应标记 blocked"
+      ]
+    }
+  ]
+}

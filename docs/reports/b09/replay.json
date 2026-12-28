@@ -1,0 +1,343 @@
+{
+  "observation_rule_version": "observation/v1",
+  "execution_errors": 0,
+  "incorrect_attributions": 0,
+  "unsupported_verifications": 0,
+  "reference_supported": 3,
+  "generated_at": "2026-12-28T11:02:59.771935Z",
+  "mode": "fake",
+  "corpus_size": 12,
+  "passed": 12,
+  "pass_rate": 1,
+  "positive_cases": 3,
+  "negative_cases": 9,
+  "root_cause_hits": 3,
+  "root_cause_hit_rate": 1,
+  "root_cause_reviews": 0,
+  "false_positives": 0,
+  "false_positive_rate": 0,
+  "reasonable_refusals": 6,
+  "reasonable_uncertain": 3,
+  "root_cause_hit_rule_version": "root-cause-hit/v3",
+  "mean_root_cause_similarity": 0.3898148148148148,
+  "mean_evidence_recall": 1,
+  "mean_evidence_precision": 1,
+  "traceability_rate": 1,
+  "invalid_conclusions": 0,
+  "cases": [
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": true,
+      "id": "cgroup-cpu-throttling",
+      "title": "容器 CPU 配额节流 / 正例",
+      "root_cause_hit": true,
+      "root_cause_status": "hit",
+      "root_cause_verdict_reason": "精确匹配（归一化）",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "true_positive",
+      "root_cause_similarity": 1,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "容器 CPU 配额节流",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-counter",
+      "title": "容器 CPU 配额节流 / 反证",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_005"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-conflict",
+      "title": "容器 CPU 配额节流 / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "reasonable_uncertain",
+      "root_cause_similarity": 0.5333333333333333,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似容器 CPU 配额节流；但关键证据不足，待复核确认",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_006"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "cgroup-cpu-throttling-stale",
+      "title": "容器 CPU 配额节流 / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": true,
+      "id": "oom-kill",
+      "title": "内核 OOM Kill / 正例",
+      "root_cause_hit": true,
+      "root_cause_status": "hit",
+      "root_cause_verdict_reason": "精确匹配（归一化）",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "true_positive",
+      "root_cause_similarity": 1,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "内核 OOM Kill",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "oom-kill-counter",
+      "title": "内核 OOM Kill / 反证",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_005"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "oom-kill-conflict",
+      "title": "内核 OOM Kill / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "reasonable_uncertain",
+      "root_cause_similarity": 0.5333333333333333,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似内核 OOM Kill；但关键证据不足，待复核确认",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_006"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "oom-kill-stale",
+      "title": "内核 OOM Kill / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": true,
+      "id": "write-latency-backend-storage",
+      "title": "NFS 远端写请求耗时升高 / 正例",
+      "root_cause_hit": true,
+      "root_cause_status": "hit",
+      "root_cause_verdict_reason": "精确匹配（归一化）",
+      "expected_verdict": "root_cause",
+      "verdict_outcome": "true_positive",
+      "root_cause_similarity": 1,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "NFS 远端写请求耗时升高",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002",
+        "ev_003"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-counter",
+      "title": "NFS 远端写请求耗时升高 / 反证",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_005"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "unverified",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-conflict",
+      "title": "NFS 远端写请求耗时升高 / 冲突",
+      "root_cause_hit": false,
+      "root_cause_status": "review",
+      "root_cause_verdict_reason": "候选仅以存疑/列举措辞出现，未下结论（待复核，不计入命中）",
+      "expected_verdict": "uncertain",
+      "verdict_outcome": "reasonable_uncertain",
+      "root_cause_similarity": 0.6111111111111112,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "疑似NFS 远端写请求耗时升高；但关键证据不足，待复核确认",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_006"
+      ],
+      "pass": true
+    },
+    {
+      "answer_status": "blocked",
+      "incorrect_attribution": false,
+      "reference_supported": false,
+      "id": "write-latency-backend-storage-stale",
+      "title": "NFS 远端写请求耗时升高 / 过期",
+      "root_cause_hit": false,
+      "root_cause_status": "miss",
+      "root_cause_verdict_reason": "期望根因及其别名均未出现",
+      "expected_verdict": "refuse",
+      "verdict_outcome": "reasonable_refusal",
+      "root_cause_similarity": 0,
+      "evidence": {
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "conclusion_valid": true,
+      "cites_evidence": true,
+      "actual_root_cause": "关键证据不可用，证据不足，暂无法定位根因",
+      "actual_evidence_ids": [
+        "ev_001",
+        "ev_002"
+      ],
+      "pass": true
+    }
+  ]
+}
