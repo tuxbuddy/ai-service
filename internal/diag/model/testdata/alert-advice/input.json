@@ -1,0 +1,55 @@
+{
+  "attempt_ref": "attempt-2",
+  "target": "container-A",
+  "observed_window": {
+    "start": "2026-12-20T09:50:00Z",
+    "end": "2026-12-20T10:00:00Z"
+  },
+  "records": [
+    {
+      "evidence_id": "ev_001",
+      "resource_id": "container-A",
+      "source": "fixture",
+      "kind": "sched.runqlat",
+      "observed_at": "2026-12-20T09:59:59Z",
+      "value": 40,
+      "unit": "milliseconds",
+      "window": "10m",
+      "quality": "valid",
+      "labels": {
+        "statistic": "p95",
+        "samples": 120
+      }
+    },
+    {
+      "evidence_id": "ev_002",
+      "resource_id": "container-A",
+      "source": "fixture",
+      "kind": "cpu.throttling",
+      "observed_at": "2026-12-20T09:59:59Z",
+      "value": 94,
+      "unit": "count",
+      "window": "10m",
+      "quality": "valid",
+      "labels": {
+        "statistic": "delta",
+        "samples": 2
+      }
+    },
+    {
+      "evidence_id": "ev_003",
+      "resource_id": "host-A",
+      "source": "fixture",
+      "kind": "cpu.usage",
+      "observed_at": "2026-12-20T09:59:59Z",
+      "value": 38,
+      "unit": "percent",
+      "window": "10m",
+      "quality": "valid",
+      "labels": {
+        "statistic": "mean",
+        "samples": 60
+      }
+    }
+  ]
+}
