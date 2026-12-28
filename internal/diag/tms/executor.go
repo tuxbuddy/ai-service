@@ -35,10 +35,14 @@ if [ -z "$payload" ]; then
   exit 2
 fi
 tmp=$(mktemp /tmp/diaglite.XXXXXX) || { echo "diaglite: mktemp failed" >&2; exit 2; }
+cleanup() { rm -f "$tmp"; }
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 printf '%s\n' "$payload" > "$tmp"
 bash "$tmp"
 rc=$?
-rm -f "$tmp"
 exit $rc
 `
 
