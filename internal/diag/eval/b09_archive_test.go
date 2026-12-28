@@ -81,14 +81,19 @@ func TestB09ReferenceScope(t *testing.T) {
 func TestB09ArchivedBaseline(t *testing.T) {
 	cases := b09Cases(t)
 	var replies []b09Reply
-	var blind, replay Report
+	var blind, replay, rescored Report
 	var matrix CoverageMatrix
 	b09Read(t, "responses", &replies)
 	b09Read(t, "blind", &blind)
+	b09Read(t, "rescore", &rescored)
 	b09Read(t, "replay", &replay)
 	b09Read(t, "coverage", &matrix)
 	if len(replies) != len(cases) || len(blind.Cases) != len(cases) || blind.Model != "Qwen3-4B-Q4_K_M" {
 		t.Fatal("mismatched calibration records")
+	}
+	if blind.RootCauseHitRuleVersion != "root-cause-hit/v3" || replay.RootCauseHitRuleVersion != blind.RootCauseHitRuleVersion ||
+		blind.FalsePositives != 1 || rescored.FalsePositives != 0 || !rescored.GeneratedAt.After(blind.GeneratedAt) {
+		t.Fatal("keep the original baseline separate from the offline rescore")
 	}
 
 	refs := map[string]int{}
@@ -134,7 +139,7 @@ func TestB09ArchivedBaseline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := Run(t.Context(), cases, Config{Mode: ModeBlind, Now: func() time.Time { return blind.GeneratedAt },
+	got, err := Run(t.Context(), cases, Config{Mode: ModeBlind, Now: func() time.Time { return rescored.GeneratedAt },
 		LLM: &LLMOptions{Model: blind.Model, BaseURL: server.URL + "/v1", APIKey: "offline-test", TimeoutSec: 10}})
 	if err != nil || int(calls.Load()) != len(cases) {
 		t.Fatalf("replay mismatch: %v", err)
@@ -142,18 +147,34 @@ func TestB09ArchivedBaseline(t *testing.T) {
 	for i := range got.Cases {
 		// Network latency is recorded only at inference time.
 		got.Cases[i].DurationMS = 0
-		blind.Cases[i].DurationMS = 0
+		old := blind.Cases[i]
+		old.DurationMS = 0
+		if old.ID == "oom-kill-counter" {
+			if old.VerdictOutcome != OutcomeFalsePositive || got.Cases[i].VerdictOutcome != OutcomeMismatch || got.Cases[i].Pass {
+				t.Fatal("negating a candidate is not the requested refusal")
+			}
+		} else {
+			b09Same(t, old.ID, got.Cases[i], old)
+		}
 	}
-	b09Same(t, "blind report", got, blind)
+	b09Same(t, "offline rescore", got, rescored)
 	fake, err := Run(t.Context(), cases, Config{Mode: ModeFake, Now: func() time.Time { return replay.GeneratedAt }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b09Same(t, "replay report", fake, replay)
-	cov := BuildCoverage(cases, fake, got, nil)
+	wantFake := replay
+	wantFake.RootCauseHitRuleVersion = RootCauseHitRuleVersion
+	b09Same(t, "replay report", fake, wantFake)
+	// Preserve the v3 reason text. Only the wording of one failure changes.
+	cov := BuildCoverage(cases, &replay, &blind, nil)
 	cov.GeneratedAt = matrix.GeneratedAt
 	if err := cov.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	b09Same(t, "coverage", cov, matrix)
+	updated := BuildCoverage(cases, fake, got, nil)
+	if err := updated.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	b09Same(t, "coverage counts", updated.Counts, matrix.Counts)
 }
