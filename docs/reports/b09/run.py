@@ -41,6 +41,7 @@ REQUESTS = [
 ]
 OPTIONS = [
     "--offline", "--alias", MODEL, "--n-gpu-layers", "0", "--device", "none",
+    "--load-mode", "mmap", "--no-repack",
     "--fit", "off", "--threads", "2", "--threads-batch", "2", "--parallel", "1",
     "--ctx-size", "4096", "--ubatch-size", "128", "--seed", "42", "--temp", "0", "--n-predict", "512",
     "--reasoning", "off", "--chat-template-kwargs", '{"enable_thinking":false}',
