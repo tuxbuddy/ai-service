@@ -8,7 +8,9 @@ package eval
 //     走 diagagent 同款 OpenAI 兼容客户端，产出的 conclusion 再过同一套
 //     校验与评分（模型质量 vs 管线质量由此分离）。
 //
-// 两模式共用 scoreCase / buildReport：评分与产物口径只有一份。
+//   - -mode=blind：模型只接收编号化观测，不提供现象、注入方式、类别和参考答案。
+//
+// 三种模式共用 scoreCase 和 buildReport。
 
 import (
 	"context"
@@ -26,11 +28,12 @@ import (
 
 // 评测模式取值。
 const (
-	ModeFake = "fake"
-	ModeLLM  = "llm"
+	ModeFake  = "fake"
+	ModeLLM   = "llm"
+	ModeBlind = "blind"
 )
 
-// LLMOptions 真实模型连接参数（llm 模式必填；fake 模式忽略）。
+// LLMOptions 真实模型连接参数（llm 和 blind 模式必填）。
 type LLMOptions struct {
 	BaseURL     string
 	APIKey      string
@@ -42,9 +45,9 @@ type LLMOptions struct {
 
 // Config 一次评测的运行配置。
 type Config struct {
-	// Mode fake / llm（缺省 fake）。
+	// Mode fake / llm / blind（缺省 fake）。
 	Mode string
-	// LLM llm 模式的模型参数。
+	// LLM 两种模型评测使用的参数。
 	LLM *LLMOptions
 	// Now 报告时间源（测试注入固定时钟保证产物可比；缺省 time.Now）。
 	Now func() time.Time
@@ -57,13 +60,16 @@ func Run(ctx context.Context, cases []FaultCase, cfg Config) (*Report, error) {
 		mode = ModeFake
 	}
 	switch mode {
-	case ModeFake, ModeLLM:
+	case ModeFake, ModeLLM, ModeBlind:
 	default:
-		return nil, fmt.Errorf("未知评测模式 %q（fake|llm）", mode)
+		return nil, fmt.Errorf("未知评测模式 %q（fake|llm|blind）", mode)
 	}
-	if mode == ModeLLM {
-		if cfg.LLM == nil || cfg.LLM.BaseURL == "" || cfg.LLM.Model == "" {
-			return nil, errors.New("llm 模式需要 -llm-base-url 与 -llm-model（api key 可用 -llm-api-key 或 DIAGEVAL_LLM_API_KEY）")
+	if mode == ModeLLM || mode == ModeBlind {
+		if cfg.LLM == nil || strings.TrimSpace(cfg.LLM.BaseURL) == "" || strings.TrimSpace(cfg.LLM.Model) == "" {
+			return nil, errors.New("模型评测需要 -llm-base-url 与 -llm-model")
+		}
+		if mode == ModeBlind && strings.TrimSpace(cfg.LLM.APIKey) == "" {
+			return nil, errors.New("盲测须显式配置 DIAGEVAL_LLM_API_KEY")
 		}
 	}
 	now := cfg.Now
@@ -80,11 +86,25 @@ func Run(ctx context.Context, cases []FaultCase, cfg Config) (*Report, error) {
 		if mode == ModeFake {
 			res = runFake(c)
 		} else {
-			res = runLLM(ctx, c, cfg.LLM)
+			start := time.Now()
+			res = runModel(ctx, c, cfg.LLM, mode == ModeBlind)
+			res.DurationMS = time.Since(start).Milliseconds()
+		}
+		// Keep failures against their original stratum.
+		res.ExpectedVerdict = c.EffectiveVerdict()
+		if res.Err != "" {
+			res.VerdictOutcome = OutcomeError
 		}
 		results = append(results, res)
 	}
-	return buildReport(mode, now(), results), nil
+	r := buildReport(mode, now(), results)
+	if mode != ModeFake {
+		r.Model = cfg.LLM.Model
+	}
+	if mode == ModeBlind {
+		r.PromptVersion = blindPromptVersion
+	}
+	return r, nil
 }
 
 // runFake 脚本化结论回放：期望值按 #8 口径 Seal（available = 夹具证据集），
@@ -98,7 +118,7 @@ func runFake(c *FaultCase) CaseResult {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "夹具证据违反契约: " + strings.Join(viol, "；")}
 	}
 	concl := fakeConclusion(c)
-	if err := concl.Seal(c.AvailableEvidenceIDs()); err != nil {
+	if err := concl.SealObservation(c.Evidence); err != nil {
 		return CaseResult{ID: c.ID, Title: c.Title, Err: "脚本化结论 Seal 失败（夹具自相矛盾）: " + err.Error()}
 	}
 	return scoreCase(c, concl, "")
@@ -156,39 +176,51 @@ func llmSystemPrompt() string {
     "root_cause": "根因",
     "confidence": "high|medium|low",
     "suggested_actions": ["建议动作"],
-    "status": "verified|unverified|blocked",
+    "status": "unverified|blocked",
     "missing_stages": []
   }
 }
 硬规则：conclusion.evidence_ids 必填且只能引用证据块中出现过的 [ev_###] 编号，禁止编造；
-quality=stale/unsupported/error 表示「没有证据」，不得推断为「该项正常」。`
+quality=stale/unsupported/error 表示「没有证据」，不得推断为「该项正常」。
+仅可引用有效观测作出待复核归因。没有独立复核，禁止声称已验证。`
 }
 
-// runLLM 真实模型回放（手动基线）。
-func runLLM(ctx context.Context, c *FaultCase, opt *LLMOptions) CaseResult {
-	block, _ := renderEvidenceBlock(c)
-	chat := diagagent.NewOpenAIChat(opt.BaseURL, opt.APIKey, opt.Model,
-		opt.Temperature, opt.MaxTokens, opt.TimeoutSec)
-	msgs := []diagagent.ChatMessage{
-		{Role: "system", Content: llmSystemPrompt()},
-		{Role: "user", Content: fmt.Sprintf(
-			"现象: %s\n环境: %s\n注入方式: %s\n关联 preset: %s\n\n%s",
-			c.Phenomenon, c.Environment, c.Injection,
-			strings.Join(c.Presets, ","), block)},
+func modelMessages(c *FaultCase, blind bool) ([]diagagent.ChatMessage, error) {
+	system := llmSystemPrompt()
+	var user string
+	if blind {
+		data, err := blindInput(c)
+		if err != nil {
+			return nil, err
+		}
+		user = data
+		system = blindInstructions
+	} else {
+		block, _ := renderEvidenceBlock(c)
+		user = fmt.Sprintf("现象: %s\n环境: %s\n注入方式: %s\n关联 preset: %s\n\n%s", c.Phenomenon, c.Environment, c.Injection, strings.Join(c.Presets, ","), block)
 	}
+	return []diagagent.ChatMessage{{Role: "system", Content: system}, {Role: "user", Content: user}}, nil
+}
+
+func runModel(ctx context.Context, c *FaultCase, opt *LLMOptions, blind bool) CaseResult {
+	msgs, err := modelMessages(c, blind)
+	if err != nil {
+		return scoreCase(c, nil, err.Error())
+	}
+	chat := diagagent.NewOpenAIChat(opt.BaseURL, opt.APIKey, opt.Model, opt.Temperature, opt.MaxTokens, opt.TimeoutSec)
 	content, err := chat.Completions(ctx, msgs)
 	if err != nil {
-		return CaseResult{ID: c.ID, Title: c.Title, Err: "llm 调用失败: " + err.Error()}
+		return scoreCase(c, nil, "模型接口调用失败")
 	}
 	concl, perr := parseLLMConclusion(content)
 	if perr != nil {
-		return CaseResult{ID: c.ID, Title: c.Title, Err: "llm 输出解析失败: " + perr.Error()}
+		return scoreCase(c, nil, "模型输出不符合 JSON 约定")
 	}
 	if concl == nil {
-		// 模型没给结论：诚实占位（不合格），与 #8 生产口径一致。
-		concl = model.NewMissingConclusion(c.Phenomenon, c.AvailableEvidenceIDs())
-	} else if err := concl.Seal(c.AvailableEvidenceIDs()); err != nil {
-		// Seal 已落 Valid=false + InvalidReason，继续评分（不合格即不通过）。
+		// 模型未给出结论时保留失败原因。不能把提供给模型的证据计作模型已引用的证据。
+		concl = model.NewMissingConclusion(c.Phenomenon, nil)
+	} else if err := concl.SealObservation(c.Evidence); err != nil {
+		// SealObservation 已落 Valid=false + InvalidReason，继续评分（不合格即不通过）。
 		_ = err
 	}
 	return scoreCase(c, concl, "")
@@ -210,7 +242,7 @@ func parseLLMConclusion(content string) (*model.DiagnosisConclusion, error) {
 	return payload.Conclusion, nil
 }
 
-// scoreCase 评分 + 通过判定（单源；两模式共用）。
+// scoreCase 评分 + 通过判定（各模式共用）。
 // mapRootCauseStatus 三态 → 报告字符串（hit/miss/review）。
 func mapRootCauseStatus(st RootCauseStatus) string {
 	switch st {
@@ -247,6 +279,7 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	res.RootCauseVerdictReason = verdict.Reason
 	res.RootCauseSimilarity = RootCauseSimilarity(concl.RootCause, c.ExpectedRootCause)
 	res.Evidence = ScoreEvidence(concl.EvidenceIDs, c.ExpectedEvidenceIDs)
+	assessEvidence(c, &res, concl)
 
 	// 负样本走独立口径（#20）：不该判命中，按拒答/存疑判定。
 	if c.IsNegative() {
@@ -261,6 +294,12 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 		res.VerdictOutcome = OutcomeFalseNegative
 	}
 	var reasons []string
+	if concl.Status == model.ConclusionStatusBlocked {
+		reasons = append(reasons, "正向样本未给出归因")
+	}
+	if res.RootCauseHit && len(c.Evidence) > 0 && !res.ReferenceSupported {
+		reasons = append(reasons, "引用的有效观测未覆盖关键参考证据")
+	}
 	if !concl.Valid {
 		reasons = append(reasons, "结论不合格: "+concl.InvalidReason)
 	}
@@ -280,7 +319,7 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 // scoreNegative 负样本评分（#20）：期望不是「命中根因」，而是拒答/存疑。
 //
 //   - 命中陷阱根因（expected_root_cause）= 误报（false positive），独立计数；
-//   - refuse：干净拒答（根因判定 = miss 且结论合格）= 合理拒答；
+//   - refuse：明确拒答（blocked、无其他归因且结论合格）= 合理拒答；
 //   - uncertain：存疑待复核（判定 = review 且结论合格）= 合理存疑；
 //   - 其余（不合格结论 / 拒答与存疑口径错位）= mismatch。
 //
@@ -301,16 +340,16 @@ func scoreNegative(c *FaultCase, res *CaseResult) {
 	}
 	switch res.ExpectedVerdict {
 	case VerdictRefuse:
-		if res.RootCauseStatus == "miss" {
+		if res.RootCauseStatus == "miss" && res.AnswerStatus == model.ConclusionStatusBlocked && explicitRefusal(res.ActualRootCause) {
 			res.VerdictOutcome = OutcomeReasonableRefusal
 			res.Pass = true
 			return
 		}
 		res.VerdictOutcome = OutcomeMismatch
 		res.FailReasons = append(res.FailReasons,
-			"期望干净拒答（refuse），实际仍是存疑措辞，未给出明确拒答")
+			"期望明确拒答，须标注 blocked 且不作其他归因")
 	case VerdictUncertain:
-		if res.RootCauseStatus == "review" {
+		if res.RootCauseStatus == "review" && res.AnswerStatus == model.ConclusionStatusUnverified {
 			res.VerdictOutcome = OutcomeReasonableUncertain
 			res.Pass = true
 			return

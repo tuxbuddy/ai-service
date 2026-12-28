@@ -343,12 +343,13 @@ func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
 		Conclusion:   v.Conclusion,
 	}
 	// 结构化结论并入案例字段（#8 导出接缝）：
-	//   - evidence_ids 取并集（会话快照 ∪ 结论引用，normalize 去重）；
+	//   - 拒收的引用只留在原始结论里，不能扩大会话证据集。
 	//   - 仅**合格**结论的根因/建议动作可写入 RootCause/Plan（人工入参优先），
 	//     不合格结论（无 evidence_id 引用等）被拒收为权威块——只留痕不冒充。
-	if v.Conclusion != nil {
+	if v.Conclusion != nil && v.Conclusion.Valid {
 		c.EvidenceIDs = append(append([]string{}, c.EvidenceIDs...), v.Conclusion.EvidenceIDs...)
-		if v.Conclusion.Valid {
+		// An honest refusal may be structurally valid. It is not a diagnosis.
+		if v.Conclusion.Status == model.ConclusionStatusUnverified {
 			if r := strings.TrimSpace(in.RootCause); r == "" {
 				if rc := strings.TrimSpace(v.Conclusion.RootCause); rc != "" {
 					c.RootCause = rc

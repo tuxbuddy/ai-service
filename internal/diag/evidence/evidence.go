@@ -279,6 +279,14 @@ const qualityLegend = "quality 语义（硬规则）：valid=有正常读数；s
 // （quality 全程显式标注；unsupported/stale/error 保留原文与 reason，
 // 绝不静默丢弃）。maxChars<=0 时不截断。
 func (s *Snapshot) RenderPrompt(maxChars int) string {
+	text, _ := s.RenderPromptWithRecords(maxChars)
+	return text
+}
+
+// RenderPromptWithRecords returns only fully included observations. A label or
+// an incomplete last line containing a plausible ID cannot authorize a citation.
+// The full snapshot remains available to the caller.
+func (s *Snapshot) RenderPromptWithRecords(maxChars int) (string, []*Record) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "【内核证据（manage-service bpf 遥测，窗口 %s ~ %s）】\n", s.From, s.To)
 	fmt.Fprintf(&b, "%s\n", qualityLegend)
@@ -312,6 +320,8 @@ func (s *Snapshot) RenderPrompt(maxChars int) string {
 		fmt.Fprintf(&b, "警告：%s\n", w)
 	}
 
+	complete := 0
+	lastBoundary := b.Len()
 	for _, r := range s.Records {
 		fmt.Fprintf(&b, "- [%s] %s %s", r.EvidenceID, r.Kind, r.Quality)
 		if r.Severity != "" {
@@ -337,16 +347,23 @@ func (s *Snapshot) RenderPrompt(maxChars int) string {
 			fmt.Fprintf(&b, " artifact=%s", r.ArtifactRef)
 		}
 		b.WriteString("\n")
+		if maxChars <= 0 || b.Len() <= maxChars {
+			complete++
+			lastBoundary = b.Len()
+		}
 	}
 
 	out := b.String()
 	if maxChars > 0 {
 		origLen := len(out)
 		if truncated, cut := stringx.TruncBytes(out, maxChars); cut {
-			out = truncated + fmt.Sprintf("\n...（证据块截断，原始 %d 字符；完整记录可通过 manage_collect_kernel_evidence 工具按 kind/severity 过滤拉取）", origLen)
+			if lastBoundary <= len(truncated) {
+				truncated = out[:lastBoundary]
+			}
+			out = truncated + fmt.Sprintf("\n...（证据块截断，原始 %d 字节。可通过 manage_collect_kernel_evidence 工具按 kind/severity 过滤拉取完整记录）", origLen)
 		}
 	}
-	return out
+	return out, s.Records[:complete]
 }
 
 // renderLabels 稳定排序渲染标签对（k=v 逗号连接）。

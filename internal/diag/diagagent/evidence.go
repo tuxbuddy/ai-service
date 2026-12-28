@@ -74,14 +74,14 @@ func NewEvidencePhase(cfg EvidenceConfig, httpClient *http.Client) *EvidencePhas
 	}
 }
 
-// fetchBlock 拉取快照并渲染注入块（返回快照供归档取 evidence_id 集）。
-// 快照为 nil = 证据阶段整体不可用（渲染块带降级说明）；块为空 = 阶段关闭。
+// fetchBlock 拉取快照并渲染注入块（返回完整展示的记录，供归档与引用校验）。
+// 无完整记录时没有可引用的编号。块为空表示证据阶段关闭。
 //
 // 失败语义与 ContextBlock 一致：任何一路拉取失败都不拖垮诊断会话，也不允许
 // 静默消失——返回带「证据不可用」说明的块（模型据此明确告知用户「该窗口
 // 无内核证据」，而不是当作「无异常」）。快照内 single-路失败由
 // Snapshot.Warnings 承载。
-func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) (*evidence.Snapshot, string) {
+func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) ([]*evidence.Record, string) {
 	if p == nil || p.Client == nil {
 		return nil, ""
 	}
@@ -99,24 +99,24 @@ func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) (*evidence.Sn
 		// 事件与分布两路均失败：快照为空壳，附加整体说明。
 		snap.Warnings = append(snap.Warnings, "证据拉取整体失败："+err.Error())
 	}
-	return snap, snap.RenderPrompt(p.MaxChars)
+	text, records := snap.RenderPromptWithRecords(p.MaxChars)
+	return records, text
 }
 
 // ContextBlock 拉取目标 IP 最近窗口的内核证据并渲染为注入块（仅字符串面；
-// 需要快照的调用方走 fetchBlock）。
+// 需要完整展示记录的调用方走 fetchBlock）。
 func (p *EvidencePhase) ContextBlock(ctx context.Context, ip string) string {
 	_, block := p.fetchBlock(ctx, ip)
 	return block
 }
 
-// evidenceIDList 从快照提取会话内 evidence_id 集（归档/会话元数据用；
-// 按记录顺序，空编号跳过）。nil 快照返回 nil。
-func evidenceIDList(snap *evidence.Snapshot) []string {
-	if snap == nil {
+// evidenceIDList 只登记当前会话实际展示的编号。
+func evidenceIDList(records []*evidence.Record) []string {
+	if records == nil {
 		return nil
 	}
-	out := make([]string, 0, len(snap.Records))
-	for _, r := range snap.Records {
+	out := make([]string, 0, len(records))
+	for _, r := range records {
 		if id := strings.TrimSpace(r.EvidenceID); id != "" {
 			out = append(out, id)
 		}

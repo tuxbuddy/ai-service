@@ -1,55 +1,47 @@
-# 故障夹具覆盖矩阵（issue #20）
+# 诊断覆盖矩阵
 
-- 故障集：50 条样本 / 30 类机制（每类含正样本，负样本独立统计）
-- 本文件由测试锚定（TestCoverageDocSnapshot），与内嵌夹具一致；复跑命令：`go run ./cmd/diageval -mode=fake -coverage-out logs/eval-coverage.json -coverage-md docs/eval-coverage.md`
+本次共 50 条样本，覆盖 30 类机制。只有同类内的全部记录通过，该类才计入通过数。
 
-## 分层口径
-
-| 层 | 含义 |
-| --- | --- |
-| 回放（fake） | 内嵌管线回放：证据注入渲染 → 结论强制校验 → 评分，确定性，CI 门禁 |
-| 实测模型（llm） | 真实模型对同一夹具作答打基线，需 DIAGEVAL_LLM_API_KEY 与脱敏数据 |
-| 端到端（e2e） | 真实环境演练，按发现/定位/采集/分析/规划/审批/执行/验证逐阶段留证 |
+| 评测层 | 依据 | 通过记录 / 已执行 | 通过类别 / 全部 |
+| --- | --- | --- | --- |
+| 回放（fake） | 按夹具检查渲染、引用和判分 | 50/50 | 30/30 |
+| 实测模型（llm） | 本次未提供模型结果 | 未执行 | 未执行 |
+| 真实故障 | 实际目标、负载、原始观测和前后窗口 | 未执行 | 未执行 |
+| 端到端（e2e） | 发现、定位、采集、分析、规划、审批、执行、验证的逐阶段记录 | 未执行 | 未执行 |
 
 ## 逐类覆盖
 
-| 类别 | 样本（正/负） | 回放（fake） | 实测模型（llm） | 端到端（e2e） |
-| --- | --- | --- | --- | --- |
-| cgroup-cpu-throttling | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| conntrack-full | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| cpu-steal-time | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| disk-await-bottleneck | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| disk-bad-sector | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| disk-full | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| dns-resolution-failure | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| fd-exhausted | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| fs-corruption | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| inode-exhausted | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| irq-migration-skew | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| listen-backlog-overflow | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| memcg-oom-kill | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| mtu-blackhole | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| nice-starvation | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| ntp-clock-drift | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| oom-kill | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| page-cache-squeeze | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| pid-exhausted | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| raid-degraded | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| reclaim-spike | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| retrans-storm | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| runq-saturation | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| skb-drop-flood | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| slab-memory-leak | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| smart-pending-sectors | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| softirq-storm | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| swap-thrash | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| thermal-throttling | 2（1/1） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
-| write-latency-backend-storage | 1（1/0） | passed（已跑，全绿） | not_run（未跑：llm 实测档需 DIAGEVAL_LLM_API_KEY 与脱敏数据配置（手动基线采集），本机未配置，离线回放分数不折算） | not_run（未跑：端到端需真实环境演练并逐阶段（发现/定位/采集/分析/规划/审批/执行/验证）留证，本机无演练环境，离线回放分数不折算） |
+| 类别 | 样本（正/负） | 回放 | 实测模型（llm） | 真实故障 | 端到端 |
+| --- | --- | --- | --- | --- | --- |
+| cgroup-cpu-throttling | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| conntrack-full | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| cpu-steal-time | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| disk-await-bottleneck | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| disk-bad-sector | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| disk-full | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| dns-resolution-failure | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| fd-exhausted | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| fs-corruption | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| inode-exhausted | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| irq-migration-skew | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| listen-backlog-overflow | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| memcg-oom-kill | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| mtu-blackhole | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| nice-starvation | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| ntp-clock-drift | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| oom-kill | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| page-cache-squeeze | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| pid-exhausted | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| raid-degraded | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| reclaim-spike | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| retrans-storm | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| runq-saturation | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| skb-drop-flood | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| slab-memory-leak | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| smart-pending-sectors | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| softirq-storm | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| swap-thrash | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| thermal-throttling | 2（1/1） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
+| write-latency-backend-storage | 1（1/0） | passed | not_run（本次没有模型评测报告） | not_run（本次没有真实故障记录） | not_run（本次没有完整流程演练记录） |
 
-## 汇总
-
-- 回放（fake）已跑且全绿：30/30 类
-- 实测模型（llm）已跑且全绿：0/30 类
-- 端到端（e2e）已走通：0/30 类
-
-> 未跑的层明确标注 not_run 与原因；离线回放分数不折算成实测/端到端成功率（#20 验收）。
+未跑的项目保留 not_run 和原因。四层分别统计。
