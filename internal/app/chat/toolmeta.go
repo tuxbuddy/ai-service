@@ -10,6 +10,7 @@
 package chat
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/oagentkit/guardx/toolfail"
@@ -24,14 +25,15 @@ import (
 // DurationMs 不带 omitempty：tool 消息的耗时字段恒在 JSON 里（拒绝/未执行
 // 记 0），消费方拿到的不会是 null——issue #13 的判据就是「非 null」。
 type ToolMeta struct {
-	ToolCallID  string `json:"tool_call_id,omitempty"`
-	ConfirmID   string `json:"confirm_id,omitempty"`
-	Name        string `json:"name,omitempty"`
-	DurationMs  int64  `json:"duration_ms"`
-	ArgBytes    int    `json:"arg_bytes,omitempty"`
-	ResultBytes int    `json:"result_bytes,omitempty"`
-	ErrorClass  string `json:"error_class,omitempty"`
-	Denied      bool   `json:"denied,omitempty"`
+	Readings    *tools.OperatorReadings `json:"operator_readings,omitempty"`
+	ToolCallID  string                  `json:"tool_call_id,omitempty"`
+	ConfirmID   string                  `json:"confirm_id,omitempty"`
+	Name        string                  `json:"name,omitempty"`
+	DurationMs  int64                   `json:"duration_ms"`
+	ArgBytes    int                     `json:"arg_bytes,omitempty"`
+	ResultBytes int                     `json:"result_bytes,omitempty"`
+	ErrorClass  string                  `json:"error_class,omitempty"`
+	Denied      bool                    `json:"denied,omitempty"`
 	// Approved 用户确认结果（仅确认流路径；指针形以保留 false）。
 	Approved *bool `json:"approved,omitempty"`
 }
@@ -44,6 +46,35 @@ func ToolHistoryContent(m *session.Message) string {
 		name = extraField(m.Extra, "name")
 	}
 	return tools.DiagnosisHistoryContent(name, m.Content)
+}
+
+// PrepareToolDisplay applies the normal history filter, then enriches only
+// the HTTP response copy. Remove the private metadata key even on invalid or
+// unsupported records. Subsequent turns read the unchanged stored Content.
+func PrepareToolDisplay(m *session.Message, allow tools.ReadingAccess) {
+	m.Content = ToolHistoryContent(m)
+	if len(m.Extra) == 0 {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(m.Extra, &fields) != nil {
+		m.Extra = nil
+		return
+	}
+	payload, ok := fields["operator_readings"]
+	if !ok {
+		return
+	}
+	delete(fields, "operator_readings")
+	m.Extra = mustJSON(fields)
+	var meta ToolMeta
+	if json.Unmarshal(m.Extra, &meta) != nil || meta.Denied || meta.ErrorClass != "" || (meta.Approved != nil && !*meta.Approved) || (m.Name != "" && m.Name != meta.Name) {
+		return
+	}
+	var readings tools.OperatorReadings
+	if allow != nil && json.Unmarshal(payload, &readings) == nil && readings.Review != nil && allow(readings.Review.CitationSource) {
+		m.Content = readings.Display(meta.Name, m.Content)
+	}
 }
 
 // ToolSummaryMsgs 会话详情附带的工具汇总（issue #13 判据2）：

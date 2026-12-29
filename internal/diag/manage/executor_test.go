@@ -97,7 +97,7 @@ func (f *fakeManage) handler(t *testing.T) http.HandlerFunc {
 			f.createProjects = append(f.createProjects, pid)
 			f.mu.Unlock()
 			_, _ = w.Write(okEnvelope(map[string]any{
-				"task": map[string]any{"id": 100, "status": "pending",
+				"task": map[string]any{"id": 100, "project_id": pid, "action": "run_artifact", "attempt_id": 1, "status": "pending",
 					"targets": []map[string]any{}},
 			}))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ops-tasks/100":
@@ -108,10 +108,13 @@ func (f *fakeManage) handler(t *testing.T) http.HandlerFunc {
 				idx = len(f.taskStatuses) - 1
 			}
 			status := f.taskStatuses[idx]
-			targets := f.targets
+			targets := append([]TargetView(nil), f.targets...)
+			for i := range targets {
+				targets[i].TaskID = 100
+			}
 			f.mu.Unlock()
 			_, _ = w.Write(okEnvelope(map[string]any{
-				"task": map[string]any{"id": 100, "status": status, "targets": targets},
+				"task": map[string]any{"id": 100, "project_id": 3, "action": "run_artifact", "attempt_id": 1, "status": status, "targets": targets},
 			}))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)

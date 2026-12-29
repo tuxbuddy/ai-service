@@ -23,7 +23,6 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -31,13 +30,13 @@ import (
 	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/ai-service/internal/diag/executor"
+	"github.com/tuxbuddy/ai-service/internal/diag/target"
 )
 
 // manage-service REST 路径常量。
 const (
 	endpointArtifacts    = "api/v1/artifacts"
 	endpointArtifactByID = "api/v1/artifacts/%d"
-	endpointQuickSearch  = "api/v1/instances/quick-search"
 	endpointOpsTasks     = "api/v1/projects/%d/ops-tasks"
 	endpointOpsTaskByID  = "api/v1/ops-tasks/%d"
 )
@@ -97,25 +96,30 @@ type RunArtifactPayload struct {
 
 // TargetView 逐机执行目标视图。
 type TargetView struct {
-	AgentID  uint64          `json:"agent_id"`
-	Hostname string          `json:"hostname"`
-	IP       string          `json:"ip"`
-	Status   string          `json:"status"`
-	Message  string          `json:"message"`
-	Result   json.RawMessage `json:"result,omitempty"`
+	TaskID       uint64          `json:"task_id"`
+	AgentMissing bool            `json:"agent_missing,omitempty"`
+	AgentID      uint64          `json:"agent_id"`
+	Hostname     string          `json:"hostname"`
+	IP           string          `json:"ip"`
+	Status       string          `json:"status"`
+	Message      string          `json:"message"`
+	Result       json.RawMessage `json:"result,omitempty"`
 }
 
 // TaskView ops 任务视图（GetTask 返回含 targets）。
 type TaskView struct {
-	ID      uint64       `json:"id"`
-	Status  string       `json:"status"`
-	Summary string       `json:"summary"`
-	Targets []TargetView `json:"targets,omitempty"`
+	ProjectID uint64       `json:"project_id"`
+	Action    string       `json:"action"`
+	AttemptID int          `json:"attempt_id"`
+	ID        uint64       `json:"id"`
+	Status    string       `json:"status"`
+	Summary   string       `json:"summary"`
+	Targets   []TargetView `json:"targets,omitempty"`
 }
 
 // envelope manage-service 统一响应信封 {code, message, data}。
 type envelope struct {
-	Code    int             `json:"code"`
+	Code    *int            `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data"`
 }
@@ -201,39 +205,13 @@ func (c *Client) GetArtifact(ctx context.Context, id uint64) (*ArtifactRef, erro
 	}, nil
 }
 
-// ResolveAgentID 按 IP 经 quick-search 解析实例。优先精确匹配 ip 字段，
-// 未命中时取首行（quick-search 为 LIKE 检索，通常已按 IP 收敛）。
+// ResolveAgentID 只接受可见范围内唯一且与所请求 IP 一致的项目实例。
 func (c *Client) ResolveAgentID(ctx context.Context, ip string) (*AgentRef, error) {
-	ip = strings.TrimSpace(ip)
-	if ip == "" {
-		return nil, errors.New("manage: 目标 IP 为空")
-	}
-	data, err := c.do(ctx, http.MethodGet,
-		endpointQuickSearch+"?keyword="+url.QueryEscape(ip), nil, "")
+	hit, err := target.Lookup(ip, func(endpoint string) (json.RawMessage, error) { return c.do(ctx, http.MethodGet, endpoint, nil, "") })
 	if err != nil {
 		return nil, err
 	}
-	var wrapped struct {
-		List []struct {
-			ID        uint64 `json:"id"`
-			IP        string `json:"ip"`
-			Hostname  string `json:"hostname"`
-			ProjectID uint64 `json:"project_id"`
-		} `json:"list"`
-	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
-		return nil, fmt.Errorf("quick-search: 解析响应失败: %w", err)
-	}
-	if len(wrapped.List) == 0 {
-		return nil, fmt.Errorf("manage: 未在管控面找到 IP %s 对应的实例", ip)
-	}
-	for i := range wrapped.List {
-		if row := wrapped.List[i]; strings.TrimSpace(row.IP) == ip {
-			return &AgentRef{ID: row.ID, IP: row.IP, Hostname: row.Hostname, ProjectID: row.ProjectID}, nil
-		}
-	}
-	first := wrapped.List[0]
-	return &AgentRef{ID: first.ID, IP: first.IP, Hostname: first.Hostname, ProjectID: first.ProjectID}, nil
+	return &AgentRef{ID: hit.ID, IP: hit.IP, Hostname: hit.Hostname, ProjectID: hit.ProjectID}, nil
 }
 
 // CreateRunArtifactTask 创建 run_artifact ops 任务，返回任务视图（含 targets）。
@@ -260,19 +238,22 @@ func (c *Client) CreateRunArtifactTask(ctx context.Context, projectID uint64,
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "create")
+	return parseTask(data, "create", 0)
 }
 
 // GetTask 查询任务状态与逐机目标。
 func (c *Client) GetTask(ctx context.Context, taskID uint64) (*TaskView, error) {
+	if taskID == 0 {
+		return nil, errors.New("task_id 为空")
+	}
 	data, err := c.do(ctx, http.MethodGet, fmt.Sprintf(endpointOpsTaskByID, taskID), nil, "")
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "get")
+	return parseTask(data, "get", taskID)
 }
 
-func parseTask(data json.RawMessage, op string) (*TaskView, error) {
+func parseTask(data json.RawMessage, op string, expectedID uint64) (*TaskView, error) {
 	var wrapped struct {
 		Task *TaskView `json:"task"`
 	}
@@ -281,6 +262,9 @@ func parseTask(data json.RawMessage, op string) (*TaskView, error) {
 	}
 	if wrapped.Task == nil || wrapped.Task.ID == 0 {
 		return nil, fmt.Errorf("%s: 响应缺少 task.id", op)
+	}
+	if expectedID != 0 && wrapped.Task.ID != expectedID {
+		return nil, fmt.Errorf("%s: 返回的任务与请求编号不一致", op)
 	}
 	return wrapped.Task, nil
 }
@@ -313,8 +297,11 @@ func (c *Client) do(ctx context.Context, method, subPath string, body io.Reader,
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, fmt.Errorf("%s: 解析响应失败: %s", path.Base(subPath), executor.Redact(truncate(string(raw), 512)))
 	}
-	if env.Code != 0 {
-		return nil, &EnvelopeError{Code: env.Code, Message: env.Message}
+	if env.Code == nil {
+		return nil, fmt.Errorf("manage 响应缺少状态码")
+	}
+	if *env.Code != 0 {
+		return nil, &EnvelopeError{Code: *env.Code, Message: env.Message}
 	}
 	return env.Data, nil
 }

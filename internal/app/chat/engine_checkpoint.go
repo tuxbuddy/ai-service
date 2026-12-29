@@ -343,7 +343,7 @@ func (s *Service) projectModelHistory(ctx context.Context, sessionID, raw string
 			out = append(out, &session.Message{
 				MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool", Content: m.Content,
 				Extra: mustJSON(ToolMeta{
-					ToolCallID: m.ToolCallID, Name: name,
+					ToolCallID: m.ToolCallID, Name: name, Readings: meta.readings,
 					DurationMs: meta.duration.Milliseconds(), ArgBytes: meta.argBytes,
 					ResultBytes: len(m.Content), ErrorClass: errorClassOf(meta.execErr),
 				}),

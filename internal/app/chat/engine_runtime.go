@@ -339,9 +339,9 @@ func (s *Service) buildRuntimePipeline(t *rtTurn, p *profile.Profile) (*pipeline
 //     前缀回喂），modelHint（toolfail 失败分类指引）随错误文本保留。
 func (s *Service) runtimeToolHandler(t *rtTurn, name string, hctx context.Context, args []byte) (string, error) {
 	start := time.Now()
-	result, execErr, failPolicy, modelHint, _ := s.executeTool(hctx, name, json.RawMessage(args), t.tctx)
+	result, execErr, failPolicy, modelHint, _, readings := s.executeTool(hctx, name, json.RawMessage(args), t.tctx)
 	t.meta[t.pendingCall] = rtCallMeta{
-		result: result, execErr: execErr, failPolicy: failPolicy,
+		result: result, execErr: execErr, failPolicy: failPolicy, readings: readings,
 		duration: time.Since(start), argBytes: len(args),
 	}
 	// 失败也以文本回灌（legacy 同口径：result + toolfail 分类随附，轮不
@@ -450,7 +450,7 @@ func (e rtEmitter) Publish(ctx context.Context, _, _ string, _ *uint64, typ, _ s
 			fallthrough
 		default:
 			if meta, ok := t.meta[callID]; ok {
-				data = ToolResultData(callID, name, meta.result, meta.execErr, meta.duration.Milliseconds())
+				data = ToolResultData(callID, name, meta.readings.Display(name, meta.result), meta.execErr, meta.duration.Milliseconds())
 				if meta.failPolicy != nil {
 					data["failure"] = *meta.failPolicy
 				}

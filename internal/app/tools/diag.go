@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ type DiagClient struct {
 	agentBase   string // diagagent，如 http://127.0.0.1:8788
 	liteBase    string // diaglite，如 http://127.0.0.1:8787
 	authHeader  string // 完整头，如 "Authorization: Bearer xxx"
+	agentToken  string // diagagent 独立令牌，不传给 diaglite
 	httpClient  *http.Client
 	pollEvery   time.Duration
 	waitTimeout time.Duration
@@ -44,11 +46,14 @@ func NewDiagClient(cfg *conf.DiagConfig) *DiagClient {
 	if poll <= 0 {
 		poll = 5 * time.Second
 	}
+	client := netguard.GuardedHTTPClient(timeout)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &DiagClient{
+		agentToken:  strings.TrimSpace(os.Getenv("DIAGAGENT_API_TOKEN")),
 		agentBase:   strings.TrimRight(cfg.DiagagentBaseURL, "/"),
 		liteBase:    strings.TrimRight(cfg.DiagliteBaseURL, "/"),
 		authHeader:  cfg.AuthHeader,
-		httpClient:  netguard.GuardedHTTPClient(timeout),
+		httpClient:  client,
 		pollEvery:   poll,
 		waitTimeout: wait,
 	}
@@ -87,7 +92,9 @@ func (c *DiagClient) doRaw(ctx context.Context, base, method, path string, body 
 			if body != nil {
 				h.Set("Content-Type", "application/json")
 			}
-			if c.authHeader != "" {
+			if c.agentToken != "" && base == c.agentBase && strings.HasPrefix(path, "/v1/agent/") {
+				h.Set("Authorization", "Bearer "+c.agentToken)
+			} else if c.authHeader != "" {
 				if k, v, ok := strings.Cut(c.authHeader, ":"); ok {
 					h.Set(strings.TrimSpace(k), strings.TrimSpace(v))
 				}
@@ -97,20 +104,44 @@ func (c *DiagClient) doRaw(ctx context.Context, base, method, path string, body 
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
+	if method == http.MethodGet && resp.StatusCode == http.StatusNotFound {
+		return nil, ErrDiagnosticSourceMissing
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("diag upstream %s%s: status %d: %s", base, path, resp.StatusCode, truncate(string(resp.Body), 300))
 	}
 	return json.RawMessage(resp.Body), nil
 }
 
+// ErrDiagnosticSourceMissing only represents a 404 from the upstream.
+// Never turn an invalid or mismatched response into a request to another source.
+var ErrDiagnosticSourceMissing = errors.New("诊断来源不存在")
+
+func (c *DiagClient) readByID(ctx context.Context, base, prefix, id string) (json.RawMessage, error) {
+	if !sessionRef.MatchString(id) {
+		return nil, errors.New("无效的诊断编号")
+	}
+	raw, err := c.doRaw(ctx, base, http.MethodGet, prefix+id, nil)
+	if err != nil {
+		return nil, err
+	}
+	var object struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &object) != nil || object.ID != id {
+		return nil, errors.New("返回的诊断编号与请求不一致")
+	}
+	return raw, nil
+}
+
 // SessionJSON 按 ID 拉取 diagagent 会话原始 JSON（incident-case 导出用）。
 func (c *DiagClient) SessionJSON(ctx context.Context, id string) (json.RawMessage, error) {
-	return c.doRaw(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+	return c.readByID(ctx, c.agentBase, "/v1/agent/sessions/", id)
 }
 
 // TaskJSON 按 ID 拉取 diaglite 任务原始 JSON（incident-case 导出用）。
 func (c *DiagClient) TaskJSON(ctx context.Context, id string) (json.RawMessage, error) {
-	return c.doRaw(ctx, c.liteBase, http.MethodGet, "/v1/tasks/"+id, nil)
+	return c.readByID(ctx, c.liteBase, "/v1/tasks/", id)
 }
 
 func truncate(s string, n int) string {
@@ -129,18 +160,23 @@ func (c *DiagClient) createSession(ctx context.Context, ip, q string) (string, e
 		return "", err
 	}
 	id, _ := out["id"].(string)
-	if id == "" {
-		return "", fmt.Errorf("diagagent returned no session id")
+	if !sessionRef.MatchString(id) {
+		return "", fmt.Errorf("diagagent returned invalid session id")
 	}
 	return id, nil
 }
 
 // getSession GET /v1/agent/sessions/{id}。
 func (c *DiagClient) getSession(ctx context.Context, id string) (map[string]any, error) {
-	raw, err := c.do(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+	body, err := c.SessionJSON(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil || raw["id"] != id {
+		return nil, errors.New("无法核对诊断会话")
+	}
+	captureReview(ctx, id, raw)
 	return sessionForChat(raw, false), nil
 }
 

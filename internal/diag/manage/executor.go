@@ -13,6 +13,7 @@ import (
 
 	"github.com/tuxbuddy/ai-service/internal/diag/executor"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
+	"github.com/tuxbuddy/ai-service/internal/diag/target"
 )
 
 // wrapper 形态常量（与 Config.WrapperFormat 对应；导出供 config 包做归一化）。
@@ -96,16 +97,26 @@ func (e *Executor) Execute(ctx context.Context, targets []string, script string)
 	refs := make([]*AgentRef, 0, len(ips))
 	var dead []unresolved
 	projectID := e.cfg.ProjectID
+	hosts := make(map[uint64]string, len(ips))
 	for _, ip := range ips {
 		ref, err := e.client.ResolveAgentID(ctx, ip)
 		if err != nil {
 			dead = append(dead, unresolved{ip: ip, err: err})
 			continue
 		}
-		refs = append(refs, ref)
-		if projectID == 0 && ref.ProjectID > 0 {
-			projectID = ref.ProjectID
+		if projectID != 0 && projectID != ref.ProjectID {
+			dead = append(dead, unresolved{ip: ip, err: fmt.Errorf("目标实例不属于任务项目")})
+			continue
 		}
+		projectID = ref.ProjectID
+		if before, ok := hosts[ref.ID]; ok {
+			if !target.SameAddress(before, ref.IP) {
+				return &executor.ExecuteResult{Status: model.StatusDispError, Msg: "manage: 同一实例的地址不一致，已停止派发"}, nil
+			}
+			continue
+		}
+		hosts[ref.ID] = ref.IP
+		refs = append(refs, ref)
 	}
 	if len(refs) == 0 {
 		msg := "manage: 全部目标解析失败: " + firstErr(dead)
@@ -120,12 +131,9 @@ func (e *Executor) Execute(ctx context.Context, targets []string, script string)
 
 	// 3. 创建 run_artifact ops 任务（与上游 TMS publish 语义对齐：脚本经 base64 经 args 传入）。
 	agentIDs := make([]uint64, 0, len(refs))
-	seen := map[uint64]bool{}
+	scope := taskScope{project: projectID, hosts: hosts}
 	for _, r := range refs {
-		if !seen[r.ID] {
-			seen[r.ID] = true
-			agentIDs = append(agentIDs, r.ID)
-		}
+		agentIDs = append(agentIDs, r.ID)
 	}
 	task, err := e.client.CreateRunArtifactTask(ctx, projectID, agentIDs, &RunArtifactPayload{
 		ArtifactID:  ref.ID,
@@ -139,6 +147,9 @@ func (e *Executor) Execute(ctx context.Context, targets []string, script string)
 	if err != nil {
 		return &executor.ExecuteResult{Status: model.StatusDispError, Msg: executor.Redact(err.Error())}, nil
 	}
+	if task.ProjectID != projectID || task.Action != "run_artifact" || task.AttemptID != 1 || (len(task.Targets) > 0 && !scope.matches(task)) {
+		return &executor.ExecuteResult{Status: model.StatusDispError, ExitCode: 1, Msg: "manage: 任务已提交，但回执与所选项目、动作或目标不一致，请先核对任务，勿重复提交"}, nil
+	}
 	log.Printf("[diaglite/manage] publish ok: task_id=%d project=%d agents=%d/%d",
 		task.ID, projectID, len(agentIDs), len(ips))
 
@@ -147,11 +158,14 @@ func (e *Executor) Execute(ctx context.Context, targets []string, script string)
 	if perr != nil {
 		// ctx 超时：尝试拉取已有的 partial 结果，整体置 timeout。
 		if errors.Is(perr, context.DeadlineExceeded) {
-			partial := e.tryPartial(task.ID)
+			partial := e.tryPartial(task.ID, scope)
 			if partial == nil {
 				partial = &executor.ExecuteResult{}
 			}
 			partial.Status = model.StatusTimeout
+			if partial.ExitCode == 0 {
+				partial.ExitCode = 124
+			}
 			partial.Msg = fmt.Sprintf("manage: 等待任务终态超时 (task_id=%d, last_status=%s)",
 				task.ID, agg.Status)
 			return partial, nil
@@ -161,6 +175,9 @@ func (e *Executor) Execute(ctx context.Context, targets []string, script string)
 	log.Printf("[diaglite/manage] task terminal: task_id=%d status=%s targets=%d",
 		agg.ID, agg.Status, len(agg.Targets))
 
+	if !scope.matches(agg) {
+		return &executor.ExecuteResult{Status: model.StatusDispError, ExitCode: 1, Msg: "manage: 任务回执缺失、重复或与已选目标不一致，请核对原任务"}, nil
+	}
 	return e.aggregate(agg, dead), nil
 }
 
@@ -212,11 +229,11 @@ func (e *Executor) waitTerminal(ctx context.Context, taskID uint64) (*TaskView, 
 }
 
 // tryPartial 在 ctx 已超时时用短超时尝试拉取逐机结果，失败返回 nil。
-func (e *Executor) tryPartial(taskID uint64) *executor.ExecuteResult {
+func (e *Executor) tryPartial(taskID uint64, scope taskScope) *executor.ExecuteResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	agg, err := e.client.GetTask(ctx, taskID)
-	if err != nil {
+	if err != nil || !scope.matches(agg) {
 		return nil
 	}
 	res := e.aggregate(agg, nil)
@@ -234,6 +251,10 @@ func (e *Executor) aggregate(agg *TaskView, dead []unresolved) *executor.Execute
 		mr := executor.MachineResult{IP: t.IP, ExitCode: code, Output: output}
 		switch t.Status {
 		case "success":
+			if mr.ExitCode == 0 && !confirmsSuccess(t.Result) {
+				mr.Error = "target result does not confirm success"
+				mr.ExitCode = 1
+			}
 		case "timeout":
 			mr.Error = firstNonEmpty(t.Message, "target timeout")
 			if mr.ExitCode == 0 {
@@ -276,13 +297,19 @@ func (e *Executor) aggregate(agg *TaskView, dead []unresolved) *executor.Execute
 
 	switch normalizeTaskStatus(agg.Status) {
 	case "success":
-		if len(dead) > 0 {
-			res.Status = model.StatusFailed // 有目标未纳入执行，不能整体记成功
+		if len(dead) > 0 || exit != 0 || len(agg.Targets) == 0 {
+			res.Status = model.StatusFailed
+			if exit == 0 {
+				res.ExitCode = 1
+			}
 		} else {
 			res.Status = model.StatusSuccess
 		}
 	case "partial_success":
 		res.Status = model.StatusFailed
+		if exit == 0 {
+			res.ExitCode = 1
+		}
 	case "timeout":
 		res.Status = model.StatusTimeout
 		if exit == 0 {

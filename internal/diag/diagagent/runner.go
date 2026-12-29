@@ -18,10 +18,12 @@ import (
 
 // RunOutcome 一次诊断会话的完整产出：报告 + 结构化结论 + 归档所需的证据/工具/失败语义。
 type RunOutcome struct {
-	Report      string
-	EvidenceIDs []string
-	TaskIDs     []string
-	ToolCalls   []incident.ToolCall
+	Report         string
+	EvidenceIDs    []string
+	CitationReview *evidence.CitationReview
+	source         evidence.CitationSource
+	TaskIDs        []string
+	ToolCalls      []incident.ToolCall
 	// Conclusion 结构化诊断结论（#8 权威块；final_report 定稿时 Seal，
 	// 不合格（无 evidence_id 引用等）→ Valid=false + InvalidReason 如实标注）。
 	Conclusion *model.DiagnosisConclusion
@@ -83,7 +85,7 @@ func runSessionCore(ctx context.Context, cfg *Root, sessionID, ip, userQuestion 
 	var observed []*evidence.Record
 	if cfg.EvidencePhase != nil {
 		var block string
-		observed, block = cfg.EvidencePhase.fetchBlock(ctx, ip)
+		observed, block, out.source = cfg.EvidencePhase.fetchBlock(ctx, ip)
 		out.EvidenceIDs = evidenceIDList(observed)
 		if block != "" {
 			msgs = append(msgs, ChatMessage{Role: "user", Content: block})
@@ -246,6 +248,9 @@ func finalizeConclusion(c *model.DiagnosisConclusion, observed []*evidence.Recor
 	c = model.FinalizeModelReply(c, observed, question, out.Report)
 	recordTraceability(c, produced)
 	out.Conclusion = c
+	if produced {
+		out.CitationReview = out.source.Review(observed, c.EvidenceIDs)
+	}
 	if !c.Valid {
 		if c.ObservationConflict != "" {
 			out.Report = "诊断建议已暂停展示。" + c.InvalidReason + "。请核对原始观测后再判断。"
