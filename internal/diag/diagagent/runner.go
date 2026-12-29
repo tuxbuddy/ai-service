@@ -242,22 +242,16 @@ type toolCallEntry struct {
 //
 // 两种情形都计入可追溯率（traceability.go）。
 func finalizeConclusion(c *model.DiagnosisConclusion, observed []*evidence.Record, out *RunOutcome, question string, onTrace func(string)) {
-	if c == nil {
-		// 占位结论自带「模型未输出」的不合格原因，不再走 Seal 覆盖。
-		c = model.NewMissingConclusion(question, nil)
-		recordTraceability(c, false)
-		out.Conclusion = c
-		if onTrace != nil {
-			onTrace("[conclusion] 模型未输出结构化 conclusion，结论标为不合格（root_cause 未打通）\n")
-		}
-		return
-	}
-	err := c.SealObservation(observed)
-	recordTraceability(c, true)
+	produced := c != nil
+	c = model.FinalizeModelReply(c, observed, question, out.Report)
+	recordTraceability(c, produced)
 	out.Conclusion = c
-	if err != nil {
+	if !c.Valid {
+		if c.ObservationConflict != "" {
+			out.Report = "诊断建议已暂停展示。" + c.InvalidReason + "。请核对原始观测后再判断。"
+		}
 		if onTrace != nil {
-			onTrace(fmt.Sprintf("[conclusion] 结构化结论不合格（不作为权威块）: %v\n", err))
+			onTrace(fmt.Sprintf("[conclusion] 结构化结论不合格（不作为权威块）: %s\n", c.InvalidReason))
 		}
 		return
 	}

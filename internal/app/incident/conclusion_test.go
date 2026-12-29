@@ -126,6 +126,50 @@ func TestNewFromDiagSessionManualRootCauseWins(t *testing.T) {
 	}
 }
 
+func TestDiagnosisReviewImportAndSimilarCases(t *testing.T) {
+	const wrong = "写入从52ms升至7ms"
+	for _, tc := range []struct{ name, root, action, report, code string }{
+		{"legacy root", wrong, "替换磁盘", "", "trend_direction"},
+		{"legacy plan", "慢盘", wrong, "", "trend_direction"},
+		{"legacy report", "慢盘", "替换磁盘", wrong, "trend_direction"},
+		{"recorded contradiction", "慢盘", "替换磁盘", "", "time_order"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := &model.DiagnosisConclusion{
+				RootCause: tc.root, Phenomenon: "写入慢", SuggestedActions: []string{tc.action},
+				EvidenceIDs: []string{"ev_099"}, Status: model.ConclusionStatusUnverified, Valid: true,
+			}
+			if tc.code == "time_order" {
+				reply.ObservationConflict = tc.code
+			}
+			view := DiagSessionView{ID: "s1", Status: "success", Q: "写入", EvidenceIDs: []string{"ev_001"}, Report: tc.report, Conclusion: reply}
+			draft, err := NewFromDiagSession(view, ExportInput{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if draft.RootCause != "" || draft.Plan != "" || strings.Join(draft.EvidenceIDs, ",") != "ev_001" ||
+				draft.Conclusion == nil || draft.Conclusion.Valid || draft.Conclusion.ObservationConflict != tc.code || !reply.Valid {
+				t.Errorf("invalid report promoted to case facts or input changed: %+v", draft)
+			}
+			manual, err := NewFromDiagSession(view, ExportInput{RootCause: "复核结论", Plan: "人工计划"})
+			if err != nil || manual.RootCause != "复核结论" || manual.Plan != "人工计划" {
+				t.Fatal("lost operator review")
+			}
+			// Simulate an archive written by the old version, then read by
+			// a fresh diagnosis. Keep the original intact.
+			old := *draft
+			old.Conclusion, old.RootCause, old.Plan = reply, tc.root, tc.action
+			old.RefreshStages()
+			block := RenderSimilarBlock([]*Case{&old, manual}, 0)
+			if strings.Contains(block, tc.root) || strings.Contains(block, tc.action) ||
+				!strings.Contains(block, "复核结论") || !strings.Contains(block, "人工计划") ||
+				old.RootCause != tc.root || old.Plan != tc.action || !reply.Valid {
+				t.Errorf("incorrect prior knowledge: %s", block)
+			}
+		})
+	}
+}
+
 func TestBlockedOrRejectedConclusionCannotPopulateCaseFacts(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

@@ -157,13 +157,22 @@ func TestB09ArchivedBaseline(t *testing.T) {
 			b09Same(t, old.ID, got.Cases[i], old)
 		}
 	}
-	b09Same(t, "offline rescore", got, rescored)
+	// These archived reports predate the observation cross-check. Pin the
+	// old version too. Every answer, score and count must still reproduce.
+	if blind.ObservationRuleVersion != "observation/v1" || replay.ObservationRuleVersion != "observation/v1" ||
+		rescored.ObservationRuleVersion != "observation/v1" || rescored.RootCauseHitRuleVersion != "root-cause-hit/v4" {
+		t.Fatal("unexpected historical version")
+	}
+	wantBlind := rescored
+	wantBlind.ObservationRuleVersion = "observation/v2"
+	b09Same(t, "offline rescore", got, wantBlind)
 	fake, err := Run(t.Context(), cases, Config{Mode: ModeFake, Now: func() time.Time { return replay.GeneratedAt }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantFake := replay
 	wantFake.RootCauseHitRuleVersion = RootCauseHitRuleVersion
+	wantFake.ObservationRuleVersion = "observation/v2"
 	b09Same(t, "replay report", fake, wantFake)
 	// Preserve the v3 reason text. Only the wording of one failure changes.
 	cov := BuildCoverage(cases, &replay, &blind, nil)

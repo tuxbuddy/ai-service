@@ -137,7 +137,11 @@ func (c *DiagClient) createSession(ctx context.Context, ip, q string) (string, e
 
 // getSession GET /v1/agent/sessions/{id}。
 func (c *DiagClient) getSession(ctx context.Context, id string) (map[string]any, error) {
-	return c.do(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+	raw, err := c.do(ctx, c.agentBase, http.MethodGet, "/v1/agent/sessions/"+id, nil)
+	if err != nil {
+		return nil, err
+	}
+	return sessionForChat(raw, false), nil
 }
 
 // waitSession 轮询到终态（对齐上游 wait_session 语义）。
@@ -273,7 +277,11 @@ func (t *ListRecentDiagnosisSessionsTool) Execute(ctx context.Context, args json
 	if in.Limit <= 0 {
 		in.Limit = 10
 	}
-	return t.Client.do(ctx, t.Client.agentBase, http.MethodGet, fmt.Sprintf("/v1/agent/sessions?limit=%d", in.Limit), nil)
+	raw, err := t.Client.do(ctx, t.Client.agentBase, http.MethodGet, fmt.Sprintf("/v1/agent/sessions?limit=%d", in.Limit), nil)
+	if err != nil {
+		return nil, err
+	}
+	return sessionsForChat(raw), nil
 }
 
 // ListDiagnosisPresetsTool 诊断检查项目录。

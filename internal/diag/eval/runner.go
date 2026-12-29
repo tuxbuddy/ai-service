@@ -212,34 +212,44 @@ func runModel(ctx context.Context, c *FaultCase, opt *LLMOptions, blind bool) Ca
 	if err != nil {
 		return scoreCase(c, nil, "模型接口调用失败")
 	}
-	concl, perr := parseLLMConclusion(content)
+	answer, perr := parseLLMReply(content, blind)
 	if perr != nil {
 		return scoreCase(c, nil, "模型输出不符合 JSON 约定")
 	}
-	if concl == nil {
-		// 模型未给出结论时保留失败原因。不能把提供给模型的证据计作模型已引用的证据。
-		concl = model.NewMissingConclusion(c.Phenomenon, nil)
-	} else if err := concl.SealObservation(c.Evidence); err != nil {
-		// SealObservation 已落 Valid=false + InvalidReason，继续评分（不合格即不通过）。
-		_ = err
-	}
+	concl := model.FinalizeModelReply(answer.Conclusion, c.Evidence, c.Phenomenon, answer.Report)
 	return scoreCase(c, concl, "")
 }
 
-// parseLLMConclusion 从模型输出提取 JSON 对象并解析 conclusion（final_report
-// 叙述面在报告里不评分，只取结论块）。
-func parseLLMConclusion(content string) (*model.DiagnosisConclusion, error) {
+type llmReply struct {
+	Conclusion *model.DiagnosisConclusion `json:"conclusion"`
+	Report     string                     `json:"final_report"`
+}
+
+func parseLLMReply(content string, blind bool) (llmReply, error) {
+	var payload llmReply
 	raw := jsonrepair.ExtractObject(content)
 	if raw == "" {
-		return nil, errors.New("输出中未找到 JSON 对象")
+		return payload, errors.New("输出中未找到 JSON 对象")
 	}
-	var payload struct {
-		Conclusion *model.DiagnosisConclusion `json:"conclusion"`
+	// Blind mode requests only the conclusion. Ignore all unrequested
+	// fields, including any narrative, whatever its type.
+	if blind {
+		var only struct {
+			Conclusion *model.DiagnosisConclusion `json:"conclusion"`
+		}
+		err := json.Unmarshal([]byte(raw), &only)
+		return llmReply{Conclusion: only.Conclusion}, err
 	}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+	err := json.Unmarshal([]byte(raw), &payload)
+	return payload, err
+}
+
+func parseLLMConclusion(content string) (*model.DiagnosisConclusion, error) {
+	answer, err := parseLLMReply(content, true)
+	if err != nil {
 		return nil, err
 	}
-	return payload.Conclusion, nil
+	return answer.Conclusion, nil
 }
 
 // scoreCase 评分 + 通过判定（各模式共用）。
@@ -272,6 +282,7 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	res.ConclusionValid = concl.Valid
 	res.CitesEvidence = concl.CitesEvidence()
 	res.InvalidReason = concl.InvalidReason
+	res.ObservationConflict = concl.ObservationConflict
 
 	verdict := JudgeRootCause(concl.RootCause, c.ExpectedRootCause, c.ExpectedAliases)
 	res.RootCauseHit = verdict.Status == RootCauseHit
@@ -297,7 +308,7 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	if concl.Status == model.ConclusionStatusBlocked {
 		reasons = append(reasons, "正向样本未给出归因")
 	}
-	if res.RootCauseHit && len(c.Evidence) > 0 && !res.ReferenceSupported {
+	if res.RootCauseHit && len(c.Evidence) > 0 && !res.ReferenceSupported && res.ObservationConflict == "" {
 		reasons = append(reasons, "引用的有效观测未覆盖关键参考证据")
 	}
 	if !concl.Valid {
@@ -310,6 +321,9 @@ func scoreCase(c *FaultCase, concl *model.DiagnosisConclusion, runErr string) Ca
 	if res.Evidence.Recall < MinEvidenceRecall {
 		reasons = append(reasons, fmt.Sprintf("证据召回 %.2f < %.2f",
 			res.Evidence.Recall, MinEvidenceRecall))
+	}
+	if res.ObservationConflict != "" {
+		res.VerdictOutcome = OutcomeMismatch
 	}
 	res.FailReasons = reasons
 	res.Pass = len(reasons) == 0

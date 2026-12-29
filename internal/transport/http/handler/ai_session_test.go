@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -79,6 +80,43 @@ func (e *aiSessionEnv) seed(t *testing.T, id, owner, title string) {
 		SessionID: id, UserID: owner, UserFullName: owner, Title: title,
 	}); err != nil {
 		t.Fatalf("seed session %s: %v", id, err)
+	}
+}
+
+func TestDiagnosisReviewSessionDetail(t *testing.T) {
+	e := newAISessionEnv(t)
+	e.seed(t, "sess-review", "alice", "回看旧版本的诊断")
+	const old = `{"id":"ds_1","status":"success","trace":"只用于审计","report":"不应展示","conclusion":{"status":"unverified","valid":true,"root_cause":"耗时从99ms升至6ms"}}`
+	const other = `{"status":"success","report":"普通工具的结果"}`
+	if _, err := e.sessions.AppendMessages(t.Context(), "sess-review", []*session.Message{
+		{Role: "tool", Content: old, Extra: json.RawMessage(`{"name":"get_diagnosis_session","duration_ms":8}`)},
+		{Role: "tool", Content: other, Extra: json.RawMessage(`{"name":"manage_search"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := ut.PerformRequest(e.newEngine(t, "alice").Engine, http.MethodGet,
+		"/api/v2/ai/sessions/detail?session_id=sess-review", nil)
+	var detail struct {
+		Messages []*session.Message `json:"messages"`
+		Summary  struct {
+			Bytes int `json:"tool_bytes"`
+			Calls int `json:"tool_calls"`
+		} `json:"tool_summary"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(decodeEnv(t, rec.Body.Bytes()).Data, &detail) != nil || len(detail.Messages) != 2 {
+		t.Fatalf("detail: %s", rec.Body.String())
+	}
+	got := detail.Messages[0].Content
+	if !strings.Contains(got, `"diagnosis_review":"conflict"`) || !strings.Contains(got, "trend_direction") ||
+		strings.Contains(got, "99ms") || strings.Contains(got, "只用于审计") || strings.Contains(got, "不应展示") {
+		t.Errorf("legacy result was not reviewed: %s", got)
+	}
+	if detail.Messages[1].Content != other || detail.Summary.Bytes != len(old)+len(other) || detail.Summary.Calls != 2 {
+		t.Error("projection changed tool accounting or unrelated messages")
+	}
+	msgs, err := e.sessions.ListMessages(t.Context(), "sess-review")
+	if err != nil || len(msgs) != 2 || msgs[0].Content != old {
+		t.Errorf("stored diagnosis changed: %v", err)
 	}
 }
 

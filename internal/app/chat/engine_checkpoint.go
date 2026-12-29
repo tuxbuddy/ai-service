@@ -34,6 +34,7 @@ import (
 	rtchat "github.com/yi-nology/goagent-runtime/chat"
 
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 )
 
 // guidePrefix guide 注入的用户消息前缀（模型视图与落库同词面，legacy 逐字同）。
@@ -222,9 +223,9 @@ func protocolFromSession(hist []*session.Message, kept map[int]bool, cleared map
 		out = append(out, am)
 		// 调用结果紧跟其 assistant 回填（协议要求 tool 消息紧跟发起调用的
 		// assistant；会话存储里确认卡片等可能插在中间——按归属重排）。
-		for _, ti := range ownedTools[i] {
+		for j, ti := range ownedTools[i] {
 			tm := hist[ti]
-			content := tm.Content
+			content := tools.DiagnosisHistoryContent(keptCalls[i][j].name, tm.Content)
 			if ph, ok := cleared[ti]; ok {
 				content = ph // microcompact 占位：保留语义、丢逐字（spill 可取回）
 			}

@@ -1780,7 +1780,7 @@ func (s *Service) buildMessagesBlocks(blocks []llm.Message, p *profile.Profile, 
 				continue
 			}
 			// microcompact 占位：旧工具结果已被清除（保留语义、丢逐字）。
-			content := m.Content
+			content := ToolHistoryContent(m)
 			if ph, ok := cleared[i]; ok {
 				content = ph
 			}

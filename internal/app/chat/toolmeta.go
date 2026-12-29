@@ -15,6 +15,7 @@ import (
 	"github.com/oagentkit/guardx/toolfail"
 
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 )
 
 // ToolMeta role=tool 消息的 Extra 载荷（落库形态；读取面见
@@ -33,6 +34,16 @@ type ToolMeta struct {
 	Denied      bool   `json:"denied,omitempty"`
 	// Approved 用户确认结果（仅确认流路径；指针形以保留 false）。
 	Approved *bool `json:"approved,omitempty"`
+}
+
+// ToolHistoryContent 将有工具名的历史诊断投影为可回放的结果。
+// 对话详情和续聊使用同一口径。调用方仍以原文计算历史用量。
+func ToolHistoryContent(m *session.Message) string {
+	name := m.Name
+	if name == "" {
+		name = extraField(m.Extra, "name")
+	}
+	return tools.DiagnosisHistoryContent(name, m.Content)
 }
 
 // ToolSummaryMsgs 会话详情附带的工具汇总（issue #13 判据2）：
