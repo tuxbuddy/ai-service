@@ -71,28 +71,37 @@ func RegisterDiagEvidenceTools(r *Registry, cfg *conf.DiagConfig) bool {
 	return true
 }
 
-// resolveTarget 解析目标节点：agent_id 直接用；否则按 IP 经 quick-search 桥接。
-func resolveTarget(ctx context.Context, pb *probes.Client, agentID, ip string) (agent, project uint64, err error) {
-	if n, perr := strconv.ParseUint(strings.TrimSpace(agentID), 10, 64); perr == nil && n > 0 {
-		return n, 0, nil
+// diagnosticTarget validates both selectors before issuing any request. An
+// explicit project may fill a missing selection, never override an active one.
+func diagnosticTarget(tctx *ToolContext, explicit, agentID, ip string) (agent, project uint64, err error) {
+	agentID, ip = strings.TrimSpace(agentID), strings.TrimSpace(ip)
+	if (agentID == "") == (ip == "") {
+		return 0, 0, fmt.Errorf("agent_id 与 ip 必须且只能指定一个")
 	}
-	if strings.TrimSpace(ip) == "" {
-		return 0, 0, fmt.Errorf("agent_id 或 ip 必填其一（指定目标节点）")
-	}
-	return pb.ResolveAgent(ctx, ip)
-}
-
-// defaultProject 控制台当前项目兜底（tctx.ProjectID）。
-func defaultProject(tctx *ToolContext, explicit string) uint64 {
-	if n, err := strconv.ParseUint(strings.TrimSpace(explicit), 10, 64); err == nil && n > 0 {
-		return n
-	}
-	if tctx != nil {
-		if n, err := strconv.ParseUint(strings.TrimSpace(tctx.ProjectID), 10, 64); err == nil && n > 0 {
-			return n
+	if agentID != "" {
+		agent, err = strconv.ParseUint(agentID, 10, 64)
+		if err != nil || agent == 0 {
+			return 0, 0, fmt.Errorf("agent_id 需为正整数")
 		}
 	}
-	return 0
+	selected := ""
+	if tctx != nil {
+		selected = tctx.ProjectID
+	}
+	for _, id := range []string{selected, explicit} {
+		if id == "" {
+			continue
+		}
+		n, perr := strconv.ParseUint(strings.TrimSpace(id), 10, 64)
+		if perr != nil || n == 0 {
+			return 0, 0, fmt.Errorf("project_id 需为正整数")
+		}
+		if project != 0 && project != n {
+			return 0, 0, fmt.Errorf("目标项目与当前项目不一致")
+		}
+		project = n
+	}
+	return agent, project, nil
 }
 
 // ---------- collect_kernel_evidence ----------
@@ -114,7 +123,7 @@ func (t *CollectKernelEvidenceTool) Parameters() json.RawMessage {
 	return SchemaObject(nil, map[string]any{
 		"ip":             map[string]any{"type": "string", "description": "目标机 IP（未给 agent_id 时按 IP 解析节点）"},
 		"agent_id":       map[string]any{"type": "string", "description": "实例（agent）ID；与 ip 二选一"},
-		"project_id":     map[string]any{"type": "string", "description": "项目 ID；省略则用控制台当前项目"},
+		"project_id":     map[string]any{"type": "string", "description": "项目 ID；默认使用控制台当前项目，指定时须与当前项目一致"},
 		"resource_id":    map[string]any{"type": "string", "description": "可选：按稳定资源标识过滤"},
 		"kind":           map[string]any{"type": "string", "description": "可选：按指标种类过滤（如 sched.runqlat / blockio.latency / memory.oom / net.tcp_retrans）"},
 		"severity":       map[string]any{"type": "string", "description": "可选：按严重级过滤（info/warning/critical）"},
@@ -141,11 +150,13 @@ func (t *CollectKernelEvidenceTool) Execute(ctx context.Context, args json.RawMe
 			return nil, fmt.Errorf("invalid arguments: %w", err)
 		}
 	}
-	if strings.TrimSpace(in.IP) == "" && strings.TrimSpace(in.AgentID) == "" {
-		return nil, fmt.Errorf("ip 或 agent_id 必填其一")
+	agentID, projectID, err := diagnosticTarget(tctx, in.ProjectID, in.AgentID, in.IP)
+	if err != nil {
+		return nil, err
 	}
 	client := t.Evidence.WithToken(jwtOf(tctx))
 	scope := evidence.Scope{
+		AgentID: agentID, ProjectID: projectID,
 		ResourceID: strings.TrimSpace(in.ResourceID),
 		Kind:       strings.TrimSpace(in.Kind),
 		Severity:   strings.TrimSpace(in.Severity),
@@ -153,20 +164,10 @@ func (t *CollectKernelEvidenceTool) Execute(ctx context.Context, args json.RawMe
 		Window:     timeMinutes(in.WindowMinutes),
 		Limit:      in.Limit,
 	}
-	var (
-		snap *evidence.Snapshot
-		err  error
-	)
-	if strings.TrimSpace(in.AgentID) != "" {
-		agent, perr := strconv.ParseUint(strings.TrimSpace(in.AgentID), 10, 64)
-		if perr != nil || agent == 0 {
-			return nil, fmt.Errorf("agent_id 需为正整数: %q", in.AgentID)
-		}
-		scope.AgentID = agent
-		scope.ProjectID = defaultProject(tctx, in.ProjectID)
+	var snap *evidence.Snapshot
+	if agentID > 0 {
 		snap, err = client.Snapshot(ctx, scope)
 	} else {
-		scope.ProjectID = defaultProject(tctx, in.ProjectID)
 		snap, err = client.SnapshotForIP(ctx, in.IP, scope)
 	}
 	if err != nil && snap == nil {
@@ -237,7 +238,7 @@ func (t *StartKernelDiagnosticTool) Parameters() json.RawMessage {
 		},
 		"ip":           map[string]any{"type": "string", "description": "目标机 IP（未给 agent_id 时按 IP 解析节点）"},
 		"agent_id":     map[string]any{"type": "string", "description": "实例（agent）ID；与 ip 二选一"},
-		"project_id":   map[string]any{"type": "string", "description": "项目 ID；省略则用控制台当前项目"},
+		"project_id":   map[string]any{"type": "string", "description": "项目 ID；默认使用控制台当前项目，指定时须与当前项目一致"},
 		"duration_sec": map[string]any{"type": "integer", "description": "采样时长秒数，缺省 60，上限 600（探针必须限时）"},
 		"params":       map[string]any{"type": "object", "description": "可选目标过滤：pid/cgroup/container/iface/sample_rate_hz 等（JSON 对象）"},
 	})
@@ -260,11 +261,23 @@ func (t *StartKernelDiagnosticTool) Execute(ctx context.Context, args json.RawMe
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
 	client := t.Probes.WithToken(jwtOf(tctx))
-	agentID, _, err := resolveTarget(ctx, client, in.AgentID, in.IP)
+	agentID, projectID, err := diagnosticTarget(tctx, in.ProjectID, in.AgentID, in.IP)
 	if err != nil {
 		return nil, err
 	}
-	projectID := defaultProject(tctx, in.ProjectID)
+	if projectID == 0 {
+		return nil, fmt.Errorf("发起探针需要指定项目")
+	}
+	if agentID == 0 {
+		var resolvedProject uint64
+		agentID, resolvedProject, err = client.ResolveAgent(ctx, in.IP)
+		if err != nil {
+			return nil, err
+		}
+		if projectID != resolvedProject {
+			return nil, fmt.Errorf("目标实例不属于指定项目")
+		}
+	}
 	if len(in.Params) == 0 || string(in.Params) == "null" {
 		in.Params = nil
 	}

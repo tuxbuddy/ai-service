@@ -33,6 +33,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/logstore"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
 	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 	"github.com/tuxbuddy/ai-service/internal/pkg/redis"
@@ -76,6 +77,8 @@ func Run() error {
 	netguard.SetAllowHosts(netguard.AllowHostsFromURLs(
 		cfg.LLM.BaseURL,
 		cfg.Integration.ManagerBaseURL,
+		os.Getenv(tools.EnvDiagEvidenceBaseURL),
+		os.Getenv(tools.EnvDiagReadingsBaseURL),
 		cfg.Integration.MsgETLBaseURL,
 		cfg.Integration.PermissionProviderURL,
 		cfg.Diag.DiagliteBaseURL,

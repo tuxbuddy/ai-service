@@ -42,6 +42,7 @@ const (
 // ——这些是 ai-service 的领域事实（控制台工具卡契约），由 Handler 执行时
 // 登记，事件到达时按 callID 取用。
 type rtCallMeta struct {
+	readings   *tools.OperatorReadings
 	result     string          // executeTool 的干净结果（不含给模型的失败分类后缀）
 	execErr    error           // 执行错误（SSE error_message）
 	failPolicy *map[string]any // guardx/toolfail 失败分类（SSE failure 字段）

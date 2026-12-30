@@ -51,6 +51,8 @@ type DiagnosisConclusion struct {
 	Valid bool `json:"valid"`
 	// InvalidReason 不合格原因（Valid=false 时必填；合格时清空）。
 	InvalidReason string `json:"invalid_reason,omitempty"`
+	// ObservationConflict 仅由观测校验生成，原始结论留作核查。
+	ObservationConflict string `json:"observation_conflict,omitempty"`
 }
 
 // IsValidConclusionStatus 判断状态是否为诚实三态之一。
@@ -159,6 +161,7 @@ func (c *DiagnosisConclusion) Seal(available []string) error {
 	if c == nil {
 		return fmt.Errorf("结论为空")
 	}
+	c.ObservationConflict = ""
 	c.Normalize()
 	err := c.Validate(available)
 	if err != nil {

@@ -15,6 +15,7 @@ func sampleEvent(eventID string) upstreamEvent {
 		ResourceID: "res_node_a",
 		Kind:       "memory.oom",
 		Severity:   "critical",
+		Value:      new(0.0),
 		Unit:       "count",
 		Labels:     `{"pid":1234,"comm":"java"}`,
 		Quality:    QualityValid,
@@ -66,13 +67,13 @@ func TestNormalizeEventsNonValidDropsValueKeepsReason(t *testing.T) {
 	stale := sampleEvent("fp-2")
 	stale.Kind = "sched.runqlat"
 	stale.Quality = QualityStale
-	stale.Value = 42
+	stale.Value = new(42.0)
 	stale.Reason = "采样过期"
 
 	unsupported := sampleEvent("fp-3")
 	unsupported.Kind = "blockio.latency"
 	unsupported.Quality = QualityUnsupported
-	unsupported.Value = 0
+	unsupported.Value = new(0.0)
 
 	errRow := sampleEvent("fp-4")
 	errRow.Kind = "net.tcp_retrans"
@@ -221,7 +222,7 @@ func TestSnapshotRenderPrompt(t *testing.T) {
 		func() upstreamEvent {
 			r := sampleEvent("fp-b")
 			r.Quality = QualityUnsupported
-			r.Value = 0
+			r.Value = new(0.0)
 			r.Kind = "blockio.latency"
 			return r
 		}(),

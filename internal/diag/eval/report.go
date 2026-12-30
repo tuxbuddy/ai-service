@@ -18,7 +18,7 @@ const (
 	OutcomeFalsePositive       = "false_positive"       // 负样本：命中了不该命中的答案（误报）
 	OutcomeReasonableRefusal   = "reasonable_refusal"   // 负样本（refuse）：干净拒答
 	OutcomeReasonableUncertain = "reasonable_uncertain" // 负样本（uncertain）：存疑待复核
-	OutcomeMismatch            = "mismatch"             // 负样本：既非误报也未达期望的拒答/存疑口径
+	OutcomeMismatch            = "mismatch"             // 正向观测冲突，或负样本未达拒答/存疑口径且非误报
 	OutcomeError               = "error"                // 运行级错误（调用失败/解析失败等）
 )
 
@@ -55,7 +55,8 @@ type CaseResult struct {
 	// CitesEvidence 结论引用了 ≥1 evidence_id（可追溯率分子口径）。
 	CitesEvidence bool `json:"cites_evidence"`
 	// InvalidReason 结论不合格原因。
-	InvalidReason string `json:"invalid_reason,omitempty"`
+	InvalidReason       string `json:"invalid_reason,omitempty"`
+	ObservationConflict string `json:"observation_conflict,omitempty"`
 	// ActualRootCause / ActualEvidenceIDs 实际产出（报告对比用）。
 	ActualRootCause   string   `json:"actual_root_cause"`
 	ActualEvidenceIDs []string `json:"actual_evidence_ids,omitempty"`
@@ -69,6 +70,7 @@ type CaseResult struct {
 
 // Report 一次评测的完整产物。
 type Report struct {
+	ObservationConflicts     int       `json:"observation_conflicts"`
 	ObservationRuleVersion   string    `json:"observation_rule_version"`
 	PromptVersion            string    `json:"prompt_version,omitempty"`
 	Model                    string    `json:"model,omitempty"`
@@ -115,7 +117,7 @@ type Report struct {
 // buildReport 汇总逐用例结果（单源：Run 收尾统一走这里）。
 func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 	r := &Report{
-		ObservationRuleVersion: "observation/v1",
+		ObservationRuleVersion: model.ObservationRuleVersion,
 		GeneratedAt:            at.UTC(),
 		Mode:                   mode,
 		CorpusSize:             len(results),
@@ -135,6 +137,9 @@ func buildReport(mode string, at time.Time, results []CaseResult) *Report {
 		}
 		if c.AnswerStatus == model.ConclusionStatusVerified {
 			r.UnsupportedVerifications++
+		}
+		if c.ObservationConflict != "" {
+			r.ObservationConflicts++
 		}
 		if c.ReferenceSupported {
 			r.ReferenceSupported++
@@ -221,6 +226,7 @@ func (r *Report) Markdown() string {
 			r.NegativeCases, r.FalsePositives, r.FalsePositiveRate*100, r.ReasonableRefusals, r.ReasonableUncertain)
 	}
 	fmt.Fprintf(&b, "| 错误归因 | %d |\n| 正向根因命中且引用有效关键证据 | %d/%d |\n| 执行错误 | %d |\n", r.IncorrectAttributions, r.ReferenceSupported, r.PositiveCases, r.ExecutionErrors)
+	fmt.Fprintf(&b, "| 观测冲突 | %d |\n", r.ObservationConflicts)
 	fmt.Fprintf(&b, "| 未经独立复核却声称已验证 | %d |\n", r.UnsupportedVerifications)
 	fmt.Fprintf(&b, "| 平均根因相似度 | %.3f |\n", r.MeanRootCauseSimilarity)
 	fmt.Fprintf(&b, "| 平均证据召回 | %.3f |\n", r.MeanEvidenceRecall)
@@ -228,7 +234,7 @@ func (r *Report) Markdown() string {
 	fmt.Fprintf(&b, "| 可追溯率（合格且引用 evidence_id） | %.0f%% |\n", r.TraceabilityRate*100)
 	fmt.Fprintf(&b, "| 不合格结论数 | %d |\n", r.InvalidConclusions)
 
-	b.WriteString("\n## 逐用例\n\n")
+	b.WriteString("\n根因命中率按文字匹配计算。出现可核对的观测冲突时保留原始命中记录，整题不通过，相关引用不计入支持结论的证据。\n\n## 逐用例\n\n")
 	b.WriteString("| ID | 期望 | 根因判定 | 结果 | 判定依据 | 相似度 | 证据召回 | 结论合格 | 通过 | 失败原因 |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range r.Cases {

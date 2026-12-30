@@ -13,6 +13,8 @@ import (
 
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/stringx"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/target"
 )
 
 // manage-service REST 路径（internal/transport/http/parity/bpf_telemetry.go 同源）。
@@ -20,7 +22,6 @@ const (
 	endpointKernelEvents = "api/v1/projects/%d/bpf/kernel-events"
 	endpointHistograms   = "api/v1/projects/%d/bpf/histograms"
 	endpointKinds        = "api/v1/projects/%d/bpf/kinds"
-	endpointQuickSearch  = "api/v1/instances/quick-search"
 )
 
 // 响应体上限与缺省参数。
@@ -90,7 +91,7 @@ type Scope struct {
 
 // envelope manage-service 统一响应信封 {code, message, data}。
 type envelope struct {
-	Code    int             `json:"code"`
+	Code    *int            `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data"`
 }
@@ -126,8 +127,11 @@ func (c *Client) do(ctx context.Context, method, subPath string) (json.RawMessag
 	if err := json.Unmarshal(resp.Body, &env); err != nil {
 		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(resp.Body), 512))
 	}
-	if env.Code != 0 {
-		return nil, &EnvelopeError{Code: env.Code, Message: env.Message}
+	if env.Code == nil {
+		return nil, errors.New("manage 响应缺少状态码")
+	}
+	if *env.Code != 0 {
+		return nil, &EnvelopeError{Code: *env.Code, Message: env.Message}
 	}
 	return env.Data, nil
 }
@@ -151,7 +155,7 @@ type upstreamEvent struct {
 	ResourceID  string    `json:"resource_id"`
 	Kind        string    `json:"kind"`
 	Severity    string    `json:"severity"`
-	Value       float64   `json:"value"`
+	Value       *float64  `json:"value"`
 	Unit        string    `json:"unit"`
 	Labels      string    `json:"labels"`
 	PayloadJSON string    `json:"payload_json"`
@@ -173,32 +177,13 @@ type upstreamKind struct {
 	LastSeen  time.Time `json:"last_seen"`
 }
 
-// ResolveAgent 按 IP 经 quick-search 解析实例（精确匹配 ip 字段优先，
-// 未命中取首行——quick-search 为 LIKE 检索，通常已按 IP 收敛）。
+// ResolveAgent 只接受可见范围内唯一且与所请求 IP 一致的项目实例。
 func (c *Client) ResolveAgent(ctx context.Context, ip string) (*AgentRef, error) {
-	ip = strings.TrimSpace(ip)
-	if ip == "" {
-		return nil, errors.New("evidence: 目标 IP 为空")
-	}
-	data, err := c.do(ctx, http.MethodGet, endpointQuickSearch+"?keyword="+url.QueryEscape(ip))
+	hit, err := target.Lookup(ip, func(endpoint string) (json.RawMessage, error) { return c.do(ctx, http.MethodGet, endpoint) })
 	if err != nil {
 		return nil, err
 	}
-	var wrapped struct {
-		List []AgentRef `json:"list"`
-	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
-		return nil, fmt.Errorf("quick-search: 解析响应失败: %w", err)
-	}
-	if len(wrapped.List) == 0 {
-		return nil, fmt.Errorf("evidence: 未在管控面找到 IP %s 对应的实例", ip)
-	}
-	for i := range wrapped.List {
-		if strings.TrimSpace(wrapped.List[i].IP) == ip {
-			return &wrapped.List[i], nil
-		}
-	}
-	return &wrapped.List[0], nil
+	return &AgentRef{ID: hit.ID, IP: hit.IP, Hostname: hit.Hostname, ProjectID: hit.ProjectID}, nil
 }
 
 // FetchKernelEvents 拉取窗口内内核事件并归一化为契约记录
@@ -246,6 +231,16 @@ func (c *Client) FetchKernelEvents(ctx context.Context, sc Scope, from, to time.
 	}
 	if err := json.Unmarshal(data, &wrapped); err != nil {
 		return nil, fmt.Errorf("kernel-events: 解析响应失败: %w", err)
+	}
+	if wrapped.List == nil {
+		return nil, errors.New("kernel-events: 缺少事件列表")
+	}
+	if sc.AgentID != 0 {
+		for _, event := range wrapped.List {
+			if event.AgentID != sc.AgentID {
+				return nil, errors.New("kernel-events: 事件来源与目标实例不一致")
+			}
+		}
 	}
 	return NormalizeEvents(wrapped.List, windowLabel(from, to)), nil
 }
@@ -371,17 +366,11 @@ func (c *Client) SnapshotForIP(ctx context.Context, ip string, sc Scope) (*Snaps
 	if err != nil {
 		return nil, err
 	}
-	if sc.AgentID == 0 {
-		sc.AgentID = agent.ID
+	if (sc.AgentID != 0 && sc.AgentID != agent.ID) || (sc.ProjectID != 0 && sc.ProjectID != agent.ProjectID) {
+		return nil, errors.New("evidence: 实例或项目与目标 IP 不符")
 	}
-	if sc.ProjectID == 0 {
-		sc.ProjectID = agent.ProjectID
-	}
-	snap, err := c.Snapshot(ctx, sc)
-	if snap != nil && snap.AgentID == 0 {
-		snap.AgentID = agent.ID
-	}
-	return snap, err
+	sc.AgentID, sc.ProjectID = agent.ID, agent.ProjectID
+	return c.Snapshot(ctx, sc)
 }
 
 // NormalizeEvents 上游事件行 → 契约记录：
@@ -439,16 +428,19 @@ func normalizeEvent(row upstreamEvent, window string) *Record {
 
 	// 质量归一化（硬规则 1）。
 	quality := strings.ToLower(strings.TrimSpace(row.Quality))
-	if quality == "" {
-		quality = QualityValid
-	}
 	if !IsValidQuality(quality) {
 		quality = QualityError
 		row.Reason = fmt.Sprintf("上游 quality 非法（%q），按 error 处理", row.Quality)
 	}
+	// An omitted/null JSON number is not a measured zero. Keep the row
+	// visible for review but do not let it support an attribution.
+	if quality == QualityValid && row.Value == nil {
+		quality = QualityError
+		row.Reason = "上游未提供观测值"
+	}
 	rec.Quality = quality
 	if quality == QualityValid {
-		rec.Value = row.Value
+		rec.Value = *row.Value
 	} else {
 		rec.Reason = strings.TrimSpace(row.Reason)
 		if rec.Reason == "" {

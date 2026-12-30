@@ -12,7 +12,7 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 
 [诊断评测与盲测](docs/diagnosis-evaluation.md)说明了脚本回放、带提示基线、仅给观测值的盲测和真实演练各自能验证什么。
 
-模型输出可以提出待复核的诊断或说明证据不足。只有完整展示并有效的观测可支撑归因，模型自行标记 `verified` 会被拒收。系统保留原始结论，拒答与不合格的回答不自动进入案例根因和计划。
+模型输出可以提出待复核的诊断或说明证据不足。只有完整展示并有效的观测可支撑归因，模型自行标记 `verified` 会被拒收。系统保留原始结论，拒答与不合格的回答不自动进入案例根因和计划。诊断与评测会核对明确的数值方向、采样顺序和退出码标注，详见[观测冲突与复核步骤](docs/diagnosis-evaluation.md#如何读观测冲突)。
 
 ## 功能域
 
@@ -59,6 +59,8 @@ SERVER_HOST=127.0.0.1 SERVER_PORT=18000 SERVER_MODE=release \
 | `AUTH_JWT_SECRET` | JWT 密钥（release 模式必填） | 空（dev 无鉴权，告警） |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容上游 | 空=对话接口报未配置 |
 | `DIAGAGENT_BASE_URL` / `DIAGLITE_BASE_URL` | 诊断集成（启用 diag 工具组） | 空=关闭 |
+| `DIAGAGENT_API_TOKEN` | diagagent 独立 Bearer，未设时客户端沿用 `DIAG_AUTH_HEADER`。匿名 diagagent 不输出引用读数 | 空 |
+| `DIAG_READINGS_BASE_URL` | 只读复核用的 Manage 根地址，见[引用说明](docs/diagnosis-evaluation.md#复核引用读数) | 空时复用已配置的 `DIAG_EVIDENCE_BASE_URL` |
 | `MANAGER_BASE_URL` / `MANAGER_TOKEN` | 管控面集成（启用 manage_* 工具） | 空=关闭 |
 | `AGENT_MCP_CONFIG_FILE` | mcp.json 路径 | `~/.ai_agent/mcp.json` |
 | `AGENT_CORPUS_DIR` | 本地知识库语料目录（.md/.txt/.yaml） | `corpus`（不存在则关闭检索） |

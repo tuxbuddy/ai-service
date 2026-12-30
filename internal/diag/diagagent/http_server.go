@@ -239,6 +239,9 @@ func (s *HTTPServer) runSession(ctx context.Context, id, ip, q string, sessionTi
 		s.store.SetArchiveMeta(id, out.EvidenceIDs, out.TaskIDs)
 		if out.Conclusion != nil {
 			s.store.SetConclusion(id, out.Conclusion)
+			if err == nil {
+				s.store.SetCitationReview(id, out.CitationReview)
+			}
 		}
 	}
 	if err != nil {
@@ -262,6 +265,12 @@ func (s *HTTPServer) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess.CasesStatus = s.cfg.CasesStatus()
+	// Existing dev endpoints can be anonymous. Never add operator readings
+	// to that response, even if the evidence client has a service token.
+	if s.apiToken == "" {
+		sess.CitationReview = nil
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, sess)
 }
 

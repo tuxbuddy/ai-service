@@ -199,6 +199,9 @@ func exportManage(ctx context.Context, d *IncidentDeps, id string, in incident.E
 
 func exportDiagSession(ctx context.Context, d *IncidentDeps, id string, in incident.ExportInput) (*incident.Case, error) {
 	raw, err := d.Diag.SessionJSON(ctx, id)
+	if errors.Is(err, tools.ErrDiagnosticSourceMissing) {
+		return nil, errSourceNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("拉取诊断会话失败: %w", err)
 	}
@@ -217,6 +220,9 @@ func exportDiagSession(ctx context.Context, d *IncidentDeps, id string, in incid
 
 func exportDiagliteTask(ctx context.Context, d *IncidentDeps, id string, in incident.ExportInput) (*incident.Case, error) {
 	raw, err := d.Diag.TaskJSON(ctx, id)
+	if errors.Is(err, tools.ErrDiagnosticSourceMissing) {
+		return nil, errSourceNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("拉取 diaglite 任务失败: %w", err)
 	}

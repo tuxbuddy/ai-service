@@ -162,10 +162,10 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 		emit(out, Event{Type: EventToolCall, Data: map[string]any{
 			"id": tc.ID, "name": tc.Function.Name, "arguments": json.RawMessage(tc.Function.Arguments),
 		}})
-		result, execErr, failPolicy, modelHint, duration := s.executeTool(ctx, tc.Function.Name,
+		result, execErr, failPolicy, modelHint, duration, readings := s.executeTool(ctx, tc.Function.Name,
 			json.RawMessage(tc.Function.Arguments), tctx)
 		anyFailed = anyFailed || execErr != nil
-		toolResultData := ToolResultData(tc.ID, tc.Function.Name, result, execErr, duration.Milliseconds())
+		toolResultData := ToolResultData(tc.ID, tc.Function.Name, readings.Display(tc.Function.Name, result), execErr, duration.Milliseconds())
 		if failPolicy != nil {
 			toolResultData["failure"] = *failPolicy
 		}
@@ -179,7 +179,7 @@ func (s *Service) runToolRound(ctx context.Context, out chan<- Event,
 			Content: content,
 			Extra: mustJSON(ToolMeta{
 				ToolCallID: tc.ID, Name: tc.Function.Name,
-				DurationMs: duration.Milliseconds(), ArgBytes: len(tc.Function.Arguments),
+				DurationMs: duration.Milliseconds(), ArgBytes: len(tc.Function.Arguments), Readings: readings,
 				ResultBytes: len(content), ErrorClass: errorClassOf(execErr),
 			}),
 		}}); err != nil {
