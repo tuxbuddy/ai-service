@@ -2,11 +2,11 @@ package llm
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	ekitconfig "github.com/oekit/core/config"
 	"github.com/tuxbuddy/ai-service/internal/conf"
 )
 
@@ -32,6 +32,45 @@ type entry struct {
 }
 
 // extraLLMConfig LLM_EXTRA_YAML 列表项（snake_case，与上游 AI_LLM_EXTRA_YAML 形态一致）。
+
+// knownExtraYAMLKeys reflect extraLLMConfig 的 yaml 键集合（未知键校验的
+// 合法清单——新增字段自动进清单，不会漂移）。
+func knownExtraYAMLKeys() map[string]bool {
+	out := map[string]bool{}
+	t := reflect.TypeOf(extraLLMConfig{})
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("yaml")
+		name := strings.Split(tag, ",")[0]
+		if name != "" && name != "-" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// validateExtraYAMLKeys 逐条目校验未知键（ms#55：严格键面口径对数组
+// 形态的显式实现——报错信息带条目下标与合法键清单）。
+func validateExtraYAMLKeys(data []byte) error {
+	var raw []map[string]any
+	if err := ekitconfig.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	known := knownExtraYAMLKeys()
+	legal := make([]string, 0, len(known))
+	for k := range known {
+		legal = append(legal, k)
+	}
+	sort.Strings(legal)
+	for i, m := range raw {
+		for k := range m {
+			if !known[k] {
+				return fmt.Errorf("条目 [%d] 未知键 %q（合法键：%s）", i, k, strings.Join(legal, ", "))
+			}
+		}
+	}
+	return nil
+}
+
 type extraLLMConfig struct {
 	Name        string  `yaml:"name"`
 	Provider    string  `yaml:"provider"`
@@ -72,8 +111,14 @@ func NewRegistry(cfg *conf.LLMConfig) (*Registry, error) {
 	}
 
 	if strings.TrimSpace(cfg.ExtraYAML) != "" {
+		// 统一 oekit config（ms#55）：${VAR} 展开 + 未知键校验。
+		// 数组目标跳过 oekit 的 tag 接线（含 WithStrict 键面判定），因此
+		// 未知键校验在这里显式做：reflect extraLLMConfig 的 yaml 键清单。
+		if err := validateExtraYAMLKeys([]byte(cfg.ExtraYAML)); err != nil {
+			return r, fmt.Errorf("parse LLM_EXTRA_YAML: %w", err)
+		}
 		var extras []extraLLMConfig
-		if err := yaml.Unmarshal([]byte(cfg.ExtraYAML), &extras); err != nil {
+		if err := ekitconfig.Unmarshal([]byte(cfg.ExtraYAML), &extras); err != nil {
 			return r, fmt.Errorf("parse LLM_EXTRA_YAML: %w", err)
 		}
 		for _, e := range extras {
