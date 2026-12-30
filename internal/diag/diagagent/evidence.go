@@ -81,9 +81,9 @@ func NewEvidencePhase(cfg EvidenceConfig, httpClient *http.Client) *EvidencePhas
 // 静默消失——返回带「证据不可用」说明的块（模型据此明确告知用户「该窗口
 // 无内核证据」，而不是当作「无异常」）。快照内 single-路失败由
 // Snapshot.Warnings 承载。
-func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) ([]*evidence.Record, string) {
+func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) ([]*evidence.Record, string, evidence.CitationSource) {
 	if p == nil || p.Client == nil {
-		return nil, ""
+		return nil, "", evidence.CitationSource{}
 	}
 	snap, err := p.Client.SnapshotForIP(ctx, ip, evidence.Scope{
 		Window: p.Window,
@@ -93,20 +93,20 @@ func (p *EvidencePhase) fetchBlock(ctx context.Context, ip string) ([]*evidence.
 		// 解析目标都失败（quick-search 不可达/无此 IP）：证据阶段整体不可用。
 		return nil, fmt.Sprintf(
 			"【内核证据】本窗口内核证据不可用：%v。这不是「无异常」——请在报告中说明内核证据暂不可得，结论只基于主机侧检查项。",
-			err)
+			err), evidence.CitationSource{}
 	}
 	if err != nil {
 		// 事件与分布两路均失败：快照为空壳，附加整体说明。
 		snap.Warnings = append(snap.Warnings, "证据拉取整体失败："+err.Error())
 	}
 	text, records := snap.RenderPromptWithRecords(p.MaxChars)
-	return records, text
+	return records, text, evidence.CitationSource{ProjectID: snap.ProjectID, AgentID: snap.AgentID}
 }
 
 // ContextBlock 拉取目标 IP 最近窗口的内核证据并渲染为注入块（仅字符串面；
 // 需要完整展示记录的调用方走 fetchBlock）。
 func (p *EvidencePhase) ContextBlock(ctx context.Context, ip string) string {
-	_, block := p.fetchBlock(ctx, ip)
+	_, block, _ := p.fetchBlock(ctx, ip)
 	return block
 }
 

@@ -24,12 +24,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/stringx"
+
+	"github.com/tuxbuddy/ai-service/internal/diag/target"
 )
 
 // manage-service REST 路径。
@@ -40,7 +41,6 @@ const (
 	endpointTaskByID         = "api/v1/diagnosis-tasks/%d"
 	endpointTaskCancel       = "api/v1/diagnosis-tasks/%d/cancel"
 	endpointTaskReconcile    = "api/v1/diagnosis-tasks/%d/reconcile"
-	endpointQuickSearchFmt   = "api/v1/instances/quick-search?keyword=%s"
 )
 
 // 白名单模板（对齐 manage-service internal/app/diagnosis 与 docs/DIAGNOSIS.md）。
@@ -246,7 +246,7 @@ func ValidateCreate(in *CreateInput) error {
 
 // envelope manage-service 统一响应信封 {code, message, data}。
 type envelope struct {
-	Code    int             `json:"code"`
+	Code    *int            `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data"`
 }
@@ -286,8 +286,11 @@ func (c *Client) do(ctx context.Context, method, subPath string, body []byte) (j
 	if err := json.Unmarshal(resp.Body, &env); err != nil {
 		return nil, fmt.Errorf("%s: 解析响应失败: %s", subPath, truncateStr(string(resp.Body), 512))
 	}
-	if env.Code != 0 {
-		return nil, &EnvelopeError{Code: env.Code, Message: env.Message}
+	if env.Code == nil {
+		return nil, fmt.Errorf("manage 响应缺少状态码")
+	}
+	if *env.Code != 0 {
+		return nil, &EnvelopeError{Code: *env.Code, Message: env.Message}
 	}
 	return env.Data, nil
 }
@@ -390,7 +393,7 @@ func (c *Client) CreateTask(ctx context.Context, in CreateInput) (*TaskView, err
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "create")
+	return parseTask(data, "create", 0)
 }
 
 // GetTask 查询任务详情（状态/内联证据/制品引用/卸载确认）。
@@ -402,7 +405,7 @@ func (c *Client) GetTask(ctx context.Context, taskID uint64) (*TaskView, error) 
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "get")
+	return parseTask(data, "get", taskID)
 }
 
 // CancelTask 显式取消。canceled 只是「不再等待证据」；节点探针卸载由其
@@ -415,7 +418,7 @@ func (c *Client) CancelTask(ctx context.Context, taskID uint64) (*TaskView, erro
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "cancel")
+	return parseTask(data, "cancel", taskID)
 }
 
 // ReconcileTask 显式对账：unknown/failed 任务重查节点侧真实状态并收敛。
@@ -427,43 +430,19 @@ func (c *Client) ReconcileTask(ctx context.Context, taskID uint64) (*TaskView, e
 	if err != nil {
 		return nil, err
 	}
-	return parseTask(data, "reconcile")
+	return parseTask(data, "reconcile", taskID)
 }
 
-// ResolveAgent 按 IP 解析 agent_id/project_id（quick-search；创建任务时
-// 只拿到 IP 的调用方先用它桥接）。
+// ResolveAgent 只接受可见范围内唯一且与所请求 IP 一致的项目实例。
 func (c *Client) ResolveAgent(ctx context.Context, ip string) (agentID, projectID uint64, err error) {
-	ip = strings.TrimSpace(ip)
-	if ip == "" {
-		return 0, 0, errors.New("probes: 目标 IP 为空")
-	}
-	data, err := c.do(ctx, http.MethodGet,
-		fmt.Sprintf(endpointQuickSearchFmt, url.QueryEscape(ip)), nil)
+	hit, err := target.Lookup(ip, func(endpoint string) (json.RawMessage, error) { return c.do(ctx, http.MethodGet, endpoint, nil) })
 	if err != nil {
 		return 0, 0, err
 	}
-	var wrapped struct {
-		List []struct {
-			ID        uint64 `json:"id"`
-			IP        string `json:"ip"`
-			ProjectID uint64 `json:"project_id"`
-		} `json:"list"`
-	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
-		return 0, 0, fmt.Errorf("quick-search: 解析响应失败: %w", err)
-	}
-	if len(wrapped.List) == 0 {
-		return 0, 0, fmt.Errorf("probes: 未在管控面找到 IP %s 对应的实例", ip)
-	}
-	for _, row := range wrapped.List {
-		if strings.TrimSpace(row.IP) == ip {
-			return row.ID, row.ProjectID, nil
-		}
-	}
-	return wrapped.List[0].ID, wrapped.List[0].ProjectID, nil
+	return hit.ID, hit.ProjectID, nil
 }
 
-func parseTask(data json.RawMessage, op string) (*TaskView, error) {
+func parseTask(data json.RawMessage, op string, expectedID uint64) (*TaskView, error) {
 	var wrapped struct {
 		Task *TaskView `json:"task"`
 	}
@@ -472,6 +451,9 @@ func parseTask(data json.RawMessage, op string) (*TaskView, error) {
 	}
 	if wrapped.Task == nil || wrapped.Task.ID == 0 {
 		return nil, fmt.Errorf("%s: 响应缺少 task.id", op)
+	}
+	if expectedID != 0 && wrapped.Task.ID != expectedID {
+		return nil, fmt.Errorf("%s: 返回的任务与请求编号不一致", op)
 	}
 	return wrapped.Task, nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 
+	"github.com/tuxbuddy/ai-service/internal/diag/evidence"
 	"github.com/tuxbuddy/ai-service/internal/diag/model"
 )
 
@@ -41,6 +42,8 @@ type Session struct {
 	Trace    string        `json:"trace,omitempty"`
 	// EvidenceIDs 会话内核证据编号集（#7 归档元数据）：导出案例时端到端携带。
 	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+	// CitationReview is generated from the injected records, never decoded from a model reply.
+	CitationReview *evidence.CitationReview `json:"citation_review,omitempty"`
 	// TaskIDs 会话内执行过的诊断任务 id 集（案例互引用）。
 	TaskIDs []string `json:"task_ids,omitempty"`
 	// Conclusion 结构化诊断结论（#8 权威块；与 report 并列返回，
@@ -173,6 +176,11 @@ func (st *SessionStore) Get(id string) (*Session, bool) {
 
 func (rec *sessionRecord) snapshot() Session {
 	s := rec.Session
+	s.CitationReview = nil
+	if s.Status == SessionSuccess {
+		s.CitationReview = rec.CitationReview.Clone()
+	}
+	s.EvidenceIDs = append([]string(nil), rec.EvidenceIDs...)
 	s.Trace = rec.traceBuf.String()
 	return s
 }
@@ -216,6 +224,9 @@ func (st *SessionStore) finish(id string, status SessionStatus, report, errMsg s
 	defer rec.mu.Unlock()
 	now := time.Now().UTC()
 	rec.Status = status
+	if status != SessionSuccess {
+		rec.CitationReview = nil
+	}
 	rec.Report = report
 	rec.Error = errMsg
 	rec.Trace = rec.traceBuf.String()
@@ -242,6 +253,7 @@ func (st *SessionStore) SetArchiveMeta(id string, evidenceIDs, taskIDs []string)
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
+	rec.CitationReview = nil
 	rec.EvidenceIDs = append([]string{}, evidenceIDs...)
 	rec.TaskIDs = append([]string{}, taskIDs...)
 }
@@ -255,7 +267,22 @@ func (st *SessionStore) SetConclusion(id string, c *model.DiagnosisConclusion) {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
+	rec.CitationReview = nil
 	rec.Conclusion = c
+}
+
+// SetCitationReview associates a detached copy with a single live session.
+func (st *SessionStore) SetCitationReview(id string, review *evidence.CitationReview) {
+	rec, ok := st.getRec(id)
+	if !ok {
+		return
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.Status == SessionRunning && review.Matches(rec.EvidenceIDs) && review.Known() && rec.Conclusion != nil &&
+		review.Total == len(rec.Conclusion.EvidenceIDs) && review.Matches(rec.Conclusion.EvidenceIDs) {
+		rec.CitationReview = review.Clone()
+	}
 }
 
 // ListRecent 按 created_at 倒序返回最近会话（不含 trace 以减小体积）。
@@ -274,6 +301,7 @@ func (st *SessionStore) ListRecent(limit int) []Session {
 	for _, rec := range all {
 		rec.mu.Lock()
 		s := rec.Session
+		s.CitationReview = nil
 		rec.mu.Unlock()
 		out = append(out, s)
 	}

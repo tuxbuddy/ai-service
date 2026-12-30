@@ -1535,9 +1535,9 @@ func hasUserConfirmPart(parts []map[string]any, confirmID string) bool {
 // 结果截断 16k、附时长。modelHint 是给模型回灌的失败指引片段。
 func (s *Service) executeTool(ctx context.Context, name string, args json.RawMessage,
 	tctx *tools.ToolContext,
-) (result string, execErr error, failPolicy *map[string]any, modelHint string, duration time.Duration) {
+) (result string, execErr error, failPolicy *map[string]any, modelHint string, duration time.Duration, readings *tools.OperatorReadings) {
 	start := time.Now()
-	result, execErr = s.registry.Execute(ctx, name, args, tctx)
+	result, readings, execErr = s.registry.ExecuteForChat(ctx, name, args, tctx)
 	if execErr != nil {
 		result = "工具执行失败: " + execErr.Error()
 		cls := toolfail.Classify(execErr)
@@ -1553,13 +1553,14 @@ func (s *Service) executeTool(ctx context.Context, name string, args json.RawMes
 	}
 	if len(result) > toolResultLimit {
 		result = truncateToolResult(result)
+		readings = nil
 	}
 	if failPolicy != nil {
 		modelHint = "\n[失败分类 " + (*failPolicy)["class"].(string) +
 			"；可重试: " + fmt.Sprint((*failPolicy)["retryable"]) +
 			"；指引: " + (*failPolicy)["remediation"].(string) + "]"
 	}
-	return result, execErr, failPolicy, modelHint, time.Since(start)
+	return result, execErr, failPolicy, modelHint, time.Since(start), readings
 }
 
 // ConfirmDecision /confirm 的用户决定。
@@ -1637,7 +1638,7 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 	// 批准执行与主循环同一执行面：鉴权透传（RawJWT 出站必需）+ 挂起时的
 	// 项目上下文 + 失败分类/截断/时长（此前缺 RawJWT——经确认批准的工具
 	// 会以空 JWT 出站被 401）。
-	result, execErr, _, modelHint, duration := s.executeTool(ctx, pending.ToolName, pending.Arguments,
+	result, execErr, _, modelHint, duration, readings := s.executeTool(ctx, pending.ToolName, pending.Arguments,
 		&tools.ToolContext{SessionID: pending.SessionID, UserID: uctx.UserID, RawJWT: uctx.RawJWT,
 			MachineIP: uctx.MachineIP, ProjectID: pending.ProjectID})
 	// issue #13：批准执行的工具消息同样落 name/duration_ms/字节数/失败分类。
@@ -1646,7 +1647,7 @@ func (s *Service) ResolveConfirm(ctx context.Context, confirmID string, decision
 		MessageID: "msg_" + uidgen.UUIDWithHyphen(), Role: "tool",
 		Content: approveContent,
 		Extra: mustJSON(ToolMeta{
-			ConfirmID: confirmID, Name: pending.ToolName, Approved: boolPtr(true),
+			ConfirmID: confirmID, Name: pending.ToolName, Approved: boolPtr(true), Readings: readings,
 			DurationMs: duration.Milliseconds(), ArgBytes: len(pending.Arguments),
 			ResultBytes: len(approveContent), ErrorClass: errorClassOf(execErr),
 		}),
@@ -1780,7 +1781,7 @@ func (s *Service) buildMessagesBlocks(blocks []llm.Message, p *profile.Profile, 
 				continue
 			}
 			// microcompact 占位：旧工具结果已被清除（保留语义、丢逐字）。
-			content := m.Content
+			content := ToolHistoryContent(m)
 			if ph, ok := cleared[i]; ok {
 				content = ph
 			}

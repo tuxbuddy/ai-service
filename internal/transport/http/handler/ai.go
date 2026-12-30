@@ -28,6 +28,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/profile"
 	"github.com/tuxbuddy/ai-service/internal/app/rag"
 	"github.com/tuxbuddy/ai-service/internal/app/session"
+	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	authmw "github.com/tuxbuddy/ai-service/internal/transport/http/middleware"
 )
 
@@ -186,9 +187,18 @@ func sessionDetail(d *AiDeps) app.HandlerFunc {
 		chat.MarkExpiredConfirmParts(msgs, d.Chat.PendingExists)
 		// 工具汇总（issue #13 判据2）：一次提问花了几次工具调用、多少字节、
 		// 最慢的是哪个——不用再按消息条数和字节反推。
+		summary := chat.ToolSummaryMsgs(msgs)
+		allowReadings := tools.NewReadingAccess(ctx, currentUser(c).RawJWT, c.Query("project_id"))
+		c.Header("Cache-Control", "private, no-store")
+		// ListMessages 每次创建独立消息，仅替换本次响应的诊断结果，保留审计原文。
+		for _, m := range msgs {
+			if m.Role == "tool" {
+				chat.PrepareToolDisplay(m, allowReadings)
+			}
+		}
 		respOK(c, map[string]any{
 			"session": sess, "messages": msgs,
-			"tool_summary": chat.ToolSummaryMsgs(msgs),
+			"tool_summary": summary,
 		})
 	}
 }

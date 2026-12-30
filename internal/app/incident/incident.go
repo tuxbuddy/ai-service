@@ -317,6 +317,24 @@ func verifyFromManageStatus(status, message string) (string, string) {
 	}
 }
 
+// reviewedConclusion 在跨版本导出时重新检查旧会话标为有效的结论。
+// 补充复核状态时只改副本，保留原会话供审计。
+func (v DiagSessionView) reviewedConclusion() *model.DiagnosisConclusion {
+	d := v.Conclusion
+	if d == nil || !d.Valid {
+		return d
+	}
+	code := d.HistoryConflict(v.Report)
+	if code == "" {
+		return d
+	}
+	reviewed := *d
+	reviewed.Valid = false
+	reviewed.ObservationConflict = code
+	reviewed.InvalidReason = "观测冲突，请复核原始数据"
+	return &reviewed
+}
+
 // NewFromDiagSession 由 ai-service 自有诊断会话（diagagent）导出/归档案例。
 // failed 会话如实标 verification=failed 并只记打通阶段（RefreshStages 兜底）。
 func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
@@ -340,23 +358,23 @@ func NewFromDiagSession(v DiagSessionView, in ExportInput) (*Case, error) {
 		SessionID:    v.ID,
 		SourceType:   SourceDiagSession,
 		SourceID:     v.ID,
-		Conclusion:   v.Conclusion,
+		Conclusion:   v.reviewedConclusion(),
 	}
 	// 结构化结论并入案例字段（#8 导出接缝）：
 	//   - 拒收的引用只留在原始结论里，不能扩大会话证据集。
 	//   - 仅**合格**结论的根因/建议动作可写入 RootCause/Plan（人工入参优先），
 	//     不合格结论（无 evidence_id 引用等）被拒收为权威块——只留痕不冒充。
-	if v.Conclusion != nil && v.Conclusion.Valid {
-		c.EvidenceIDs = append(append([]string{}, c.EvidenceIDs...), v.Conclusion.EvidenceIDs...)
+	if d := c.Conclusion; d != nil && d.Valid && strings.EqualFold(v.Status, "success") {
+		c.EvidenceIDs = append(append([]string{}, c.EvidenceIDs...), d.EvidenceIDs...)
 		// An honest refusal may be structurally valid. It is not a diagnosis.
-		if v.Conclusion.Status == model.ConclusionStatusUnverified {
+		if d.Status == model.ConclusionStatusUnverified {
 			if r := strings.TrimSpace(in.RootCause); r == "" {
-				if rc := strings.TrimSpace(v.Conclusion.RootCause); rc != "" {
+				if rc := strings.TrimSpace(d.RootCause); rc != "" {
 					c.RootCause = rc
 				}
 			}
-			if p := strings.TrimSpace(in.Plan); p == "" && len(v.Conclusion.SuggestedActions) > 0 {
-				c.Plan = strings.Join(v.Conclusion.SuggestedActions, "\n")
+			if p := strings.TrimSpace(in.Plan); p == "" && len(d.SuggestedActions) > 0 {
+				c.Plan = strings.Join(d.SuggestedActions, "\n")
 			}
 		}
 	}
@@ -508,6 +526,32 @@ func allStrings(arr []any) bool {
 
 // ---------- 渲染 ----------
 
+// similarCaseView 只影响下一次诊断的上下文。旧版本可能已经把
+// 被拒绝的结论复制为根因和计划。只移除与原建议一致的字段，
+// 保留人工补录的不同内容，且不回写存量案例。
+func similarCaseView(c *Case) *Case {
+	d := c.Conclusion
+	if c.SourceType != SourceDiagSession || d == nil {
+		return c
+	}
+	var record struct {
+		Report string `json:"report"`
+	}
+	_ = json.Unmarshal([]byte(c.ExecutionRecord), &record)
+	if d.Valid && d.Status == model.ConclusionStatusUnverified && d.HistoryConflict(record.Report) == "" {
+		return c
+	}
+	view := *c
+	if strings.TrimSpace(view.RootCause) == strings.TrimSpace(d.RootCause) {
+		view.RootCause = ""
+	}
+	if strings.TrimSpace(view.Plan) == strings.TrimSpace(strings.Join(d.SuggestedActions, "\n")) {
+		view.Plan = ""
+	}
+	view.RefreshStages()
+	return &view
+}
+
 // RenderSimilarBlock 把相似历史案例渲染为诊断会话的分析上下文注入块（判据 2）。
 // 只陈述案例库里的既有内容与阶段标注，不给「相似度百分比」——分数只用于排序。
 func RenderSimilarBlock(cases []*Case, maxChars int) string {
@@ -517,7 +561,8 @@ func RenderSimilarBlock(cases []*Case, maxChars int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "【相似历史案例（案例库自动检索 %d 条，供分析参考——必须结合本次证据独立判断，不得直接套用结论）】\n",
 		len(cases))
-	for _, c := range cases {
+	for _, archived := range cases {
+		c := similarCaseView(archived)
 		partialNote := ""
 		if c.Partial {
 			partialNote = "，部分阶段未打通：" + strings.Join(missingStages(c), ",")
