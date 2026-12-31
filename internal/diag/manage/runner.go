@@ -29,11 +29,17 @@ fi
 tmp=$(mktemp /tmp/diaglite.XXXXXX) || { echo "diaglite: mktemp failed" >&2; exit 2; }
 cleanup() { rm -f "$tmp"; }
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# 后台执行载荷并显式转发信号：前台命令运行期间 POSIX sh 会延迟处理 trap，
+# 用 wait 等待后台子进程才能立即响应 TERM/INT/HUP、杀掉子进程并清理临时文件。
+child=""
+stop_child() { code=$1; if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi; exit "$code"; }
+trap 'stop_child 143' TERM
+trap 'stop_child 130' INT
+trap 'stop_child 129' HUP
 printf '%s\n' "$payload" > "$tmp"
-bash "$tmp"
+bash "$tmp" <&0 &
+child=$!
+wait "$child"
 rc=$?
 exit $rc
 `
