@@ -12,17 +12,17 @@ require (
 	github.com/oagentkit/promptx v0.12.1
 	github.com/oagentkit/textx v0.16.0
 	github.com/oagentkit/toolname v0.2.1
-	github.com/oekit/authx v0.26.2
+	github.com/oekit/authx v0.26.3
 	github.com/oekit/bootstrap v0.9.6
-	github.com/oekit/concurrency v0.55.7
-	github.com/oekit/core v0.25.5
+	github.com/oekit/concurrency v0.55.8
+	github.com/oekit/core v0.25.6
 	github.com/oekit/gormx v0.23.3
-	github.com/oekit/hertz v0.22.8
+	github.com/oekit/hertz v0.22.9
 	github.com/oekit/hertz/hertzotel v0.1.4
-	github.com/oekit/logx v0.20.1
+	github.com/oekit/logx v0.20.2
 	github.com/oekit/metrics v0.8.4
 	github.com/oekit/middleware v0.34.7
-	github.com/oekit/pkg v0.94.3
+	github.com/oekit/pkg v0.94.4
 	github.com/oekit/redisx v0.27.6
 	github.com/oekit/registry/nacos v0.4.2
 	github.com/oekit/tracing v0.11.2
@@ -30,7 +30,7 @@ require (
 	github.com/yi-nology/goagent-kernel v0.101.0
 	github.com/yi-nology/goagent-runtime v0.21.4
 	gopkg.in/yaml.v3 v3.0.1
-	gorm.io/driver/mysql v1.6.0
+	gorm.io/driver/mysql v1.6.1
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
 	modernc.org/sqlite v1.64.0
@@ -100,7 +100,7 @@ require (
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6 // indirect
 	github.com/ncruces/go-strftime v1.2.2 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
-	github.com/oekit/registry v0.12.3 // indirect
+	github.com/oekit/registry v0.12.4 // indirect
 	github.com/orcaman/concurrent-map v0.0.0-20210501183033-44dafcb38ecc // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
