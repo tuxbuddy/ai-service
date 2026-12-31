@@ -242,7 +242,7 @@ func (s *Service) Create(req CreateRequest) (*model.Task, error) {
 	if s.baseCtx.Err() != nil {
 		s.shutdownMu.Unlock()
 		// 已落库的记录置为终态，避免留下永远 pending 的僵尸任务。
-		s.finishError(t.ID, model.StatusDispError, "", ErrShuttingDown.Error())
+		s.finishError(t.ID, model.StatusDispError, "", ErrShuttingDown.Error(), 0)
 		return nil, ErrShuttingDown
 	}
 	s.wg.Add(1)
@@ -275,11 +275,11 @@ func (s *Service) runAsync(tcopy model.Task) {
 
 	hosts := executor.NormalizeHosts(tcopy.Targets)
 	if len(hosts) == 0 {
-		s.finishError(tcopy.ID, model.StatusDispError, "", "任务缺少 targets（请升级客户端或检查数据库 tasks.targets_json）")
+		s.finishError(tcopy.ID, model.StatusDispError, "", "任务缺少 targets（请升级客户端或检查数据库 tasks.targets_json）", 0)
 		return
 	}
 	if s.executor == nil {
-		s.finishError(tcopy.ID, model.StatusDispError, "", "executor 未配置")
+		s.finishError(tcopy.ID, model.StatusDispError, "", "executor 未配置", 0)
 		return
 	}
 
@@ -318,10 +318,10 @@ func (s *Service) runAsync(tcopy model.Task) {
 		status = model.StatusDispError
 		msg = "executor 返回空结果"
 	}
-	s.finishError(tcopy.ID, status, output, msg)
-	if exit != 0 {
-		_ = s.st.Patch(tcopy.ID, func(tt *model.Task) error { tt.ExitCode = exit; return nil })
-	}
+	// exit_code 与终态同一次 Patch 写入：分两次 Patch 会让轮询终态的调用方
+	// （以及 waitForStatus 测试）在两次写之间看到「已失败但 exit_code 仍为 0」
+	// 的中间态——这是真实可见的竞态，不是测试抖动。
+	s.finishError(tcopy.ID, status, output, msg, exit)
 
 	if s.rag != nil {
 		done, err := s.st.Get(tcopy.ID)
@@ -333,13 +333,14 @@ func (s *Service) runAsync(tcopy model.Task) {
 	}
 }
 
-// finishError 将任务置为终态并写入 output/msg（exit_code 单独 Patch 以保留 0 值语义）。
-func (s *Service) finishError(id string, status model.TaskStatus, output, msg string) {
+// finishError 将任务置为终态并写入 output/msg/exit_code（同一次 Patch，原子可见）。
+func (s *Service) finishError(id string, status model.TaskStatus, output, msg string, exitCode int) {
 	ft := time.Now().UTC()
 	_ = s.st.Patch(id, func(tt *model.Task) error {
 		tt.Status = status
 		tt.Output = output
 		tt.Msg = msg
+		tt.ExitCode = exitCode
 		tt.FinishedAt = &ft
 		return nil
 	})

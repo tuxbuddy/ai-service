@@ -35,6 +35,7 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/app/spillstore"
 	"github.com/tuxbuddy/ai-service/internal/app/tools"
 	"github.com/tuxbuddy/ai-service/internal/conf"
+	"github.com/tuxbuddy/ai-service/internal/nacosconf"
 	"github.com/tuxbuddy/ai-service/internal/pkg/netguard"
 	"github.com/tuxbuddy/ai-service/internal/pkg/redis"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
@@ -70,6 +71,20 @@ func Run() error {
 		return err
 	}
 	conf.GlobalConfig = cfg
+
+	// Nacos 配置面首读（NACOS_CONFIG_ENABLED，缺省关闭 = 零行为变化）：从
+	// dataId 拉远程配置并把全部非敏感字段整份应用进 cfg（启动期尚未装配任何
+	// 运行态资源，远程就是启动配置的真相源）。首读/解析/校验失败回落本地
+	// 配置（env + CONFIG_PATH）并 warn，不阻断启动。30s 上限兜住首读退避。
+	if cfg.Nacos.ConfigEnabled {
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 30*time.Second)
+		if applied, err := nacosconf.LoadRemote(readCtx, cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "nacos remote config first read failed; falling back to local config: %v\n", err)
+		} else if len(applied) > 0 {
+			fmt.Fprintf(os.Stderr, "nacos remote config applied: dataId=%s fields=%v\n", cfg.Nacos.DataId, applied)
+		}
+		cancelRead()
+	}
 
 	// 出站放行名单：把配置里的集成端点（管控面 / 诊断端点 / 消息旁路 / LLM 网关）
 	// 登记进 netguard。不登记的话，K8s 服务 DNS 名（*.svc.cluster.local，命中
@@ -124,6 +139,13 @@ func Run() error {
 		app.AddResourceTimeout("tracing", 5*time.Second, func(ctx context.Context) error {
 			return traceProv.Shutdown(ctx)
 		})
+
+		// Nacos 配置热更监听（NACOS_CONFIG_ENABLED）：挂在 app 生命周期 ctx 上，
+		// 关停即摘除订阅。注册失败只 warn——热更失效但首读值继续生效。
+		if err := nacosconf.WatchRemote(app.Context(), cfg); err != nil {
+			logger.Warn("nacos config watch failed; hot reload disabled",
+				"dataId", cfg.Nacos.DataId, logx.ErrKey, err)
+		}
 
 		// --- 数据层 ---
 		if err := db.Init(&cfg.Database); err != nil {

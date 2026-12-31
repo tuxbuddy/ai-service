@@ -30,6 +30,9 @@ type Config struct {
 	CORSAllowOrigins []string
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig
+	// Nacos Nacos 配置面接入（NACOS_CONFIG_*，缺省关闭 = 零行为变化）。
+	// 连接参数只走环境变量（不接受 YAML/远程来源：远程不能改「从哪读配置」）。
+	Nacos NacosConfig
 }
 
 // EmbeddingConfig OpenAI 兼容 /embeddings 端点配置。
@@ -478,16 +481,11 @@ func Load() (*Config, error) {
 		cfg.Auth.PassPaths = append(cfg.Auth.PassPaths, p)
 	}
 
-	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" && cfg.Integration.PermissionProviderURL == "" {
-		return nil, fmt.Errorf("AUTH_JWT_SECRET or PERMISSION_PROVIDER_URL is required in release mode")
-	}
-
-	// 回合编排引擎词表校验（#3）：词表外取值 fail-fast，不静默回落。
-	if !ChatEngineValid(cfg.Agent.Engine) {
-		return nil, fmt.Errorf("CHAT_ENGINE must be runtime or legacy, got %q", cfg.Agent.Engine)
-	}
 	if cfg.Agent.Engine == "" {
 		cfg.Agent.Engine = "runtime"
+	}
+	if err := Validate(cfg); err != nil {
+		return nil, err
 	}
 
 	// 向量化端点：默认复用 LLM 的 BaseURL/APIKey（同一网关），只要求显式给模型名。
@@ -497,7 +495,29 @@ func Load() (*Config, error) {
 	cfg.Embedding.Model = strings.TrimSpace(config.GetStringWithDefault("EMBEDDING_MODEL", fileDefaults.embeddingModel))
 	cfg.Embedding.TimeoutSec = config.GetIntWithDefault("EMBEDDING_TIMEOUT_SEC", fileDefaults.embeddingTimeoutSec)
 
+	// Nacos 配置面接入参数（只走环境变量）与接入面校验。
+	cfg.Nacos = loadNacosConfig(cfg.App.Name, cfg.Server.Mode)
+	if err := cfg.Nacos.validate(); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
+}
+
+// Validate 对配置做完整性校验：Load 末尾与 Nacos 首读合并后的快照同口径
+// （远程把 release 模式必需项改坏时，调用方据此整份拒绝、回落本地配置）。
+func Validate(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.Server.Mode == "release" && cfg.Auth.JWTSecret == "" && cfg.Integration.PermissionProviderURL == "" {
+		return fmt.Errorf("AUTH_JWT_SECRET or PERMISSION_PROVIDER_URL is required in release mode")
+	}
+	// 回合编排引擎词表校验（#3）：词表外取值 fail-fast，不静默回落。
+	if !ChatEngineValid(cfg.Agent.Engine) {
+		return fmt.Errorf("CHAT_ENGINE must be runtime or legacy, got %q", cfg.Agent.Engine)
+	}
+	return nil
 }
 
 // fileConfig 是 etc/config*.yaml 的结构（仅作 env 缺省底）。
