@@ -68,6 +68,32 @@ SERVER_HOST=127.0.0.1 SERVER_PORT=18000 SERVER_MODE=release \
 | `AGENT_SPILL_DIR` | 超预算工具结果溢出存档目录（manage_read_spill 分页取回） | `data/spill` |
 | `REDIS_ADDR` + `ENABLE_REDIS=true` | 可选 Redis | 关闭 |
 
+### Nacos 配置中心（可选，缺省关闭）
+
+`NACOS_CONFIG_ENABLED=true` 时启用：启动期从 Nacos dataId 首读远程配置，
+整份覆盖当前配置的非敏感字段（远程非零值 > 环境变量 > 本地 YAML），并挂
+Listen 热更。口径与 manage-service 一致；缺省关闭 = 零行为变化。
+
+| 变量 | 说明 | 默认 |
+|---|---|---|
+| `NACOS_CONFIG_ENABLED` | 配置面开关 | `false` |
+| `NACOS_CONFIG_ADDR` | Nacos 地址 host:port；开启时为空即启动失败 | — |
+| `NACOS_CONFIG_NAMESPACE` / `NACOS_CONFIG_GROUP` | 命名空间 / 分组 | 空 / `DEFAULT_GROUP` |
+| `NACOS_CONFIG_DATA_ID` | dataId；缺省 `<APP_NAME>.yaml`（prod 为 `<APP_NAME>-prod.yaml`） | 按口径推导 |
+| `NACOS_CONFIG_USERNAME` / `NACOS_CONFIG_PASSWORD` | Nacos 认证 | 空 |
+| `NACOS_ENV` | `dev` / `prod`；缺省按 `SERVER_MODE=release` 判 prod | 推导 |
+| `NACOS_FIRST_READ_ATTEMPTS` | 首读重试次数；0 = 库缺省 3 次，负数 = 只读一次 | 0 |
+
+- 模板：`etc/nacos-config.yaml.example`（schema 与 `etc/config.yaml` 同形，不含敏感值）；
+- prod 环境 dataId 必须以 `-prod` 结尾（不满足启动 fail-fast）；
+- 连接参数只走环境变量（远程不能改「从哪读配置」）；
+- 敏感值不进 Nacos（`auth.jwt_secret` / `database.password` / `llm.api_key` 等）：
+  远程文档里出现敏感键整份拒载，敏感值只走环境变量 / 本地 YAML；
+- 首读/解析/校验失败只 warn 并回落本地配置（env + CONFIG_PATH），不阻断启动；
+- 运行期热更白名单：`auth.jwt_head_key`、`agent.context_window_turns`、
+  `agent.context_budget_tokens`、`agent.session_summary`、`llm.force_final_prompt`
+  （消费方每轮现读）；其余字段运行期改了只 warn、需重启生效。
+
 ## 布局
 
 ```
@@ -77,6 +103,7 @@ cmd/diagagent       多轮 LLM 诊断 Agent（原 ops-mate/diagagent）
 internal/app/{chat,llm,tools,mcp,skills,session,pref,memory,logstore}
 internal/diag       diaglite/diagagent 的实现包
 internal/conf       配置加载（oekit YAML 加载：etc/config*.yaml 或 CONFIG_PATH，env 优先）
+internal/nacosconf  Nacos 配置面接线（首读 + ConfigWatcher 热更，registry/nacos）
 internal/repo/db    gormx 数据层（sqlite / mysql / postgres）
 internal/transport  HTTP handler + JWT 中间件
 deploy/systemd      服务单元

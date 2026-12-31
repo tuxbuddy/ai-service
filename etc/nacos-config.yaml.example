@@ -1,0 +1,91 @@
+# ai-service Nacos 远程配置 dataId 模板（NACOS_CONFIG_ENABLED=true 时启用）
+#
+# ── dataId 命名口径（平台统一 <svc>[-prod].yaml）────────────────────────
+#   dev/test 环境 : ai-service.yaml
+#   prod 环境     : ai-service-prod.yaml   ← 少了 -prod 后缀启动 fail-fast
+#   （SERVER_MODE=release 或 NACOS_ENV=prod 判 prod；NACOS_CONFIG_DATA_ID 显式覆盖）
+#
+# ── 优先级（与 manage-service 同口径）──────────────────────────────────
+#   NACOS_CONFIG_ENABLED=true  : Nacos 远程非零值 > 环境变量 > 本地 etc/ YAML（或 CONFIG_PATH）
+#   NACOS_CONFIG_ENABLED=false（缺省）: 环境变量 > 本地 etc/ YAML（或 CONFIG_PATH）（与接入前一致）
+#   连接参数（NACOS_CONFIG_*）永远只走环境变量——远程配置不能改「从哪读配置」。
+#
+# ── 启动期首读 vs 运行期热更 ────────────────────────────────────────────
+#   启动期首读：整份文档的全部非敏感字段都是启动配置（合并后过 conf.Validate，
+#              不合法整份拒绝并回落本地）。schema 与 etc/config.yaml 同形。
+#   运行期热更（Listen 推送）白名单（只有这些字段运行期生效）：
+#     auth.jwt_head_key, agent.context_window_turns, agent.context_budget_tokens,
+#     agent.session_summary, llm.force_final_prompt
+#   其余键运行期改了只 warn、需重启生效（连接池/监听器/中间件启动期已固化）。
+#
+# ── 敏感值（平台 check-nacos-configs 门禁判据）──────────────────────────
+#   密码/密钥一律不写进本文件：auth.jwt_secret、auth.pass_sign_secret、
+#   database.password、redis.password、llm.api_key、llm.extra_yaml、
+#   embedding.api_key、integration.manager_token、diag.auth_header 等。
+#   远程文档里出现任何敏感键整份拒载；敏感值只走环境变量 / 本地 YAML。
+
+server:
+  host: 0.0.0.0
+  port: 18000
+  mode: debug
+  read_timeout: 120
+  write_timeout: 0
+
+database:
+  driver: mysql
+  host: 127.0.0.1
+  port: 3306
+  user: ai
+  db_name: ai
+
+auth:
+  issuer: ai-service
+  jwt_algorithm: HS256
+  leeway_seconds: 30
+  jwt_head_key: Authorization
+  auth_methods: [jwt]
+
+llm:
+  name: default
+  provider: openai
+  display_name: ""
+  description: ""
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  timeout_sec: 120
+  max_tool_hops: 8
+  max_tool_calls: 0
+  force_final_prompt: ""
+  temperature: 0.7
+  max_tokens: 0
+
+embedding:
+  model: ""
+  timeout_sec: 20
+
+integration:
+  manager_base_url: ""
+  msg_etl_base_url: ""
+  permission_provider_url: ""
+
+agent:
+  reload_interval_sec: 60
+  session_summary: true
+  keepalive_interval_sec: 15
+  context_window_turns: 0
+  context_budget_tokens: 0
+  session_deadline_sec: 1800
+  drain_budget_sec: 10
+  corpus_dir: corpus
+  attachment_dir: data/attachments
+  spill_dir: data/spill
+  case_retention_days: 180
+  engine: runtime
+
+shutdown_timeout_sec: 10
+
+tracing:
+  endpoint: ""
+  protocol: grpc
+  insecure: true
+  sample_rate: 1.0
