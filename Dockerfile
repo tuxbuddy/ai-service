@@ -20,5 +20,5 @@ COPY --from=builder /out/diaglite /usr/local/bin/diaglite
 COPY --from=builder /out/diagagent /usr/local/bin/diagagent
 USER ai
 WORKDIR /var/lib/ai-service
-EXPOSE 18000
+EXPOSE 8080
 ENTRYPOINT ["ai-service"]

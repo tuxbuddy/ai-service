@@ -3,25 +3,26 @@
     "total": 39,
     "by_domain": {
       "attachments": 3,
-      "buildVersion": 1,
       "chat": 3,
       "confirm": 1,
       "diagnosis-tasks": 1,
-      "health": 2,
+      "healthz": 1,
       "incident-cases": 5,
       "metrics": 3,
       "models": 1,
-      "ping": 1,
       "preferences": 2,
       "profiles": 5,
       "rag": 2,
+      "readyz": 1,
       "sessions": 7,
+      "status": 1,
       "suggested-questions": 1,
-      "tools": 1
+      "tools": 1,
+      "version": 1
     },
     "by_auth": {
-      "public": 4,
-      "user": 35
+      "public": 5,
+      "user": 34
     },
     "by_risk": {
       "read": 23,
@@ -132,14 +133,6 @@
       "auth": "user",
       "risk": "write",
       "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.confirm.func1"
-    },
-    {
-      "method": "GET",
-      "path": "/api/v2/ai/health",
-      "domain": "health",
-      "auth": "public",
-      "risk": "read",
-      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.aiHealth.func1"
     },
     {
       "method": "GET",
@@ -311,19 +304,11 @@
     },
     {
       "method": "GET",
-      "path": "/buildVersion",
-      "domain": "buildVersion",
-      "auth": "user",
-      "risk": "read",
-      "handler": "github.com/oekit/hertz/versionh.Handler"
-    },
-    {
-      "method": "GET",
-      "path": "/health",
-      "domain": "health",
+      "path": "/healthz",
+      "domain": "healthz",
       "auth": "public",
       "risk": "read",
-      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/ops.Register.func1"
     },
     {
       "method": "GET",
@@ -335,11 +320,27 @@
     },
     {
       "method": "GET",
-      "path": "/ping",
-      "domain": "ping",
+      "path": "/readyz",
+      "domain": "readyz",
       "auth": "public",
       "risk": "read",
-      "handler": "github.com/oekit/hertz/health.PingHandler"
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/ops.Register.func2"
+    },
+    {
+      "method": "GET",
+      "path": "/status",
+      "domain": "status",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/ops.Register.func4"
+    },
+    {
+      "method": "GET",
+      "path": "/version",
+      "domain": "version",
+      "auth": "public",
+      "risk": "read",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/ops.Register.func3"
     }
   ]
 }

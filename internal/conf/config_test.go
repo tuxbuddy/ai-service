@@ -189,7 +189,7 @@ func TestLoadDefaultDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load without file: %v", err)
 	}
-	if cfg.Server.Port != 18000 || cfg.App.Name != "ai-service" {
+	if cfg.Server.Port != 8080 || cfg.App.Name != "ai-service" {
 		t.Errorf("defaults=%+v / %+v", cfg.Server, cfg.App)
 	}
 
@@ -243,8 +243,8 @@ func TestLoadNoConfigPathPureEnvStillWorks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Server.Port != 18000 {
-		t.Errorf("port=%d want 18000", cfg.Server.Port)
+	if cfg.Server.Port != 8080 {
+		t.Errorf("port=%d want 8080", cfg.Server.Port)
 	}
 }
 
@@ -375,7 +375,7 @@ func TestExampleConfigStrictLoad(t *testing.T) {
 	if err := config.LoadFile(exampleConfigPath(t), &fc, config.WithStrict()); err != nil {
 		t.Fatalf("etc/config.yaml.example 严格加载失败: %v", err)
 	}
-	if fc.Server.Port != 18000 || fc.LLM.MaxToolHops != 8 || fc.ShutdownTimeoutSec == nil || *fc.ShutdownTimeoutSec != 10 {
+	if fc.Server.Port != 8080 || fc.LLM.MaxToolHops != 8 || fc.ShutdownTimeoutSec == nil || *fc.ShutdownTimeoutSec != 10 {
 		t.Fatalf("样例活动键取值异常: server=%+v llm=%+v shutdown=%+v", fc.Server, fc.LLM, fc.ShutdownTimeoutSec)
 	}
 }

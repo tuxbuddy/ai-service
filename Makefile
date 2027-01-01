@@ -83,4 +83,4 @@ docker-build:
 	docker build -t $(APP_NAME):latest .
 
 docker-run:
-	docker run --rm -p 18000:18000 $(APP_NAME):latest
+	docker run --rm -p 8080:8080 $(APP_NAME):latest

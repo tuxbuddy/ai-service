@@ -21,7 +21,6 @@ import (
 	oekibootstrap "github.com/oekit/bootstrap"
 	"github.com/oekit/concurrency/async"
 	oekithz "github.com/oekit/hertz"
-	"github.com/oekit/hertz/health"
 	"github.com/oekit/hertz/hertzotel"
 	hzmetrics "github.com/oekit/hertz/metrics"
 	"github.com/oekit/logx"
@@ -50,6 +49,9 @@ var BuildInfo = struct {
 	Commit  string
 	Date    string
 }{Version: "dev", Commit: "unknown", Date: "unknown"}
+
+// processStart 是本进程启动时间，用于 /version 与 /status 的 start_time/uptime。
+var processStart = time.Now()
 
 // SetBuildInfo 在 Run 之前调用；空值保留默认，避免把空串写进健康检查。
 func SetBuildInfo(version, commit, date string) {
@@ -272,7 +274,7 @@ func Run() error {
 		)...)
 
 		// 标准栈：TraceID → Recovery → AccessLog（DisableResponseWrap：resp 信封自管）
-		skip := []string{"/healthz", "/health", "/ping", "/metrics", "/ready", "/live", "/version"}
+		skip := []string{"/healthz", "/readyz", "/version", "/status", "/metrics"}
 		h.Use(htrace.Middleware)
 		h.Use(mw.DefaultMiddleware(mw.StackConfig{
 			SkipPaths:           skip,
@@ -304,12 +306,7 @@ func Run() error {
 				authmw.PassEnabled(cfg.Auth.AuthMethods), nil))
 		}
 
-		registerRoutes(app.Context(), h, cfg, chatSvc, mcpEnabled)
-
-		// K8s / 运维探针 + 版本端点
-		health.RegisterHealthRoutes(h,
-			health.WithCheckers(health.NamedDBChecker("database", sqlDB)),
-		)
+		registerRoutes(app.Context(), h, cfg, chatSvc, mcpEnabled, sqlDB)
 
 		// Prometheus 抓取面
 		h.GET("/metrics", hzmetrics.MetricsHandler())

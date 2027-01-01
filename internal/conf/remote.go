@@ -206,7 +206,7 @@ func overlayRemote(cfg *Config, rc *RemoteConfig, allow map[string]bool) []strin
 	strs("auth.auth_methods", &cfg.Auth.AuthMethods, rc.Auth.AuthMethods)
 	if want("auth.pass_paths") && len(rc.Auth.PassPaths) > 0 {
 		// 与本地 YAML 同口径：默认健康检查路径保留，远程列表追加在后。
-		paths := []string{"/health", "/api/v2/ai/health", "/metrics", "/ping"}
+		paths := []string{"/healthz", "/readyz", "/version", "/status", "/metrics"}
 		paths = append(paths, rc.Auth.PassPaths...)
 		cfg.Auth.PassPaths = paths
 		hit("auth.pass_paths")

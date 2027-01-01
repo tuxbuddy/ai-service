@@ -50,15 +50,6 @@ type AiDeps struct {
 	// Profiles Agent Profile 仓储（#4 配置化定义；nil/db 未装配 = 503）。
 	Profiles           *profile.Store
 	SuggestedQuestions []string
-	Version            string
-	// BuildCommit/BuildDate 来自 ldflags；发布守护用 commit 判断线上是否为期望版本。
-	BuildVersion string
-	BuildCommit  string
-	BuildDate    string
-	// HasManager / HasDiag 能力上报（health.dependencies）。
-	HasManager bool
-	HasDiag    bool
-	HasMCP     bool
 	// KeepAliveSec SSE keepalive 注释帧间隔；<=0 用默认 15s。
 	KeepAliveSec int
 }
@@ -124,7 +115,6 @@ func RegisterAI(h *server.Hertz, deps *AiDeps) {
 	g.GET("/tools", aiTools(deps))
 	g.GET("/rag/documents", ragDocuments(deps))
 	g.GET("/rag/chunk", ragChunk(deps))
-	g.GET("/health", aiHealth(deps))
 	g.GET("/suggested-questions", suggestedQuestions(deps))
 	g.GET("/models", aiModels(deps))
 	g.GET("/metrics", aiMetrics(deps))
@@ -478,31 +468,7 @@ func setPreferences(d *AiDeps) app.HandlerFunc {
 	}
 }
 
-// ---------- 能力 / 健康 / 指标域 ----------
-
-func aiHealth(d *AiDeps) app.HandlerFunc {
-	return func(ctx context.Context, c *app.RequestContext) {
-		respOK(c, map[string]any{
-			"status":  "ok",
-			"version": d.Version,
-			"build": map[string]any{
-				"version": d.BuildVersion,
-				"commit":  d.BuildCommit,
-				"date":    d.BuildDate,
-			},
-			"capabilities": []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics", "rag", "attachments", "tools_catalog"},
-			"dependencies": map[string]any{
-				"oc_manager":  map[string]any{"enabled": d.HasManager},
-				"msg_etl":     map[string]any{"enabled": false},
-				"diag_agent":  map[string]any{"enabled": d.HasDiag},
-				"mcp":         map[string]any{"enabled": d.HasMCP},
-				"rag":         ragStats(d),
-				"embedding":   embeddingStats(d),
-				"attachments": map[string]any{"enabled": d.Attachments != nil},
-			},
-		})
-	}
-}
+// ---------- 能力 / 指标域 ----------
 
 func suggestedQuestions(d *AiDeps) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
@@ -716,20 +682,6 @@ func ragChunk(d *AiDeps) app.HandlerFunc {
 		}
 		respOK(c, map[string]any{"chunk": chunk})
 	}
-}
-
-// embeddingStats 向量化能力状态：未配置时 enabled=false，配置后报模型与已建向量数。
-func embeddingStats(d *AiDeps) map[string]any {
-	enabled := d.Embedding != nil && d.Embedding.Enabled()
-	model := ""
-	if d.Embedding != nil {
-		model = d.Embedding.Model()
-	}
-	vectors := 0
-	if d.RAG != nil {
-		vectors = d.RAG.VectorCount()
-	}
-	return map[string]any{"enabled": enabled, "model": model, "vectors": vectors}
 }
 
 func ragStats(d *AiDeps) map[string]any {

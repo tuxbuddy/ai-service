@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,10 +32,11 @@ import (
 	"github.com/tuxbuddy/ai-service/internal/diag/probes"
 	"github.com/tuxbuddy/ai-service/internal/repo/db"
 	httphandler "github.com/tuxbuddy/ai-service/internal/transport/http/handler"
+	"github.com/tuxbuddy/ai-service/internal/transport/http/ops"
 )
 
 // registerRoutes 挂载业务路由。领域切片在各自落地时追加。
-func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mcpEnabled bool) {
+func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chatSvc *chat.Service, mcpEnabled bool, sqlDB *sql.DB) {
 	// 知识库索引与附件仓储：构建失败只降级对应能力，不拖垮 AI 服务。
 	ragIdx, err := rag.NewIndex(cfg.Agent.CorpusDir)
 	if err != nil {
@@ -83,16 +85,40 @@ func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chat
 		Logs:               logstore.NewStore(),
 		Chat:               chatSvc,
 		SuggestedQuestions: cfg.Agent.SuggestedQuestions,
-		Version:            cfg.App.Version,
-		BuildCommit:        BuildInfo.Commit,
-		BuildDate:          BuildInfo.Date,
-		BuildVersion:       BuildInfo.Version,
-		HasManager:         cfg.Integration.ManagerBaseURL != "",
-		HasDiag:            cfg.Diag.DiagagentBaseURL != "",
-		HasMCP:             mcpEnabled,
 		KeepAliveSec:       cfg.Agent.KeepAliveIntervalSec,
 	}
 	httphandler.RegisterAI(h, deps)
+
+	// 平台统一运维接口：/healthz、/readyz、/version、/status。
+	capabilities := []string{"chat", "stream", "tools", "memory", "sessions", "preferences", "diagnostics", "metrics", "rag", "attachments", "tools_catalog"}
+	ops.Register(h, ops.Deps{
+		Service:      cfg.App.Name,
+		Version:      BuildInfo.Version,
+		Commit:       BuildInfo.Commit,
+		BuildTime:    BuildInfo.Date,
+		StartTime:    processStart,
+		DB:           sqlDB,
+		Capabilities: capabilities,
+		Dependencies: func() map[string]any {
+			embedding := map[string]any{"enabled": embedder.Enabled(), "model": embedder.Model(), "vectors": 0}
+			if ragIdx != nil {
+				embedding["vectors"] = ragIdx.VectorCount()
+			}
+			ragInfo := map[string]any{"enabled": false, "documents": 0, "chunks": 0}
+			if ragIdx != nil {
+				ragInfo = ragIdx.Stats()
+			}
+			return map[string]any{
+				"oc_manager":  map[string]any{"enabled": cfg.Integration.ManagerBaseURL != ""},
+				"msg_etl":     map[string]any{"enabled": false},
+				"diag_agent":  map[string]any{"enabled": cfg.Diag.DiagagentBaseURL != ""},
+				"mcp":         map[string]any{"enabled": mcpEnabled},
+				"attachments": map[string]any{"enabled": attStore != nil},
+				"embedding":   embedding,
+				"rag":         ragInfo,
+			}
+		},
+	})
 
 	// 故障案例沉淀（#7）：主库 GORM 仓储 + 可选 embedding 重排（未配置 = 纯词法）。
 	caseStore := incident.NewStore(db.GetDB())

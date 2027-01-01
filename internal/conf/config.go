@@ -476,7 +476,7 @@ func Load() (*Config, error) {
 	}
 
 	// 免鉴权路径：默认健康检查，可 CSV/YAML 追加。
-	cfg.Auth.PassPaths = []string{"/health", "/api/v2/ai/health", "/metrics", "/ping"}
+	cfg.Auth.PassPaths = []string{"/healthz", "/readyz", "/version", "/status", "/metrics"}
 	for _, p := range envCSVOrFile("AUTH_PASS_PATHS", fileDefaults.authPassPaths) {
 		cfg.Auth.PassPaths = append(cfg.Auth.PassPaths, p)
 	}
@@ -743,7 +743,7 @@ func defaultFileDefaults() fileConfigDefaults {
 		appName:                      "ai-service",
 		appVersion:                   "0.1.0",
 		serverHost:                   "0.0.0.0",
-		serverPort:                   18000,
+		serverPort:                   8080,
 		serverMode:                   "debug",
 		serverReadTimeout:            120,
 		serverWriteTimeout:           0,

@@ -26,7 +26,7 @@
 
 server:
   host: 0.0.0.0
-  port: 18000
+  port: 8080
   mode: debug
   read_timeout: 120
   write_timeout: 0

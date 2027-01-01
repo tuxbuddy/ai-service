@@ -123,7 +123,7 @@ def wait_for_model(server, port, key):
     while time.monotonic() < deadline and server.poll() is None:
         check = http.client.HTTPConnection(HOST, port, timeout=3)
         try:
-            check.request("GET", "/health", headers={"Authorization": "Bearer " + key})
+            check.request("GET", "/readyz", headers={"Authorization": "Bearer " + key})
             if check.getresponse().status == 200 and server.poll() is None:
                 return
         except (OSError, http.client.HTTPException):

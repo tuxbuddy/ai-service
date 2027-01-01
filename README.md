@@ -42,11 +42,11 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 ```bash
 make build VERSION=local  # 生成 bin/ai-service、bin/diaglite 和 bin/diagagent
 # 仅启动服务端。临时密钥只在这个进程内使用。
-SERVER_HOST=127.0.0.1 SERVER_PORT=18000 SERVER_MODE=release \
+SERVER_HOST=127.0.0.1 SERVER_PORT=8080 SERVER_MODE=release \
   AUTH_JWT_SECRET="$(openssl rand -hex 48)" ./bin/ai-service
 ```
 
-在另一个终端运行 `curl -fsS http://127.0.0.1:18000/api/v2/ai/health`，核对构建版本和依赖状态。按 Ctrl+C 退出。此步无需模型，健康检查通过只表示服务可访问。正式部署应保管固定的鉴权配置，并按需配置获准的模型和诊断能力。
+在另一个终端运行 `curl -fsS http://127.0.0.1:8080/healthz` 检查进程存活，运行 `curl -fsS http://127.0.0.1:8080/readyz` 检查数据库就绪，运行 `curl -fsS http://127.0.0.1:8080/version` 查看构建版本，运行 `curl -fsS http://127.0.0.1:8080/status` 查看服务状态、能力与依赖配置。按 Ctrl+C 退出。健康检查通过只表示服务可访问。正式部署应保管固定的鉴权配置，并按需配置获准的模型和诊断能力。
 
 历史标签 v0.3.0 的 Makefile 将 `-trimpath` 传给了链接器。在该标签上单独验证服务端时，可直接运行 `go build -trimpath -ldflags "-X main.version=v0.3.0 -X main.commit=$(git rev-parse HEAD)" -o bin/ai-service ./cmd/server`，保留原标签。
 
@@ -54,7 +54,7 @@ SERVER_HOST=127.0.0.1 SERVER_PORT=18000 SERVER_MODE=release \
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `SERVER_PORT` | 监听端口 | 18000 |
+| `SERVER_PORT` | 监听端口 | 8080 |
 | `DB_DRIVER` | sqlite / mysql / postgres | sqlite |
 | `AUTH_JWT_SECRET` | JWT 密钥（release 模式必填） | 空（dev 无鉴权，告警） |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容上游 | 空=对话接口报未配置 |

@@ -16,10 +16,10 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"github.com/oekit/hertz/health"
 	hzmetrics "github.com/oekit/hertz/metrics"
 
 	"github.com/tuxbuddy/ai-service/internal/transport/http/handler"
+	"github.com/tuxbuddy/ai-service/internal/transport/http/ops"
 )
 
 // 鉴权取值（与 bootstrap 中间件规则对齐：业务路由全部经全局 JWT 中间件，
@@ -70,8 +70,8 @@ func Collect() (*Inventory, error) {
 	// 与生产 registerRoutes 相同的业务注册（零值 deps：处理器只在请求期取用）。
 	handler.RegisterAI(h, &handler.AiDeps{})
 	handler.RegisterIncident(h, &handler.IncidentDeps{})
-	// 运维探针面（bootstrap 同序：health + Prometheus 抓取）。
-	health.RegisterHealthRoutes(h)
+	// 统一运维接口（healthz/readyz/version/status）+ Prometheus 抓取。
+	ops.Register(h, ops.Deps{})
 	h.GET("/metrics", hzmetrics.MetricsHandler())
 
 	byKey := map[string]*Route{}
@@ -132,8 +132,8 @@ func classify(method, path, handlerName string) (*Route, error) {
 
 // passPaths 免鉴权路径（conf.Load 缺省 PassPaths + 运维探针）。
 var passPaths = map[string]bool{
-	"/health": true, "/ping": true, "/version": true,
-	"/metrics": true, "/api/v2/ai/health": true,
+	"/healthz": true, "/readyz": true, "/version": true,
+	"/status": true, "/metrics": true,
 }
 
 func authFor(path string) string {

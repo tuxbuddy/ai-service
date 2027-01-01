@@ -87,4 +87,4 @@ else
   echo "==> 未检测到 systemd，跳过服务单元安装"
 fi
 
-echo "==> 完成。配置: $CONF_DIR/config.yaml，端口默认 18000"
+echo "==> 完成。配置: $CONF_DIR/config.yaml，端口默认 8080"
