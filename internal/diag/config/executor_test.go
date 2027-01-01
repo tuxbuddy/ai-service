@@ -101,7 +101,7 @@ executor:
 	if err != nil {
 		t.Fatalf("Load2: %v", err)
 	}
-	if c2.Executor.Manage.BaseURL != "http://127.0.0.1:18080" {
+	if c2.Executor.Manage.BaseURL != "http://127.0.0.1:8080" {
 		t.Errorf("default base_url=%s", c2.Executor.Manage.BaseURL)
 	}
 	if c2.Executor.Manage.WrapperFormat != "tar_gz" {

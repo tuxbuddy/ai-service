@@ -203,7 +203,7 @@ func (c *Root) applyExecutorDefaults() {
 	m := &c.Executor.Manage
 	m.BaseURL = expandEnv(strings.TrimSpace(m.BaseURL))
 	if m.BaseURL == "" {
-		m.BaseURL = "http://127.0.0.1:18080"
+		m.BaseURL = "http://127.0.0.1:8080"
 	}
 	m.Token = strings.TrimSpace(expandEnv(m.Token))
 	if m.TimeoutSeconds <= 0 {

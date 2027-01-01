@@ -3,7 +3,7 @@ package manage
 // Config manage-service 执行后端配置。由 internal/config 解析（含 ${VAR} 环境变量
 // 展开与默认值填充）后传入 NewExecutor。放在 manage 包以避免反向依赖 config。
 type Config struct {
-	// BaseURL manage-service 根地址（如 http://127.0.0.1:18080）。
+	// BaseURL manage-service 根地址（如 http://127.0.0.1:8080）。
 	BaseURL string `yaml:"base_url"`
 	// Token 调用 manage-service 的 Bearer JWT（manage-service 签发的用户令牌，
 	// 需为超管或目标项目管理员）。支持 ${VAR} 展开。

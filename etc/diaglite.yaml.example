@@ -10,7 +10,7 @@ sqlite_path: "./data/diaglite.sqlite"
 executor:
   backend: ansible          # manage | tms | ansible
   manage:
-    base_url: "${MANAGE_BASE_URL}"   # manage-service 根地址；默认 http://127.0.0.1:18080
+    base_url: "${MANAGE_BASE_URL}"   # manage-service 根地址；默认 http://127.0.0.1:8080
     token: "${MANAGE_TOKEN}"         # manage-service 签发的 Bearer JWT；须为超管或目标项目管理员
     timeout_seconds: 300             # 任务级超时（下发+轮询总预算），上限 1800
     # project_id: 1                  # ops 任务归属项目；留空则从首个目标 agent 解析（要求超管 token）
