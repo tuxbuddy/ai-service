@@ -124,9 +124,10 @@ func registerRoutes(ctx context.Context, h *server.Hertz, cfg *conf.Config, chat
 	caseStore := incident.NewStore(db.GetDB())
 	caseStore.SetEmbedder(embedder)
 	httphandler.RegisterIncident(h, &httphandler.IncidentDeps{
-		Cases:  caseStore,
-		Probes: probesFromEnv(),
-		Diag:   diagClientOrNil(&cfg.Diag),
+		Cases:   caseStore,
+		Manager: tools.NewManagerClient(&cfg.Integration),
+		Probes:  probesFromEnv(),
+		Diag:    diagClientOrNil(&cfg.Diag),
 	})
 
 	// 案例保留期清扫（#7 判据 3）：启动先扫一次，之后每小时一轮；保留天数

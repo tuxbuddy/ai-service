@@ -581,5 +581,8 @@ func RegisterManagerTools(r *Registry, cfg *conf.IntegrationConfig) bool {
 	r.Register(&ManagerListProjectsTool{Client: client})
 	r.Register(&ManagerListInstancesTool{Client: client})
 	r.Register(&ManagerGetAssetContextTool{Client: client})
+	r.Register(&ManagerListEvidenceTool{Client: client})
+	r.Register(&ManagerGetEvidenceTool{Client: client})
+	r.Register(&ManagerRemediationSuggestionTool{Client: client})
 	return true
 }

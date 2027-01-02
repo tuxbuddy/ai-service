@@ -35,6 +35,14 @@ Ubuntu / Debian / CentOS / Rocky / OpenCloudOS 多发行版支持。
 | 鉴权 | JWT HS256/RS256（旧系统控制面 claims 兼容 login_name/full_name/user_type/id），路径白名单 |
 | 审计 | agent_logs（请求/响应）+ /metrics /metrics/recent 用量聚合 |
 
+## 处置建议与案例归档
+
+启用 Manage 集成并设置 `MANAGER_BASE_URL` 后，`manage_list_evidence` 按项目、资源和证据类型检索，`manage_get_evidence` 按编号查详情。`manage_suggest_remediation` 接受已完成的 `diagnosis_task_id` 或已关联诊断的 `alert_id`。三项工具都使用当前用户凭据，且只读。建议仅列出同一资源上可以核对的发现。创建计划、审批和安装都在 Manage 中完成。
+
+自动归档需在两端配置同一枚独立随机凭据 `REMEDIATION_CASE_TOKEN`，长度至少 32 个字符。仅向 Manage 设置 `REMEDIATION_CASE_BASE_URL`，指向受信任的 AI 服务内部地址。凭据只用于 `POST /api/v1/incident-cases/remediation`，不能代替用户身份读取案例。未配置凭据时此写入路径关闭。
+
+Manage 复评后提交项目、计划、评估及证据编号、数量和结论。案例以项目与计划编号幂等归档，来源为 `remediation`。归档不含节点名、脚本、执行输出和凭据。查询时带上用户令牌和 `project_id`，AI 服务会请 Manage 重新核对该用户的项目权限。缺少项目、无权访问或无法确认权限时不返回处置案例。`verified` 只说明版本与基线复评通过。判断业务是否恢复，还需要复核告警和业务指标。
+
 ## 快速开始
 
 需要 Go 1.27.5 或更高版本（见 [go.mod](go.mod)）、Make、OpenSSL 和 curl。以下命令用于当前分支的本机验证，默认使用 SQLite。请在独立的工作目录中运行，不要复用已有数据库或上游模型配置。

@@ -477,3 +477,67 @@ func TestExportCaseFromOwnDiagSources(t *testing.T) {
 		t.Fatalf("running 会话应 409: %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRemediationArchiveScopedAndIdempotent(t *testing.T) {
+	token := strings.Repeat("x", 48)
+	t.Setenv("REMEDIATION_CASE_TOKEN", token)
+	store := newIncidentStore(t)
+	deps := &IncidentDeps{Cases: store}
+	h := newIncidentEngine(t, deps)
+	const path = "/api/v1/incident-cases/remediation"
+	input := `{"project_id":7,"plan_id":24,"run_id":3,"diagnosis_task_id":42,"evidence_ids":["diag-42","patch-verify-hash","patch-assess-hash"],"targets":2,"verified":2,"status":"succeeded"}`
+	post := func(key, body string) (int, []byte) {
+		r := ut.PerformRequest(h.Engine, http.MethodPost, path, jsonBody(body), ut.Header{Key: "Authorization", Value: "Bearer " + key})
+		return r.Code, r.Body.Bytes()
+	}
+	if code, _ := post("user-token", input); code != 403 {
+		t.Fatal("accepted interactive token", code)
+	}
+	if code, _ := post(token, `{}`); code != 400 {
+		t.Fatal("accepted missing fields", code)
+	}
+	var id string
+	for range 2 {
+		code, body := post(token, input)
+		if code != 200 {
+			t.Fatalf("archive: %d %s", code, body)
+		}
+		env := decodeEnv(t, body)
+		var result struct {
+			ID string `json:"case_id"`
+		}
+		if err := json.Unmarshal(env.Data, &result); err != nil || result.ID == "" || id != "" && id != result.ID {
+			t.Fatalf("idempotency %s %v", body, err)
+		}
+		id = result.ID
+	}
+	project := uint64(7)
+	rows, n, err := store.List(t.Context(), incident.ListFilter{ProjectID: &project, IncludeRemediation: true})
+	if err != nil || n != 1 || rows[0].Verification.Status != incident.VerifyVerified || !rows[0].Partial || len(rows[0].EvidenceIDs) != 3 || len(rows[0].TaskIDs) != 1 {
+		t.Fatal("archive mismatch", rows, err)
+	}
+	if _, n, err := store.List(t.Context(), incident.ListFilter{}); err != nil || n != 0 {
+		t.Fatal("unscoped list disclosed archive")
+	}
+	result := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/incident-cases/"+id+"?project_id=7", nil)
+	if result.Code != 404 {
+		t.Fatal("scope query alone disclosed case", result.Code)
+	}
+	result = ut.PerformRequest(h.Engine, http.MethodPut, "/api/v1/incident-cases/"+id, jsonBody(`{"project_id":8}`))
+	if result.Code != 404 {
+		t.Fatal("modified verified record")
+	}
+	incomplete := strings.Replace(strings.Replace(input, `"plan_id":24`, `"plan_id":25`, 1), `"verified":2`, `"verified":1,"unknown":1`, 1)
+	if code, _ := post(token, incomplete); code != 200 {
+		t.Fatal("unable to store inconclusive record", code)
+	}
+	rows, n, err = store.List(t.Context(), incident.ListFilter{ProjectID: &project, IncludeRemediation: true})
+	if err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	for _, r := range rows {
+		if r.ID != id && r.Verification.Status != incident.VerifyUnverified {
+			t.Fatal("missing proof marked as verified")
+		}
+	}
+}

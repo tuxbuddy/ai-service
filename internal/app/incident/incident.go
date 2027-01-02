@@ -52,6 +52,7 @@ const (
 
 // 来源类型取值（source_type，与 source_id 组成幂等键）。
 const (
+	SourceRemediation  = "remediation"
 	SourceManageTask   = "manage_task"
 	SourceDiagSession  = "diag_session"
 	SourceDiagliteTask = "diaglite_task"

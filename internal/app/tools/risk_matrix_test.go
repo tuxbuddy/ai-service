@@ -67,6 +67,9 @@ var wantRiskMatrix = map[string]tools.RiskLevel{
 	"manage_list_projects":              tools.RiskLow,
 	"manage_list_instances":             tools.RiskLow,
 	"manage_get_instance_asset_context": tools.RiskLow,
+	"manage_suggest_remediation":        tools.RiskLow,
+	"manage_get_evidence":               tools.RiskLow,
+	"manage_list_evidence":              tools.RiskLow,
 
 	// msg_etl（ListMetrics* 只读查询）
 	"manage_metrics_overview": tools.RiskLow,

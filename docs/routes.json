@@ -1,13 +1,13 @@
 {
   "summary": {
-    "total": 39,
+    "total": 40,
     "by_domain": {
       "attachments": 3,
       "chat": 3,
       "confirm": 1,
       "diagnosis-tasks": 1,
       "healthz": 1,
-      "incident-cases": 5,
+      "incident-cases": 6,
       "metrics": 3,
       "models": 1,
       "preferences": 2,
@@ -22,11 +22,11 @@
     },
     "by_auth": {
       "public": 5,
-      "user": 34
+      "user": 35
     },
     "by_risk": {
       "read": 23,
-      "write": 16
+      "write": 17
     }
   },
   "routes": [
@@ -69,6 +69,14 @@
       "auth": "user",
       "risk": "write",
       "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.updateCase.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/incident-cases/remediation",
+      "domain": "incident-cases",
+      "auth": "user",
+      "risk": "write",
+      "handler": "github.com/tuxbuddy/ai-service/internal/transport/http/handler.archiveRemediation.func1"
     },
     {
       "method": "GET",
