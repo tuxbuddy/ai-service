@@ -179,7 +179,7 @@ func stripBearer(v string) string {
 func RequireAuth(a *Authenticator, passSecret string, passOn bool, extraPass func(ctx context.Context, method, path string) bool) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Path())
-		if a.IsPassPath(path) || (extraPass != nil && extraPass(ctx, string(c.Method()), path)) {
+		if RemediationAuthorized(c) || a.IsPassPath(path) || (extraPass != nil && extraPass(ctx, string(c.Method()), path)) {
 			c.Next(ctx)
 			return
 		}

@@ -32,6 +32,7 @@ import (
 
 // IncidentDeps 故障案例路由依赖。
 type IncidentDeps struct {
+	Manager *tools.ManagerClient
 	// Cases 案例仓储；nil = 案例接口返回 503（能力关闭，不伪装成功）。
 	Cases *incident.Store
 	// Probes manage-service 诊断任务客户端；nil = 从管控面任务导出不可用。
@@ -59,6 +60,7 @@ func RegisterIncident(h *server.Hertz, deps *IncidentDeps) {
 	g := h.Group("/api/v1")
 	g.POST("/diagnosis-tasks/:id/export-case", exportCase(deps))
 	g.POST("/incident-cases", createCase(deps))
+	g.POST("/incident-cases/remediation", archiveRemediation(deps))
 	g.GET("/incident-cases", listCases(deps))
 	g.GET("/incident-cases/search", searchCases(deps))
 	g.GET("/incident-cases/:id", getCase(deps))
@@ -334,6 +336,7 @@ func listCases(d *IncidentDeps) app.HandlerFunc {
 		if _, ok := parseProjectScope(ctx, c, &filter.ProjectID); !ok {
 			return
 		}
+		filter.IncludeRemediation = canReadRemediation(ctx, c, d, filter.ProjectID)
 		filter.Limit, _ = strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "50"))
 		filter.Offset, _ = strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("offset")), "0"))
 		list, total, err := d.Cases.List(ctx, filter)
@@ -360,6 +363,7 @@ func searchCases(d *IncidentDeps) app.HandlerFunc {
 		if _, ok := parseProjectScope(ctx, c, &in.ProjectID); !ok {
 			return
 		}
+		in.IncludeRemediation = canReadRemediation(ctx, c, d, in.ProjectID)
 		in.Limit, _ = strconv.Atoi(defaultStr(string(c.QueryArgs().Peek("limit")), "20"))
 		list, err := d.Cases.Search(ctx, in)
 		if err != nil {
@@ -391,6 +395,10 @@ func getCase(d *IncidentDeps) app.HandlerFunc {
 			respError(ctx, c, http.StatusInternalServerError, "GET_FAILED", err.Error())
 			return
 		}
+		if cse.SourceType == incident.SourceRemediation && !canReadRemediation(ctx, c, d, scope) {
+			respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
+			return
+		}
 		respOK(c, map[string]any{"case": cse})
 	}
 }
@@ -408,7 +416,12 @@ func updateCase(d *IncidentDeps) app.HandlerFunc {
 			return
 		}
 		// 先做作用域校验（越权按 404，不暴露存在性），再应用补丁。
-		if _, err := d.Cases.GetScoped(ctx, id, scope); err != nil {
+		current, err := d.Cases.GetScoped(ctx, id, scope)
+		if err == nil && current.SourceType == incident.SourceRemediation {
+			respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
+			return
+		}
+		if err != nil {
 			if gormx.IsNotFound(err) {
 				respError(ctx, c, http.StatusNotFound, "CASE_NOT_FOUND", "case not found")
 				return

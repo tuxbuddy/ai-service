@@ -228,11 +228,12 @@ func (s *Store) Update(ctx context.Context, id string, patch Patch) (*Case, erro
 
 // ListFilter 列表过滤（project/runbook 走 SQL，tags 在内存做全包含匹配）。
 type ListFilter struct {
-	ProjectID  *uint64
-	Tags       []string
-	RunbookRef string
-	Limit      int
-	Offset     int
+	IncludeRemediation bool `json:"-"`
+	ProjectID          *uint64
+	Tags               []string
+	RunbookRef         string
+	Limit              int
+	Offset             int
 }
 
 // List 案例列表（updated_at 倒序）；返回列表与过滤后总数。
@@ -243,6 +244,9 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]*Case, int64, error) 
 	}
 	q := s.db.WithContext(ctx).Model(&model.IncidentCase{})
 	q = applyScope(q, f.ProjectID, f.RunbookRef)
+	if !f.IncludeRemediation || f.ProjectID == nil {
+		q = q.Where("source_type <> ?", SourceRemediation)
+	}
 
 	// 无 tags 过滤：SQL 分页 + 计数（大列表不拉全量行）。
 	if len(f.Tags) == 0 {
@@ -277,11 +281,12 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]*Case, int64, error) 
 
 // SearchInput 检索入参（判据 2：q + tags + limit + 项目/Runbook 过滤）。
 type SearchInput struct {
-	Q          string
-	Tags       []string
-	ProjectID  *uint64
-	RunbookRef string
-	Limit      int
+	IncludeRemediation bool `json:"-"`
+	Q                  string
+	Tags               []string
+	ProjectID          *uint64
+	RunbookRef         string
+	Limit              int
 }
 
 // Search 案例检索：词法打分（rag.Tokenize 与知识库同口径的词表）+ 可选
@@ -296,6 +301,9 @@ func (s *Store) Search(ctx context.Context, in SearchInput) ([]*Case, error) {
 	}
 	q := s.db.WithContext(ctx).Model(&model.IncidentCase{})
 	q = applyScope(q, in.ProjectID, in.RunbookRef)
+	if !in.IncludeRemediation || in.ProjectID == nil {
+		q = q.Where("source_type <> ?", SourceRemediation)
+	}
 	var rows []model.IncidentCase
 	if err := q.Order("updated_at DESC").Limit(candidateCap).Find(&rows).Error; err != nil {
 		return nil, err
